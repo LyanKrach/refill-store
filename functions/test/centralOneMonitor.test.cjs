@@ -327,3 +327,54 @@ test('Respuestas HTTP 401, 403 (Cloudflare) y 429 (rate limit) NO activan manten
     assert.equal(res.effectiveMaintenanceMode, false);
   }
 });
+
+test('Regresión real Central One: /reseller redirigido a /mantenimiento activa mantenimiento y /login operativo no', async () => {
+  resetConfigDoc();
+  const requestedUrls = [];
+  const sanitizedMaintenanceHtml =
+    '<!DOCTYPE html><html lang="es" class="dark" data-theme="executive-dark">' +
+    '<head><meta charSet="utf-8"/><title>Mantenimiento · Central One Global</title></head>' +
+    '<body><section lang="es"><h1>ESTAMOS EN MANTENIMIENTO</h1>' +
+    '<p>Central One Global se encuentra temporalmente fuera de servicio.</p>' +
+    '<p>Estamos trabajando para restablecer nuestras operaciones lo antes posible.</p>' +
+    '</section><section lang="en"><h2>WE ARE UNDER MAINTENANCE</h2></section></body></html>';
+
+  const downRes = await checkCentralOneMaintenance({
+    apiKey: '',
+    portalUrl: 'https://portal.centraloneglobal.com',
+    fetchImpl: async (url) => {
+      requestedUrls.push(String(url));
+      return {
+        status: 200,
+        ok: true,
+        url: 'https://portal.centraloneglobal.com/mantenimiento',
+        headers: { get: () => null },
+        text: async () => sanitizedMaintenanceHtml,
+      };
+    },
+  });
+
+  assert.equal(requestedUrls[0], 'https://portal.centraloneglobal.com/reseller');
+  assert.equal(downRes.monitoredUrl, 'https://portal.centraloneglobal.com/reseller');
+  assert.equal(downRes.state.active, true);
+  assert.equal(downRes.state.reason, 'maintenance_page_detected');
+  assert.equal(downRes.effectiveMaintenanceMode, true);
+
+  // Cuando Central One está operativo, /reseller redirige a /login (sin marcadores)
+  resetConfigDoc();
+  const upRes = await checkCentralOneMaintenance({
+    apiKey: '',
+    portalUrl: 'https://portal.centraloneglobal.com',
+    fetchImpl: async () => ({
+      status: 200,
+      ok: true,
+      url: 'https://portal.centraloneglobal.com/login',
+      headers: { get: () => null },
+      text: async () => '<!DOCTYPE html><html lang="es"><head><title>Central One Portal</title></head><body>Acceder</body></html>',
+    }),
+  });
+
+  assert.equal(upRes.state.active, false);
+  assert.equal(upRes.state.reason, 'operational');
+  assert.equal(upRes.effectiveMaintenanceMode, false);
+});

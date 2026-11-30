@@ -68,10 +68,42 @@ export function containsMaintenanceMarker(body: string): boolean {
   return CENTRAL_ONE_MAINTENANCE_MARKERS.some((marker) => normalized.includes(marker));
 }
 
+/** Detecta si la URL final o el header `Location` apunta a una ruta de mantenimiento. */
+export function isMaintenanceUrlOrLocation(url?: string | null, location?: string | null): boolean {
+  for (const candidate of [url, location]) {
+    if (!candidate) continue;
+    const normalized = candidate.toLowerCase();
+    if (/\/(mantenimiento|maintenance)(\/|$|\?|#)/.test(normalized)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Resuelve la URL del portal de revendedores de Central One (`/reseller`).
+ * La raíz `/` es una portada pública que responde 200 incluso en mantenimiento,
+ * mientras `/reseller` redirige a `/mantenimiento` cuando el portal cierra.
+ */
+export function resolveCentralOneMonitorUrl(portalUrl: string = centralOnePortalUrl()): string {
+  const cleaned = portalUrl.trim().replace(/\/+$/, '');
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.pathname === '' || parsed.pathname === '/') {
+      parsed.pathname = '/reseller';
+    }
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return cleaned.endsWith('/reseller') ? cleaned : `${cleaned}/reseller`;
+  }
+}
+
 /** Clasifica una respuesta HTTP o error de red en `up`, `down_immediate` o `down_transient`. */
 export function evaluateCentralOneProbeResponse(input: {
   status?: number | null;
   body?: string;
+  url?: string | null;
+  location?: string | null;
   error?: unknown;
 }): CentralOneProbeResult {
   if (input.error !== undefined && input.error !== null) {
@@ -95,7 +127,7 @@ export function evaluateCentralOneProbeResponse(input: {
     };
   }
 
-  if (containsMaintenanceMarker(body)) {
+  if (isMaintenanceUrlOrLocation(input.url, input.location) || containsMaintenanceMarker(body)) {
     return {
       outcome: 'down_immediate',
       reason: 'maintenance_page_detected',
@@ -214,7 +246,16 @@ async function fetchWithTimeout(
       signal: controller.signal,
     });
     const body = await response.text().catch(() => '');
-    return evaluateCentralOneProbeResponse({ status: response.status, body });
+    const location =
+      response.headers && typeof response.headers.get === 'function'
+        ? response.headers.get('location')
+        : null;
+    return evaluateCentralOneProbeResponse({
+      status: response.status,
+      body,
+      url: response.url,
+      location,
+    });
   } catch (error) {
     return evaluateCentralOneProbeResponse({ error });
   } finally {
@@ -223,8 +264,9 @@ async function fetchWithTimeout(
 }
 
 /**
- * Ejecuta el chequeo HTTP contra el portal de Central One y, si hay API key
- * configurada y el portal no falló ya, valida también `GET /balance`.
+ * Ejecuta el chequeo HTTP contra el portal de revendedores (`/reseller`) de
+ * Central One y, si hay API key configurada y el portal no falló ya, valida
+ * también `GET /balance`.
  */
 export async function probeCentralOneHealth(options: {
   fetchImpl?: typeof fetch;
@@ -234,7 +276,7 @@ export async function probeCentralOneHealth(options: {
   timeoutMs?: number;
 } = {}): Promise<CentralOneProbeResult> {
   const fetchImpl = options.fetchImpl ?? fetch;
-  const portalUrl = (options.portalUrl ?? centralOnePortalUrl()).replace(/\/+$/, '');
+  const portalUrl = resolveCentralOneMonitorUrl(options.portalUrl ?? centralOnePortalUrl());
   const apiBaseUrl = (options.apiBaseUrl ?? centralOneBaseUrl()).replace(/\/+$/, '');
   const apiKey = (options.apiKey ?? centralOneApiKey()).trim();
   const timeoutMs = options.timeoutMs ?? CENTRAL_ONE_MAINTENANCE_TIMEOUT_MS;
@@ -271,7 +313,7 @@ export async function probeCentralOneHealth(options: {
 export async function checkCentralOneMaintenance(
   options: CheckCentralOneOptions = {}
 ): Promise<CheckCentralOneResult> {
-  const monitoredUrl = (options.portalUrl ?? centralOnePortalUrl()).replace(/\/+$/, '');
+  const monitoredUrl = resolveCentralOneMonitorUrl(options.portalUrl ?? centralOnePortalUrl());
   const probe = await probeCentralOneHealth(options);
   const timestamp = now();
 
