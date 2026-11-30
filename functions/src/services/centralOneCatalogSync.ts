@@ -41,6 +41,7 @@ import { slugify } from '../lib/ids';
 import { log } from '../lib/logger';
 import { resolveRegionInfo, extractPackageRegionNotice, calculateGameSortOrder } from '../lib/regions';
 import { getConfig } from './settings';
+import { invalidateCatalogCache } from './catalog';
 import * as centralOne from './centralOne';
 import type { CoCatalogItem } from './centralOne';
 import * as adminAlerts from './adminAlerts';
@@ -2206,8 +2207,27 @@ function sameValue(left: unknown, right: unknown): boolean {
 }
 
 /** Sólo los campos propuestos que difieren de lo guardado. */
-function changedPatch(current: Record<string, unknown>, proposed: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(proposed).filter(([key, value]) => !sameValue(current[key], value)));
+export function changedPatch(
+  current: Record<string, unknown>,
+  proposed: Record<string, unknown>
+): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(proposed).filter(([key, value]) => {
+      if (value === undefined && (current[key] === undefined || current[key] === null)) {
+        return false;
+      }
+      return !sameValue(current[key], value);
+    })
+  );
+}
+
+/** Compara combos ignorando las marcas de tiempo de sincronización para evitar reescrituras sin cambios. */
+function comboChangedPatch(
+  current: Record<string, unknown>,
+  proposed: Record<string, unknown>
+): Record<string, unknown> {
+  const { providerSyncedAt: _p, updatedAt: _u, ...comparable } = proposed;
+  return changedPatch(current, comparable);
 }
 
 // ---------------------------------------------------------------------------
@@ -2375,7 +2395,9 @@ function upsertGame(
     ];
     const { profitFloorUsd, enforceFloorOnLocked } = freeFireOfferProfitPolicy(plan, offer);
     const freshPrice = priceFor(ctx, offer.costUsd, profitFloorUsd);
-    const productNotice = extractPackageRegionNotice(offer.label) || (regionInfo.isRegionRestricted ? regionInfo.regionWarning : undefined);
+    const productNotice =
+      extractPackageRegionNotice(offer.label) ||
+      (regionInfo.isRegionRestricted ? regionInfo.regionWarning : null);
 
     if (!current) {
       const adminDisabled = false;
@@ -2469,10 +2491,10 @@ function upsertGame(
     const availability = inStock ? 'in_stock' : 'out_of_stock';
     const desiredImageUrl = (current.imageUrl as string | undefined) || (plan.family === 'gift_card' ? gameImage : extraImage(offer.label, offer.kind));
     const changed = changedPatch(current, {
-      ...(offer.preserveDistinct ? { name: offer.label, badge: offer.badge } : {}),
+      ...(offer.preserveDistinct ? { name: offer.label, badge: offer.badge ?? null } : {}),
       provider: 'centralone',
       providerOfferId: offer.productId,
-      providerSku: offer.providerSku,
+      providerSku: offer.providerSku ?? null,
       calls,
       targetFields: [...offer.targetFields],
       costUsd: offer.costUsd,
@@ -2481,14 +2503,14 @@ function upsertGame(
       inStock,
       availability,
       active,
-      imageUrl: desiredImageUrl,
+      imageUrl: desiredImageUrl ?? '',
       region: plan.region,
       regionCode: regionInfo.regionCode,
       regionLabel: regionInfo.regionLabel,
       regionBadge: regionInfo.regionBadge,
       isRegionRestricted: regionInfo.isRegionRestricted,
       regionWarning: regionInfo.regionWarning,
-      regionNotice: productNotice,
+      regionNotice: productNotice ?? null,
       isRegionLocked: regionInfo.isRegionRestricted,
       providerRemoved: false,
     });
@@ -2566,6 +2588,7 @@ function upsertGame(
 async function markRemoved(
   ctx: SyncContext,
   coGames: Map<string, DocData>,
+  existingProducts: Map<string, DocData>,
   seenGames: Set<string>,
   seenProducts: Set<string>,
   protectedGames: Set<string>,
@@ -2593,14 +2616,8 @@ async function markRemoved(
     await ctx.writer.maybeFlush();
   }
 
-  const snap = await products()
-    .where('provider', '==', 'centralone')
-    .select('active', 'providerRemoved', 'providerSyncedAt', 'gameId')
-    .get();
-  for (const doc of snap.docs) {
-    const id = doc.id;
-    const data = doc.data();
-    if (!id.startsWith('co-') || !data.providerSyncedAt || seenProducts.has(id)) continue;
+  for (const [id, data] of existingProducts) {
+    if (!id.startsWith('co-') || data.provider !== 'centralone' || !data.providerSyncedAt || seenProducts.has(id)) continue;
     if (protectedGames.has(String(data.gameId ?? '')) || inSkippedFamily(id)) continue;
     if (data.providerRemoved === true && data.active === false) continue;
     ctx.writer.set(products().doc(id), { providerRemoved: true, active: false, updatedAt: ctx.timestamp });
@@ -2933,7 +2950,18 @@ export async function runCentralOneSync(opts: {
         }
       }
     }
-    const existingProducts = await readDocs(Array.from(productIds).map((id) => products().doc(id)));
+    // Lee una sola vez todos los productos de Central One (sirve también a `markRemoved`
+    // sin duplicar la lectura de ~6.100 documentos) y completa sólo IDs externos faltantes.
+    const coProductsSnap = await products().where('provider', '==', 'centralone').get();
+    const existingProducts = new Map<string, DocData>();
+    for (const doc of coProductsSnap.docs) {
+      existingProducts.set(doc.id, doc.data() as DocData);
+    }
+    const missingProductIds = Array.from(productIds).filter((id) => !existingProducts.has(id));
+    if (missingProductIds.length > 0) {
+      const extraProducts = await readDocs(missingProductIds.map((id) => products().doc(id)));
+      for (const [id, data] of extraProducts) existingProducts.set(id, data);
+    }
     const linkedGameDocs = await readDocs(['blood-strike', 'free-fire', 'freefire-id'].map((id) => games().doc(id)));
 
     // --- Upsert ---
@@ -3012,7 +3040,7 @@ export async function runCentralOneSync(opts: {
               ctx.writer.set(products().doc(levelComboId), plannedLevelCombo, false);
               ctx.summary.productsCreated += 1;
             } else {
-              const patch = changedPatch(current, plannedLevelCombo);
+              const patch = comboChangedPatch(current, plannedLevelCombo);
               if (Object.keys(patch).length > 0) {
                 ctx.writer.set(products().doc(levelComboId), {
                   ...patch,
@@ -3031,7 +3059,7 @@ export async function runCentralOneSync(opts: {
             ctx.writer.set(products().doc(id), combo, false);
             ctx.summary.productsCreated += 1;
           } else {
-            const patch = changedPatch(current, combo);
+            const patch = comboChangedPatch(current, combo);
             if (Object.keys(patch).length > 0) {
               ctx.writer.set(products().doc(id), { ...patch, providerSyncedAt: ctx.timestamp, updatedAt: ctx.timestamp });
               ctx.summary.productsUpdated += 1;
@@ -3058,7 +3086,7 @@ export async function runCentralOneSync(opts: {
                 ctx.writer.set(products().doc(id), combo, false);
                 ctx.summary.productsCreated += 1;
               } else {
-                const patch = changedPatch(current, combo);
+                const patch = comboChangedPatch(current, combo);
                 if (Object.keys(patch).length > 0) {
                   ctx.writer.set(products().doc(id), { ...patch, providerSyncedAt: ctx.timestamp, updatedAt: ctx.timestamp });
                   ctx.summary.productsUpdated += 1;
@@ -3098,7 +3126,7 @@ export async function runCentralOneSync(opts: {
     await writeProgress(opts.syncId, summary);
 
     // --- Desaparecidos ---
-    await markRemoved(ctx, coGames, seenGames, seenProducts, protectedGames, verdict.skipRemoval);
+    await markRemoved(ctx, coGames, existingProducts, seenGames, seenProducts, protectedGames, verdict.skipRemoval);
 
     // --- Retiro de FazerCards (una sola vez, con ambas familias mapeadas) ---
     const bothFamilies = mapping.gamesByFamily.topup > 0 && mapping.gamesByFamily.gift_card > 0;
@@ -3142,6 +3170,7 @@ export async function runCentralOneSync(opts: {
     summary.gamesRemoved > 0
   ) {
     centralOne.invalidateLiveCatalogStockCache();
+    invalidateCatalogCache();
   }
 
   return finish(opts, summary, previousState, mappingRan);

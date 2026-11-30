@@ -6,7 +6,7 @@
  * estado de mantenimiento automático sin sobrescribir el interruptor manual.
  */
 import { centralOneApiKey, centralOneBaseUrl, centralOnePortalUrl } from '../config/env';
-import { configDoc, db, now } from '../config/firebase';
+import { configDoc, db, now, privateCentralOneConfigDoc } from '../config/firebase';
 import { log } from '../lib/logger';
 import * as audit from './audit';
 import {
@@ -68,6 +68,7 @@ export interface CheckCentralOneResult {
   autoSyncCentralOneMaintenance: boolean;
   effectiveMaintenanceMode: boolean;
   monitoredUrl: string;
+  configUpdated: boolean;
 }
 
 /** Detecta marcadores explícitos de la pantalla de mantenimiento de Central One. */
@@ -195,14 +196,14 @@ export function computeNextCentralOneMaintenanceState(
         changedAt: changed ? timestamp : prev.changedAt,
         reason: probe.reason,
         httpStatus: probe.httpStatus,
-        consecutiveDown: (prev.consecutiveDown || 0) + 1,
+        consecutiveDown: Math.min(CENTRAL_ONE_HYSTERESIS_CHECKS, (prev.consecutiveDown || 0) + 1),
         consecutiveUp: 0,
       },
     };
   }
 
   if (probe.outcome === 'down_transient') {
-    const consecutiveDown = (prev.consecutiveDown || 0) + 1;
+    const consecutiveDown = Math.min(CENTRAL_ONE_HYSTERESIS_CHECKS, (prev.consecutiveDown || 0) + 1);
     const active = previousActive || consecutiveDown >= CENTRAL_ONE_HYSTERESIS_CHECKS;
     const changed = active !== previousActive;
     return {
@@ -220,7 +221,7 @@ export function computeNextCentralOneMaintenanceState(
     };
   }
 
-  const consecutiveUp = (prev.consecutiveUp || 0) + 1;
+  const consecutiveUp = Math.min(CENTRAL_ONE_HYSTERESIS_CHECKS, (prev.consecutiveUp || 0) + 1);
   const active = previousActive && consecutiveUp < CENTRAL_ONE_HYSTERESIS_CHECKS;
   const changed = active !== previousActive;
 
@@ -420,7 +421,10 @@ export async function checkCentralOneMaintenance(
       }
     }
 
+    let shouldWriteConfig = forceOverride;
+
     if (shouldUpdateFeatures) {
+      shouldWriteConfig = true;
       tx.set(
         configDoc(),
         {
@@ -434,7 +438,17 @@ export async function checkCentralOneMaintenance(
         { merge: true }
       );
     } else {
-      tx.set(configDoc(), { centralOneMaintenance: transition.state }, { merge: true });
+      const prevDown = Number(prevState?.consecutiveDown ?? 0);
+      const prevUp = Number(prevState?.consecutiveUp ?? 0);
+      const stateOrCountersChanged =
+        transition.changed ||
+        transition.state.consecutiveDown !== prevDown ||
+        transition.state.consecutiveUp !== prevUp;
+
+      if (forceOverride || stateOrCountersChanged) {
+        shouldWriteConfig = true;
+        tx.set(configDoc(), { centralOneMaintenance: transition.state }, { merge: true });
+      }
     }
 
     return {
@@ -444,11 +458,29 @@ export async function checkCentralOneMaintenance(
       maintenanceModeChanged: nextMaintenanceMode !== prevMaintenanceMode,
       nextMaintenanceSource,
       autoSyncCentralOneMaintenance,
+      shouldWriteConfig,
     };
   });
 
-  invalidateConfigCache();
-  const updatedConfig = await getConfig({ fresh: true });
+  // Guarda el último timestamp de verificación en `privateConfig/centralOne`
+  // sin disparar lecturas `onSnapshot` en los clientes públicos conectados.
+  if (typeof privateCentralOneConfigDoc === 'function') {
+    await privateCentralOneConfigDoc()
+      .set(
+        {
+          maintenanceLastCheckedAt: timestamp,
+          maintenanceLastReason: probe.reason,
+          maintenanceLastHttpStatus: probe.httpStatus,
+        },
+        { merge: true }
+      )
+      .catch(() => undefined);
+  }
+
+  if (txResult.shouldWriteConfig) {
+    invalidateConfigCache();
+  }
+  const updatedConfig = await getConfig({ fresh: txResult.shouldWriteConfig });
   const effectiveMaintenanceMode = isEffectiveMaintenanceActive(updatedConfig);
 
   if (txResult.transition.changed || txResult.maintenanceModeChanged) {
@@ -506,5 +538,6 @@ export async function checkCentralOneMaintenance(
     autoSyncCentralOneMaintenance: txResult.autoSyncCentralOneMaintenance,
     effectiveMaintenanceMode,
     monitoredUrl,
+    configUpdated: txResult.shouldWriteConfig,
   };
 }

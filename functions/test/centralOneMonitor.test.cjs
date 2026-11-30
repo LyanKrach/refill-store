@@ -8,6 +8,7 @@ const { Timestamp } = require('firebase-admin/firestore');
 // ---------------------------------------------------------------------------
 const store = new Map();
 let autoIdCounter = 0;
+let configWrites = 0;
 
 function clone(value) {
   if (value === null || value === undefined) return value;
@@ -35,6 +36,7 @@ function makeDocRef(docPath) {
       };
     },
     set: async (data, options) => {
+      if (docPath === 'config/app') configWrites += 1;
       if (options && options.merge && store.has(docPath)) {
         store.set(docPath, { ...store.get(docPath), ...clone(data) });
       } else {
@@ -42,6 +44,7 @@ function makeDocRef(docPath) {
       }
     },
     update: async (data) => {
+      if (docPath === 'config/app') configWrites += 1;
       const existing = store.get(docPath) || {};
       store.set(docPath, { ...existing, ...clone(data) });
     },
@@ -99,6 +102,7 @@ require.cache[firebaseModulePath] = {
     },
     CONFIG_DOC_ID: 'app',
     configDoc: () => mockDb.collection('config').doc('app'),
+    privateCentralOneConfigDoc: () => mockDb.collection('privateConfig').doc('centralOne'),
     auditLogs: () => mockDb.collection('auditLogs'),
     now: () => Timestamp.now(),
     Timestamp,
@@ -112,6 +116,7 @@ const { invalidateConfigCache } = require('../lib/services/settings.js');
 function resetConfigDoc(overrides = {}) {
   store.clear();
   autoIdCounter = 0;
+  configWrites = 0;
   invalidateConfigCache();
   store.set('config/app', {
     features: {
@@ -518,4 +523,39 @@ test('Regresión real Central One: /reseller redirigido a /mantenimiento activa 
   assert.equal(upRes.state.active, false);
   assert.equal(upRes.state.reason, 'operational');
   assert.equal(upRes.effectiveMaintenanceMode, false);
+});
+
+test('Cron en estado estable NO escribe config/app; guarda lastCheckedAt en privateConfig/centralOne y Verificar ahora sí actualiza config/app', async () => {
+  resetConfigDoc({
+    centralOneMaintenance: {
+      active: false,
+      reason: 'operational',
+      httpStatus: 200,
+      consecutiveDown: 0,
+      consecutiveUp: 2,
+    },
+  });
+
+  configWrites = 0;
+  const cronRes = await checkCentralOneMaintenance({
+    apiKey: '',
+    portalUrl: 'https://portal.centraloneglobal.com',
+    fetchImpl: async () => makeResponse(200, '<html><body>Central One Portal</body></html>'),
+  });
+
+  assert.equal(cronRes.configUpdated, false);
+  assert.equal(configWrites, 0);
+  const privateData = store.get('privateConfig/centralOne');
+  assert.ok(privateData && privateData.maintenanceLastCheckedAt);
+
+  // Verificar ahora (forceOverride: true) SÍ escribe config/app
+  const manualRes = await checkCentralOneMaintenance({
+    forceOverride: true,
+    apiKey: '',
+    portalUrl: 'https://portal.centraloneglobal.com',
+    fetchImpl: async () => makeResponse(200, '<html><body>Central One Portal</body></html>'),
+  });
+
+  assert.equal(manualRes.configUpdated, true);
+  assert.equal(configWrites, 1);
 });

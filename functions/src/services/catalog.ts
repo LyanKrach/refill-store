@@ -9,6 +9,7 @@ import { FAZER_FREE_FIRE_ID, INEFABLE_FREE_FIRE_ID } from '../lib/storefront';
 import { slugify } from '../lib/ids';
 import { resolveFazerValidationCategory } from '../lib/validation';
 import { resolveRegionInfo, extractPackageRegionNotice, compareCatalogGames } from '../lib/regions';
+import { invalidatePublicCatalogCache } from '../lib/publicCatalogCache';
 import type { Game, PlayerField, Product, PublicProduct } from '../types/models';
 
 export async function listGames(options: { onlyActive?: boolean } = {}): Promise<Game[]> {
@@ -1035,6 +1036,7 @@ export async function listOutOfStockCentralOneGames(family?: FazerFamily): Promi
  */
 export function invalidateCatalogCache(): void {
   outOfStockCoCache = { expiresAt: 0, games: [], inFlight: null };
+  invalidatePublicCatalogCache();
 }
 
 /**

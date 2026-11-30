@@ -154,6 +154,15 @@ export async function refreshAutoRate(force = false): Promise<RateUpdateResult> 
 
   const current = round(reference.value * (1 + config.rate.markupPercent / 100), 4);
 
+  if (!force && current === previous && config.rate.source === 'auto') {
+    return {
+      updated: false,
+      previous,
+      current,
+      reason: `La tasa vigente (${current} Bs) ya coincide con la referencia del BCV.`,
+    };
+  }
+
   // Un salto enorme casi siempre significa que la fuente cambió de formato.
   // Preferimos no vender a una tasa absurda y avisar en los logs.
   const changePercent = previous > 0 ? Math.abs((current - previous) / previous) * 100 : 0;

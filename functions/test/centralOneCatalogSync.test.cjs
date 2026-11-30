@@ -1639,3 +1639,49 @@ test('Free Fire tarjetas y Pase Booyah: pisos $0.50 / $2.00 / $0.60 y preservaci
     0
   );
 });
+
+test('changedPatch: regionNotice null en Firestore frente a undefined o null propuesto no genera escritura falsa', () => {
+  const stored = {
+    provider: 'centralone',
+    priceUsd: 6.65,
+    costUsd: 5.0491,
+    active: true,
+    stock: null,
+    regionNotice: null,
+    badge: null,
+    providerSku: null,
+  };
+
+  assert.deepEqual(
+    sync.changedPatch(stored, {
+      provider: 'centralone',
+      priceUsd: 6.65,
+      costUsd: 5.0491,
+      active: true,
+      stock: null,
+      regionNotice: undefined,
+      badge: undefined,
+      providerSku: null,
+    }),
+    {}
+  );
+
+  assert.deepEqual(
+    sync.changedPatch(stored, {
+      provider: 'centralone',
+      priceUsd: 6.65,
+      costUsd: 5.0491,
+      active: true,
+      stock: null,
+      regionNotice: null,
+    }),
+    {}
+  );
+
+  assert.deepEqual(
+    sync.changedPatch(stored, {
+      regionNotice: 'Solo cuenta LATAM',
+    }),
+    { regionNotice: 'Solo cuenta LATAM' }
+  );
+});

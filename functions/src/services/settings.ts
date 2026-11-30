@@ -12,6 +12,7 @@ import {
   DEFAULT_CENTRAL_ONE_MAINTENANCE_STATE,
   isEffectiveMaintenanceActive,
 } from '../lib/maintenance';
+import { invalidatePublicCatalogCache } from '../lib/publicCatalogCache';
 
 export { DEFAULT_CENTRAL_ONE_MAINTENANCE_STATE, isEffectiveMaintenanceActive };
 
@@ -160,6 +161,7 @@ function mergeConfig(stored: Record<string, unknown> | undefined): AppConfig {
 
 export function invalidateConfigCache(): void {
   cached = null;
+  invalidatePublicCatalogCache();
 }
 
 export async function getConfig(options: { fresh?: boolean } = {}): Promise<AppConfig> {

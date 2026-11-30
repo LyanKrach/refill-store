@@ -1055,10 +1055,28 @@ export function AdminSettings() {
           {(() => {
             const liveCo = livePublicConfig?.centralOneMaintenance;
             const savedCo = config.centralOneMaintenance;
+            const toMs = (ts: unknown) => {
+              if (!ts) return 0;
+              if (typeof (ts as { toMillis?: () => number }).toMillis === 'function') {
+                return (ts as { toMillis: () => number }).toMillis();
+              }
+              if (typeof (ts as { _seconds?: number })._seconds === 'number') {
+                return (ts as { _seconds: number })._seconds * 1000;
+              }
+              if (typeof (ts as { seconds?: number }).seconds === 'number') {
+                return (ts as { seconds: number }).seconds * 1000;
+              }
+              return 0;
+            };
+            const freshestCheckedAt =
+              toMs(savedCo?.lastCheckedAt) >= toMs(liveCo?.lastCheckedAt)
+                ? savedCo?.lastCheckedAt
+                : liveCo?.lastCheckedAt;
             const coState = liveCo
               ? {
                   ...savedCo,
                   ...liveCo,
+                  lastCheckedAt: freshestCheckedAt ?? null,
                 }
               : savedCo;
             const coActive = Boolean(coState?.active);

@@ -22,6 +22,7 @@ import {
   INEFABLE_FREE_FIRE_ID_NEW,
 } from '../lib/storefront';
 import { PAGE_LIMIT } from '../lib/pagination';
+import { getCachedPublicCatalog } from '../lib/publicCatalogCache';
 import { rateLimit } from '../middleware/rateLimit';
 import * as fazerCards from '../services/fazercards';
 import * as chatbotService from '../services/chatbot';
@@ -111,7 +112,6 @@ publicRouter.get(
 publicRouter.get(
   '/catalog',
   asyncHandler(async (req, res) => {
-    const config = await getConfig();
     const storefront = resolveStorefront(req);
     const familyQuery = z.object({
       family: z.enum(FAZER_FAMILIES).optional(),
@@ -120,59 +120,82 @@ publicRouter.get(
       limit: z.coerce.number().int().min(PAGE_LIMIT.min).max(PAGE_LIMIT.max).default(30),
     });
     const { family, search, cursor, limit } = parseQuery(req, familyQuery);
+    const cacheKey = `catalog-base:${storefront}:${family ?? ''}:${search ?? ''}:${cursor ?? ''}:${limit}`;
 
     if (storefront === 'fazercards') {
-      const families = family ? [family] : [...FAZER_FAMILIES];
-      const results = await Promise.all(
-        families.map(async (currentFamily) => {
-          const [page, total] = await Promise.all([
-            family
-              ? search
-                ? catalog.searchStorefrontGamesByFamily(currentFamily, search, { cursor, limit })
-                : catalog.pageStorefrontGamesByFamily(currentFamily, { cursor, limit })
-              : catalog.listStorefrontHomeGamesByFamily(currentFamily, HOME_CATEGORIES_PER_FAMILY).then((items) => ({
-                  items,
-                  nextCursor: null,
-                  total: undefined,
-                })),
-            family ? Promise.resolve(undefined) : catalog.countStorefrontGamesByFamily(currentFamily),
-          ]);
-          if (currentFamily === 'topup' && family && !cursor && (!search || 'free-fire'.includes(search.toLowerCase()) || 'freefire'.includes(search.toLowerCase()) || search.toLowerCase().includes('free'))) {
-            const inefableGames = await Promise.all([
-              catalog.getGame('freefire-id').catch(() => null),
-              catalog.getGame(INEFABLE_FREE_FIRE_ID).catch(() => null),
+      // Caché base de 45s: sólo lecturas de Firestore; nunca incluye el stock vivo de 15s.
+      const results = await getCachedPublicCatalog(cacheKey, async () => {
+        const families = family ? [family] : [...FAZER_FAMILIES];
+        return Promise.all(
+          families.map(async (currentFamily) => {
+            const [page, total] = await Promise.all([
+              family
+                ? search
+                  ? catalog.searchStorefrontGamesByFamily(currentFamily, search, { cursor, limit })
+                  : catalog.pageStorefrontGamesByFamily(currentFamily, { cursor, limit })
+                : catalog.listStorefrontHomeGamesByFamily(currentFamily, HOME_CATEGORIES_PER_FAMILY).then((items) => ({
+                    items,
+                    nextCursor: null,
+                    total: undefined,
+                  })),
+              family ? Promise.resolve(undefined) : catalog.countStorefrontGamesByFamily(currentFamily),
             ]);
-            for (const freeFire of inefableGames) {
-              if (freeFire?.active && freeFire.provider === 'inefable' && !page.items.some((g) => g.id === freeFire.id)) {
-                const fazerIndex = page.items.findIndex((item) => item.id === FAZER_FREE_FIRE_ID);
-                page.items.splice(fazerIndex >= 0 ? fazerIndex + 1 : 0, 0, freeFire);
-                if (page.total !== undefined) page.total += 1;
+            if (currentFamily === 'topup' && family && !cursor && (!search || 'free-fire'.includes(search.toLowerCase()) || 'freefire'.includes(search.toLowerCase()) || search.toLowerCase().includes('free'))) {
+              const inefableGames = await Promise.all([
+                catalog.getGame('freefire-id').catch(() => null),
+                catalog.getGame(INEFABLE_FREE_FIRE_ID).catch(() => null),
+              ]);
+              for (const freeFire of inefableGames) {
+                if (freeFire?.active && freeFire.provider === 'inefable' && !page.items.some((g) => g.id === freeFire.id)) {
+                  const fazerIndex = page.items.findIndex((item) => item.id === FAZER_FREE_FIRE_ID);
+                  page.items.splice(fazerIndex >= 0 ? fazerIndex + 1 : 0, 0, freeFire);
+                  if (page.total !== undefined) page.total += 1;
+                }
               }
             }
-          }
-          let extraCount = 0;
-          if (currentFamily === 'topup' && !cursor) {
-            const term = search?.toLowerCase();
-            const known = new Set(page.items.map((item) => item.id));
-            const extras = (await catalog.listManualInefableGames()).filter(
-              (game) => !known.has(game.id) && (!term || game.name.toLowerCase().includes(term))
-            );
-            page.items.push(...extras);
-            if (page.total !== undefined) page.total += extras.length;
-            extraCount = extras.length;
-          }
-          return {
-            family: currentFamily,
-            ...page,
-            categoryTotal: total === undefined ? undefined : total + extraCount,
-          };
-        })
-      );
+            let extraCount = 0;
+            if (currentFamily === 'topup' && !cursor) {
+              const term = search?.toLowerCase();
+              const known = new Set(page.items.map((item) => item.id));
+              const extras = (await catalog.listManualInefableGames()).filter(
+                (game) => !known.has(game.id) && (!term || game.name.toLowerCase().includes(term))
+              );
+              page.items.push(...extras);
+              if (page.total !== undefined) page.total += extras.length;
+              extraCount = extras.length;
+            }
+
+            // Pre-filtra juegos sin `productCount` dentro del caché base para no leer
+            // productos de Firestore en cada refresco de 30s.
+            const sellableItems = (
+              await Promise.all(
+                page.items.map(async (game) => {
+                  if (catalog.isTemporarilyOutOfStockCentralOneGame(game)) return game;
+                  if (game.active === false) return null;
+                  if (typeof game.productCount === 'number') return game.productCount > 0 ? game : null;
+                  return (await catalog.hasSellableProducts(game.id)) ? game : null;
+                })
+              )
+            ).filter((game): game is Game => Boolean(game));
+
+            return {
+              family: currentFamily,
+              items: sellableItems,
+              nextCursor: page.nextCursor,
+              total: page.total,
+              categoryTotal: total === undefined ? undefined : total + extraCount,
+            };
+          })
+        );
+      });
+
+      // Overlay de disponibilidad en vivo (caché independiente de 15s) SIEMPRE fuera del caché de 45s.
       const anyLiveIds = results.some((r) =>
         r.items.some((g) => g.provider === 'centralone' && Array.isArray(g.liveOfferIds) && g.liveOfferIds.length > 0)
       );
       const canRecoverOutOfStock = !cursor && centralOne.isCentralOneConfigured();
-      const [stockMap, outOfStockCoGames] = await Promise.all([
+      const [config, stockMap, outOfStockCoGames] = await Promise.all([
+        getConfig(),
         anyLiveIds || canRecoverOutOfStock ? centralOne.getLiveCatalogStockMap() : Promise.resolve(null),
         canRecoverOutOfStock ? catalog.listOutOfStockCentralOneGames().catch(() => [] as Game[]) : Promise.resolve([] as Game[]),
       ]);
@@ -231,15 +254,22 @@ publicRouter.get(
       return;
     }
 
-    const gameList = (await catalog.listGames({ onlyActive: true })).filter((game) =>
-      belongsToStorefront(game, storefront)
-    );
-    const rawProducts = (
-      await Promise.all(
-        gameList.map((game) => catalog.listProducts({ gameId: game.id }))
-      )
-    ).flat();
-    const productList = await filterAvailableProducts(rawProducts);
+    const { gameList, rawProducts } = await getCachedPublicCatalog(cacheKey, async () => {
+      const gamesVisible = (await catalog.listGames({ onlyActive: true })).filter((game) =>
+        belongsToStorefront(game, storefront)
+      );
+      const productsRaw = (
+        await Promise.all(
+          gamesVisible.map((game) => catalog.listProducts({ gameId: game.id }))
+        )
+      ).flat();
+      return { gameList: gamesVisible, rawProducts: productsRaw };
+    });
+
+    const [config, productList] = await Promise.all([
+      getConfig(),
+      filterAvailableProducts(rawProducts),
+    ]);
     const gamesWithProducts = new Set(productList.map((product) => product.gameId));
     const visibleGames = gameList.filter((game) => gamesWithProducts.has(game.id));
 
@@ -347,13 +377,23 @@ publicRouter.get(
   '/products/:productId',
   asyncHandler(async (req, res) => {
     const { productId } = parseParams(req, z.object({ productId: z.string().min(1) }));
-    const config = await getConfig();
-    const product = await catalog.getProduct(productId);
-    const game = await catalog.getGame(product.gameId);
-    assertStorefrontGame(req, game);
-    const stockMap = centralOne.productUsesCentralOne(product)
-      ? await centralOne.getLiveCatalogStockMap()
-      : null;
+    const storefront = resolveStorefront(req);
+    const cacheKey = `product-base:${storefront}:${productId}`;
+
+    // Sólo cachea la lectura base de Firestore (45s); la disponibilidad en vivo (15s) se evalúa siempre.
+    const { product, game } = await getCachedPublicCatalog(cacheKey, async () => {
+      const loadedProduct = await catalog.getProduct(productId);
+      const loadedGame = await catalog.getGame(loadedProduct.gameId);
+      assertStorefrontGame(req, loadedGame);
+      return { product: loadedProduct, game: loadedGame };
+    });
+
+    const [config, stockMap] = await Promise.all([
+      getConfig(),
+      centralOne.productUsesCentralOne(product)
+        ? centralOne.getLiveCatalogStockMap()
+        : Promise.resolve(null),
+    ]);
     const availability = centralOne.resolveProductLiveAvailability(product, stockMap);
     const recoverableOutOfStock = catalog.isTemporarilyOutOfStockCentralOneGame(game);
     if ((!game.active && !recoverableOutOfStock) || !availability.available) {
@@ -366,6 +406,7 @@ publicRouter.get(
     const effectiveProduct = availability.checked
       ? { ...product, active: true, stock: availability.stock }
       : product;
+
     ok(res, {
       rate: config.rate.value,
       game: catalog.toPublicGame(effectiveGame),
@@ -379,16 +420,26 @@ publicRouter.get(
   '/games/:gameId',
   asyncHandler(async (req, res) => {
     const { gameId } = parseParams(req, z.object({ gameId: z.string().min(1) }));
-    const config = await getConfig();
+    const storefront = resolveStorefront(req);
+    const cacheKey = `game-base:${storefront}:${gameId}`;
 
-    const [game, rawProducts] = await Promise.all([
-      catalog.getGame(gameId),
-      catalog.listProducts({ gameId }),
-    ]);
-    assertStorefrontGame(req, game);
+    // Sólo cachea la lectura base de Firestore (45s); el filtrado por stock vivo (15s) corre siempre.
+    const { game, rawProducts } = await getCachedPublicCatalog(cacheKey, async () => {
+      const [loadedGame, loadedProducts] = await Promise.all([
+        catalog.getGame(gameId),
+        catalog.listProducts({ gameId }),
+      ]);
+      assertStorefrontGame(req, loadedGame);
+      return { game: loadedGame, rawProducts: loadedProducts };
+    });
+
     const recoverableOutOfStock = catalog.isTemporarilyOutOfStockCentralOneGame(game);
     if (!game.active && !recoverableOutOfStock) throw notFound('Ese juego no está disponible ahora.');
-    const productList = await filterAvailableProducts(rawProducts);
+
+    const [config, productList] = await Promise.all([
+      getConfig(),
+      filterAvailableProducts(rawProducts),
+    ]);
     if (productList.length === 0) {
       if (game.provider === 'centralone' && game.active) {
         scheduleGameSummaryRefresh([game.id]);

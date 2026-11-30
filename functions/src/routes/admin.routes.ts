@@ -1891,10 +1891,37 @@ adminRouter.patch(
   })
 );
 
+async function loadAdminConfigWithCheckTimestamp() {
+  const [config, coPrivateSnap] = await Promise.all([
+    getConfig({ fresh: true }),
+    privateCentralOneConfigDoc().get().catch(() => null),
+  ]);
+  const lastChecked = coPrivateSnap?.data()?.maintenanceLastCheckedAt;
+  if (lastChecked) {
+    const privateMs = typeof lastChecked.toMillis === 'function' ? lastChecked.toMillis() : 0;
+    const publicChecked = config.centralOneMaintenance?.lastCheckedAt as
+      | { toMillis?: () => number }
+      | null
+      | undefined;
+    const publicMs =
+      publicChecked && typeof publicChecked.toMillis === 'function' ? publicChecked.toMillis() : 0;
+    if (privateMs > publicMs) {
+      return {
+        ...config,
+        centralOneMaintenance: {
+          ...config.centralOneMaintenance,
+          lastCheckedAt: lastChecked,
+        },
+      };
+    }
+  }
+  return config;
+}
+
 adminRouter.get(
   '/config',
   asyncHandler(async (_req, res) => {
-    ok(res, { config: await getConfig({ fresh: true }) });
+    ok(res, { config: await loadAdminConfigWithCheckTimestamp() });
   })
 );
 
@@ -2120,7 +2147,7 @@ adminRouter.post(
       actorEmail: actor.email,
       ip: clientIp(req),
     });
-    const config = await getConfig({ fresh: true });
+    const config = await loadAdminConfigWithCheckTimestamp();
     ok(res, { ...result, config });
   })
 );

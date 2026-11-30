@@ -64,28 +64,14 @@ export const api = onRequest(
   createApp()
 );
 
-/** Caduca órdenes sin pagar y limpia contadores de rate limit. */
+/**
+ * Caduca órdenes sin pagar, limpia contadores de rate limit y reembolsa
+ * órdenes `in_review` cuyo plazo de revisión manual (1 hora) ya venció.
+ */
 export const expireOrders = onSchedule(
   {
     // Cada 5 minutos: con 15, una orden de 30 minutos podía seguir viva casi 45
     // y ocupar cupo del tope de órdenes abiertas del cliente.
-    schedule: 'every 5 minutes',
-    timeZone: STORE_TIMEZONE,
-    timeoutSeconds: 120,
-  },
-  async () => {
-    const expired = await expireStaleOrders();
-    const cleaned = await cleanupRateLimits();
-    log.info('Mantenimiento periódico completado', { expired, cleaned });
-  }
-);
-
-/**
- * Cancela y reembolsa automáticamente las órdenes `in_review` cuyo plazo de
- * revisión manual (1 hora) ya venció.
- */
-export const refundReviewOrders = onSchedule(
-  {
     schedule: 'every 5 minutes',
     timeZone: STORE_TIMEZONE,
     timeoutSeconds: 120,
@@ -102,10 +88,12 @@ export const refundReviewOrders = onSchedule(
     ],
   },
   async () => {
-    const refunded = await refundStaleReviewOrders(50);
-    if (refunded > 0) {
-      log.info('Barrido de órdenes en revisión vencidas completado', { refunded });
-    }
+    const [expired, cleaned, refunded] = await Promise.all([
+      expireStaleOrders(),
+      cleanupRateLimits(),
+      refundStaleReviewOrders(50),
+    ]);
+    log.info('Mantenimiento periódico completado', { expired, cleaned, refunded });
   }
 );
 
@@ -193,7 +181,7 @@ export const refreshRate = onSchedule(
  */
 export const syncCentralOneCatalog = onSchedule(
   {
-    schedule: 'every 10 minutes',
+    schedule: 'every 60 minutes',
     timeZone: STORE_TIMEZONE,
     timeoutSeconds: 60,
   },
