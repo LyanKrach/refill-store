@@ -46,8 +46,10 @@ import * as fazercards from '../services/fazercards';
 import * as centralOne from '../services/centralOne';
 import { checkOrderProviderStatus, orderDeliveryDoc } from '../services/dispatch';
 import { enqueueCentralOneSync, recordDeletedGame, unrecordDeletedGame } from '../services/centralOneCatalogSync';
+import { checkCentralOneMaintenance } from '../services/centralOneMonitor';
 import { listEvents } from '../services/orderEvents';
 import { getConfig, updateConfig } from '../services/settings';
+import { isEffectiveMaintenanceActive } from '../lib/maintenance';
 import * as settings from '../services/settings';
 import * as bankLedgerService from '../services/bankLedger';
 import * as bcvRatesService from '../services/bcvRates';
@@ -177,7 +179,7 @@ adminRouter.get(
         profit: change(totals.profitUsd, previous.profitUsd),
       },
       rate: config.rate,
-      maintenanceMode: config.features.maintenanceMode,
+      maintenanceMode: isEffectiveMaintenanceActive(config),
     });
   })
 );
@@ -1970,6 +1972,7 @@ const configPatchSchema = z.object({
   features: z
     .object({
       maintenanceMode: z.boolean(),
+      autoSyncCentralOneMaintenance: z.boolean(),
       maintenanceMessage: z.string().trim().max(200),
       autoDispatchEnabled: z.boolean(),
       manualProductsEnabled: z.boolean(),
@@ -2093,6 +2096,22 @@ adminRouter.patch(
     });
 
     ok(res, { config });
+  })
+);
+
+adminRouter.post(
+  '/maintenance/check-central-one',
+  requireAdmin,
+  rateLimit({ name: 'admin_maintenance_check_co', max: 20, windowSeconds: 300 }),
+  asyncHandler(async (req, res) => {
+    const actor = currentUser(req);
+    const result = await checkCentralOneMaintenance({
+      actorUid: actor.uid,
+      actorEmail: actor.email,
+      ip: clientIp(req),
+    });
+    const config = await getConfig({ fresh: true });
+    ok(res, { ...result, config });
   })
 );
 

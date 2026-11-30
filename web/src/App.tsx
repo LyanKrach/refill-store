@@ -1,8 +1,13 @@
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { StoreLayout } from '@/components/layout/StoreLayout';
 import { AdminLayout } from '@/components/layout/AdminLayout';
 import { RechargeTourProvider } from '@/features/tour/RechargeTour';
 import { RequireAdmin, RequireAuth, RequireStaff, ScrollToTop } from '@/components/common/Guards';
+import { MaintenanceScreen } from '@/components/common/MaintenanceScreen';
+import { FullPageLoader } from '@/components/ui/Feedback';
+import { useAuth } from '@/providers/AuthProvider';
+import { useConfig } from '@/providers/ConfigProvider';
+import { ROUTES } from '@/lib/constants';
 
 import { HomePage } from '@/pages/HomePage';
 import { GamePage } from '@/pages/GamePage';
@@ -41,6 +46,41 @@ import { AdminChatbotPage } from '@/pages/admin/AdminChatbotPage';
 import { AdminBankLedger } from '@/pages/admin/AdminBankLedger';
 import { AccountDeletionPage, PrivacyPolicyPage } from '@/pages/PrivacyPolicyPage';
 
+/**
+ * Gate global de mantenimiento para la tienda pública.
+ * - `/admin/*`, `/entrar`, `/login` y `/auth/action` nunca quedan bloqueadas.
+ * - Los usuarios staff/admin conservan acceso completo a la tienda.
+ */
+function StoreMaintenanceGate() {
+  const location = useLocation();
+  const { isStaff, loading: authLoading } = useAuth();
+  const { effectiveMaintenanceMode, maintenanceReady } = useConfig();
+
+  const pathname = location.pathname;
+  const isLoginPath = pathname === ROUTES.login || pathname === '/login';
+
+  if (isLoginPath) {
+    if (effectiveMaintenanceMode && !isStaff) {
+      return (
+        <div className="min-h-dvh bg-base text-slate-100">
+          <LoginPage />
+        </div>
+      );
+    }
+    return <StoreLayout />;
+  }
+
+  if (!maintenanceReady || (effectiveMaintenanceMode && authLoading)) {
+    return <FullPageLoader label="Cargando…" />;
+  }
+
+  if (effectiveMaintenanceMode && !isStaff) {
+    return <MaintenanceScreen />;
+  }
+
+  return <StoreLayout />;
+}
+
 export function App() {
   return (
     <BrowserRouter>
@@ -52,7 +92,7 @@ export function App() {
         <Route path="/auth/action" element={<AuthActionPage />} />
 
         {/* --- Tienda --- */}
-        <Route element={<StoreLayout />}>
+        <Route element={<StoreMaintenanceGate />}>
           <Route index element={<HomePage />} />
           <Route path="familia/:family" element={<FamilyPage />} />
           <Route path="juego/:slug" element={<GamePage />} />
@@ -60,6 +100,7 @@ export function App() {
               ve el precio antes de que se le pida iniciar sesión. */}
           <Route path="comprar/:productId" element={<CheckoutPage />} />
           <Route path="entrar" element={<LoginPage />} />
+          <Route path="login" element={<LoginPage />} />
           <Route path="ayuda" element={<FaqPage />} />
           <Route path="soporte" element={<SupportPage />} />
           <Route path="privacidad" element={<PrivacyPolicyPage />} />

@@ -52,8 +52,8 @@ export function CheckoutPage() {
   const location = useLocation();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { user, me, signInWithGoogle } = useAuth();
-  const { config } = useConfig();
+  const { user, me, isStaff, signInWithGoogle } = useAuth();
+  const { config, effectiveMaintenanceMode } = useConfig();
   const { notify: notifyTour } = useRechargeTour();
 
   const incoming = (location.state as CheckoutState | null) ?? null;
@@ -281,12 +281,12 @@ export function CheckoutPage() {
     );
   }
 
-  if (config?.features.maintenanceMode) {
+  if (effectiveMaintenanceMode && !isStaff) {
     return (
       <div className="mx-auto max-w-lg px-4 py-16">
         <ErrorState
           title="Estamos en mantenimiento"
-          message={config.features.maintenanceMessage}
+          message={config?.features.maintenanceMessage || 'Volvemos en unos minutos.'}
           action={
             <ButtonLink to={ROUTES.home} variant="secondary">
               Volver al inicio

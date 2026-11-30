@@ -12,6 +12,7 @@ import type {
   AdminOverview,
   AppConfig,
   AuditLog,
+  CentralOneMaintenanceState,
   BankLedgerEntry,
   BankLedgerQueryResult,
   BcvRateRecord,
@@ -603,6 +604,33 @@ export function useUpdateConfig() {
     mutationFn: (patch: Record<string, unknown>) =>
       api.patch<{ config: AppConfig }>('/admin/config', patch),
     onSuccess: invalidate,
+  });
+}
+
+export interface CheckCentralOneMaintenanceResponse {
+  state: CentralOneMaintenanceState;
+  changed: boolean;
+  previousActive: boolean;
+  manualMaintenanceMode: boolean;
+  autoSyncCentralOneMaintenance: boolean;
+  effectiveMaintenanceMode: boolean;
+  monitoredUrl: string;
+  config: AppConfig;
+}
+
+export function useCheckCentralOneMaintenance() {
+  const queryClient = useQueryClient();
+  const invalidate = useConfigInvalidator();
+
+  return useMutation({
+    mutationFn: () =>
+      api.post<CheckCentralOneMaintenanceResponse>('/admin/maintenance/check-central-one'),
+    onSuccess: (data) => {
+      if (data?.config) {
+        queryClient.setQueryData(QUERY_KEYS.adminConfig, { config: data.config });
+      }
+      invalidate();
+    },
   });
 }
 

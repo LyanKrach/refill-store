@@ -1053,6 +1053,7 @@ export interface AppConfig {
   };
   features: {
     maintenanceMode: boolean;
+    autoSyncCentralOneMaintenance: boolean;
     maintenanceMessage: string;
     autoDispatchEnabled: boolean;
     manualProductsEnabled: boolean;
@@ -1060,6 +1061,7 @@ export interface AppConfig {
     referralsEnabled: boolean;
     creatorsEnabled: boolean;
   };
+  centralOneMaintenance: CentralOneMaintenanceState;
   announcement: {
     enabled: boolean;
     intervalSeconds: number;
@@ -1091,6 +1093,17 @@ export interface AppConfig {
   tiers: TierDefinition[];
   updatedAt: TimestampLike | null;
   updatedBy: string | null;
+}
+
+/** Estado de mantenimiento detectado en Central One (mantenido por backend). */
+export interface CentralOneMaintenanceState {
+  active: boolean;
+  lastCheckedAt: TimestampLike | null;
+  changedAt: TimestampLike | null;
+  reason: string;
+  httpStatus: number | null;
+  consecutiveDown: number;
+  consecutiveUp: number;
 }
 
 /** Datos visuales públicos de cada asistente. Las instrucciones se guardan aparte. */
@@ -1149,10 +1162,17 @@ export interface PublicConfig {
   features: Pick<
     AppConfig['features'],
     | 'maintenanceMode'
+    | 'autoSyncCentralOneMaintenance'
     | 'maintenanceMessage'
     | 'couponsEnabled'
     | 'referralsEnabled'
     | 'creatorsEnabled'
+  > & {
+    effectiveMaintenanceMode: boolean;
+  };
+  centralOneMaintenance: Pick<
+    CentralOneMaintenanceState,
+    'active' | 'lastCheckedAt' | 'changedAt' | 'reason' | 'httpStatus'
   >;
   announcement: AppConfig['announcement'];
   contact: AppConfig['contact'];

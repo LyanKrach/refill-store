@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
+  AlertTriangle,
   Bell,
   Gamepad2,
   Home,
@@ -663,6 +664,43 @@ function AnnouncementBar() {
   );
 }
 
+function StaffMaintenanceBanner() {
+  const { isStaff } = useAuth();
+  const { effectiveMaintenanceMode, maintenanceSource } = useConfig();
+
+  if (!isStaff || !effectiveMaintenanceMode) return null;
+
+  const sourceLabel =
+    maintenanceSource === 'both'
+      ? 'Modo manual y Central One (automático)'
+      : maintenanceSource === 'centralone'
+        ? 'Central One (automático)'
+        : 'Modo manual';
+
+  return (
+    <div
+      role="status"
+      className="border-b border-amber-500/30 bg-amber-500/15 px-4 py-2 text-center text-xs font-medium text-amber-200"
+    >
+      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-center gap-x-3 gap-y-1">
+        <span className="inline-flex items-center gap-1.5">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden />
+          <span>
+            Tienda en mantenimiento activo · Origen:{' '}
+            <strong className="font-semibold text-amber-100">{sourceLabel}</strong>
+          </span>
+        </span>
+        <Link
+          to={ROUTES.adminSettings}
+          className="font-semibold text-amber-100 underline underline-offset-2 hover:text-white"
+        >
+          Configuración
+        </Link>
+      </div>
+    </div>
+  );
+}
+
 export function StoreLayout() {
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -675,6 +713,7 @@ export function StoreLayout() {
 
   return (
     <div className="flex min-h-dvh w-full max-w-full flex-col overflow-x-hidden">
+      <StaffMaintenanceBanner />
       <Header onOpenMenu={() => setMenuOpen(true)} />
       <CategoryNav />
       <AnnouncementBar />

@@ -32,6 +32,7 @@ import {
   enqueueCentralOneSync,
   runCentralOneSync as executeCentralOneSync,
 } from './services/centralOneCatalogSync';
+import { checkCentralOneMaintenance } from './services/centralOneMonitor';
 import { expireStaleOrders, refundStaleReviewOrders } from './services/orders';
 import { refreshAutoRate, alertStaleRate } from './services/rate';
 import { ensureTodayBcvRate } from './services/bcvRates';
@@ -237,6 +238,29 @@ export const syncCentralOneCatalog = onSchedule(
       return;
     }
     log.info('Sync de Central One encolada por el cron', { id: queued.id });
+  }
+);
+
+/**
+ * Sondea cada 2 minutos la disponibilidad del portal/API de Central One para
+ * sincronizar automáticamente el modo mantenimiento de la tienda.
+ */
+export const monitorCentralOneMaintenance = onSchedule(
+  {
+    schedule: 'every 2 minutes',
+    timeZone: STORE_TIMEZONE,
+    timeoutSeconds: 60,
+    secrets: [CENTRAL_ONE_API_KEY],
+  },
+  async () => {
+    const result = await checkCentralOneMaintenance();
+    log.info('Chequeo de mantenimiento Central One', {
+      active: result.state.active,
+      changed: result.changed,
+      reason: result.state.reason,
+      httpStatus: result.state.httpStatus,
+      effectiveMaintenanceMode: result.effectiveMaintenanceMode,
+    });
   }
 );
 

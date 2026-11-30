@@ -21,8 +21,9 @@ import * as centralOne from '../services/centralOne';
 import * as paymentProofVision from '../services/paymentProofVision';
 import { listEvents } from '../services/orderEvents';
 import { getConfig } from '../services/settings';
+import { isEffectiveMaintenanceActive } from '../lib/maintenance';
 import { assertStorefrontGame } from '../lib/storefront';
-import { invalidArgument } from '../lib/errors';
+import { invalidArgument, maintenance } from '../lib/errors';
 import { round, usdToBs } from '../lib/money';
 import type { Game, Product } from '../types/models';
 
@@ -93,6 +94,10 @@ ordersRouter.post(
   }),
   asyncHandler(async (req, res) => {
     const user = currentUser(req);
+    const currentConfig = await getConfig();
+    if (isEffectiveMaintenanceActive(currentConfig) && !user.isStaff) {
+      throw maintenance(currentConfig.features.maintenanceMessage);
+    }
     const body = parseBody(req, createOrderSchema);
     const profile = await usersService.ensureProfile(user);
     const [game, product] = await Promise.all([
@@ -195,6 +200,10 @@ ordersRouter.post(
   }),
   asyncHandler(async (req, res) => {
     const user = currentUser(req);
+    const config = await getConfig();
+    if (isEffectiveMaintenanceActive(config) && !user.isStaff) {
+      throw maintenance(config.features.maintenanceMessage);
+    }
     const body = parseBody(req, analyzePaymentProofSchema);
 
     if (body.orderId) {
@@ -348,6 +357,9 @@ ordersRouter.post(
       usersService.ensureProfile(user),
       catalog.getProduct(body.productId),
     ]);
+    if (isEffectiveMaintenanceActive(config) && !user.isStaff) {
+      throw maintenance(config.features.maintenanceMessage);
+    }
     const game = await catalog.getGame(product.gameId);
     assertStorefrontGame(req, game);
 

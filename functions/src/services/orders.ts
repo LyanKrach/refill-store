@@ -47,12 +47,14 @@ import * as stats from './stats';
 import * as usersService from './users';
 import { addEvent } from './orderEvents';
 import { getConfig } from './settings';
+import { isEffectiveMaintenanceActive } from '../lib/maintenance';
 import * as bankLedgerService from './bankLedger';
 import { buildManualOrderUrl } from './whatsapp';
 import { buildCallPlan } from './dispatch';
 import { resolveWebUserForWhatsappOrder } from './whatsappSync';
 import type { AuthUser } from '../middleware/auth';
 import type {
+  AppConfig,
   Order,
   OrderCreatorRef,
   OrderPricing,
@@ -60,6 +62,12 @@ import type {
   PaymentMethod,
   UserProfile,
 } from '../types/models';
+
+function assertStoreNotInMaintenance(config: AppConfig, user: AuthUser): void {
+  if (isEffectiveMaintenanceActive(config) && !user.isStaff) {
+    throw maintenance(config.features.maintenanceMessage);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Lectura
@@ -348,9 +356,7 @@ export async function createOrder(
 ): Promise<Order> {
   const config = await getConfig();
 
-  if (config.features.maintenanceMode && !user.isStaff) {
-    throw maintenance(config.features.maintenanceMessage);
-  }
+  assertStoreNotInMaintenance(config, user);
 
   usersService.assertNotBanned(profile);
 
@@ -777,6 +783,7 @@ export async function createWalletTopupOrder(
 ): Promise<Order> {
   usersService.assertNotBanned(profile);
   const config = await getConfig();
+  assertStoreNotInMaintenance(config, user);
 
   await expireOwnStaleOrders(user.uid);
 
@@ -1122,6 +1129,8 @@ export async function verifyPayment(
   if (!['awaiting_payment', 'payment_rejected'].includes(order.status)) {
     throw failedPrecondition('Esta orden ya no admite verificación de pago.');
   }
+
+  assertStoreNotInMaintenance(config, user);
 
   if (order.expiresAt.toMillis() < Date.now()) {
     await expireOrder(order);
@@ -1929,6 +1938,7 @@ export async function setPaymentMethod(
 ): Promise<Order> {
   const order = await getOrderFor(orderId, user);
   const config = await getConfig();
+  assertStoreNotInMaintenance(config, user);
 
   if (!['awaiting_payment', 'payment_rejected'].includes(order.status)) {
     throw failedPrecondition('Esta orden ya no admite cambiar el método de pago.');
@@ -1991,6 +2001,7 @@ export async function setPaymentMethod(
 export async function payWithWallet(user: AuthUser, orderId: string): Promise<Order> {
   const order = await getOrderFor(orderId, user);
   const config = await getConfig();
+  assertStoreNotInMaintenance(config, user);
 
   if (!['awaiting_payment', 'payment_rejected'].includes(order.status)) {
     throw failedPrecondition('Esta orden ya no admite pago.');

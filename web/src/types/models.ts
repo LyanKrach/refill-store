@@ -635,6 +635,16 @@ export interface StoreNotice {
   active: boolean;
 }
 
+export interface CentralOneMaintenanceState {
+  active: boolean;
+  lastCheckedAt: TimestampLike | null;
+  changedAt: TimestampLike | null;
+  reason: string;
+  httpStatus: number | null;
+  consecutiveDown?: number;
+  consecutiveUp?: number;
+}
+
 export interface PublicConfig {
   storeName: string;
   tagline: string;
@@ -662,11 +672,14 @@ export interface PublicConfig {
   };
   features: {
     maintenanceMode: boolean;
+    autoSyncCentralOneMaintenance?: boolean;
+    effectiveMaintenanceMode?: boolean;
     maintenanceMessage: string;
     couponsEnabled: boolean;
     referralsEnabled: boolean;
     creatorsEnabled: boolean;
   };
+  centralOneMaintenance?: CentralOneMaintenanceState;
   announcement: {
     enabled: boolean;
     intervalSeconds: number;

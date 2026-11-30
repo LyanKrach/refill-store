@@ -23,6 +23,7 @@ import {
 import toast from 'react-hot-toast';
 import {
   useAdminConfig,
+  useCheckCentralOneMaintenance,
   useUpdateConfig,
   useSetRate,
   useSetRateAuto,
@@ -36,6 +37,8 @@ import {
   useChangeAdminEmail,
 } from '@/hooks/useAdmin';
 import { useAuth } from '@/providers/AuthProvider';
+import { useConfig } from '@/providers/ConfigProvider';
+import { centralOneReasonLabel } from '@/lib/maintenance';
 import { useDocumentTitle } from '@/hooks/useMisc';
 import { Card, CardHeader } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -55,9 +58,11 @@ import { CentralOnePanel } from './CentralOnePanel';
 export function AdminSettings() {
   useDocumentTitle('Panel · Configuración');
   const { isAdmin } = useAuth();
+  const { config: livePublicConfig } = useConfig();
 
   const configQuery = useAdminConfig();
   const updateConfig = useUpdateConfig();
+  const checkCentralOne = useCheckCentralOneMaintenance();
   const setRate = useSetRate();
   const setRateAuto = useSetRateAuto();
   const refreshRate = useRefreshRate();
@@ -1026,8 +1031,108 @@ export function AdminSettings() {
             onChange={(maintenanceMode) => patch('features', { maintenanceMode })}
             disabled={!isAdmin}
             label="Modo mantenimiento"
-            description="Bloquea la creación de órdenes para los clientes. El staff sigue pudiendo comprar."
+            description="Bloquea toda la tienda pública con pantalla de mantenimiento. El staff mantiene acceso al panel y a la tienda."
           />
+
+          <Switch
+            checked={sectionValue(
+              'features',
+              'autoSyncCentralOneMaintenance',
+              config.features.autoSyncCentralOneMaintenance ?? true
+            )}
+            onChange={(autoSyncCentralOneMaintenance) =>
+              patch('features', { autoSyncCentralOneMaintenance })
+            }
+            disabled={!isAdmin}
+            label="Sincronizar con Central One"
+            description="Activa y desactiva el modo mantenimiento automáticamente cuando Central One entre o salga de mantenimiento."
+          />
+
+          {(() => {
+            const liveCo = livePublicConfig?.centralOneMaintenance;
+            const savedCo = config.centralOneMaintenance;
+            const coState = liveCo
+              ? {
+                  ...savedCo,
+                  ...liveCo,
+                }
+              : savedCo;
+            const coActive = Boolean(coState?.active);
+            const autoSyncOn = sectionValue(
+              'features',
+              'autoSyncCentralOneMaintenance',
+              config.features.autoSyncCentralOneMaintenance ?? true
+            );
+
+            return (
+              <div className="rounded-xl border border-base-600/80 bg-base-900/60 px-4 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+                        Estado en vivo de Central One
+                      </span>
+                      <Badge variant={coActive ? 'danger' : 'success'}>
+                        {coActive ? 'En mantenimiento' : 'Operativo'}
+                      </Badge>
+                      {!autoSyncOn && (
+                        <Badge variant="default">Sincronización pausada</Badge>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-300">
+                      Motivo: {centralOneReasonLabel(coState)}
+                      {coState?.httpStatus ? ` · HTTP ${coState.httpStatus}` : ''}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      Última revisión:{' '}
+                      {coState?.lastCheckedAt
+                        ? formatDateTime(coState.lastCheckedAt)
+                        : 'Pendiente'}
+                      {coState?.changedAt
+                        ? ` · Último cambio: ${formatDateTime(coState.changedAt)}`
+                        : ''}
+                    </p>
+                    {!coActive && (coState?.consecutiveDown ?? 0) > 0 && (
+                      <p className="text-xs text-amber-400">
+                        Fallo detectado ({coState?.consecutiveDown}/2 chequeos para activar mantenimiento automático).
+                      </p>
+                    )}
+                    {coActive && (coState?.consecutiveUp ?? 0) > 0 && (
+                      <p className="text-xs text-emerald-400">
+                        Recuperación parcial ({coState?.consecutiveUp}/2 chequeos sanos para salir de mantenimiento).
+                      </p>
+                    )}
+                  </div>
+
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={!isAdmin}
+                    loading={checkCentralOne.isPending}
+                    leftIcon={<RefreshCw className="h-3.5 w-3.5" aria-hidden />}
+                    onClick={() => {
+                      checkCentralOne.mutate(undefined, {
+                        onSuccess: (res) => {
+                          if (res.state.active) {
+                            toast.error(
+                              `Central One en mantenimiento (${centralOneReasonLabel(res.state)}).`
+                            );
+                          } else {
+                            toast.success('Central One operativo.');
+                          }
+                        },
+                        onError: (error) => toast.error(errorMessage(error)),
+                      });
+                    }}
+                  >
+                    Verificar ahora
+                  </Button>
+                </div>
+              </div>
+            );
+          })()}
+
           <Switch
             checked={sectionValue(
               'features',
@@ -1065,7 +1170,11 @@ export function AdminSettings() {
 
           <Textarea
             label="Mensaje de mantenimiento"
-            defaultValue={config.features.maintenanceMessage}
+            value={sectionValue(
+              'features',
+              'maintenanceMessage',
+              config.features.maintenanceMessage
+            )}
             onChange={(event) => patch('features', { maintenanceMessage: event.target.value })}
             rows={2}
             disabled={!isAdmin}

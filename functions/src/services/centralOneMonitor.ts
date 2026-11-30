@@ -1,0 +1,347 @@
+/**
+ * Monitor automático de disponibilidad y mantenimiento de Central One.
+ *
+ * Consulta el portal web de Central One (y su API `/balance` si hay API key)
+ * con timeout corto y aplica histéresis anti-flapping para sincronizar el
+ * estado de mantenimiento automático sin sobrescribir el interruptor manual.
+ */
+import { centralOneApiKey, centralOneBaseUrl, centralOnePortalUrl } from '../config/env';
+import { configDoc, db, now } from '../config/firebase';
+import { log } from '../lib/logger';
+import * as audit from './audit';
+import {
+  DEFAULT_CENTRAL_ONE_MAINTENANCE_STATE,
+  isEffectiveMaintenanceActive,
+} from '../lib/maintenance';
+import { getConfig, invalidateConfigCache } from './settings';
+import type { CentralOneMaintenanceState, TimestampLike } from '../types/models';
+
+export const CENTRAL_ONE_MAINTENANCE_TIMEOUT_MS = 7_000;
+export const CENTRAL_ONE_HYSTERESIS_CHECKS = 2;
+
+export const CENTRAL_ONE_MAINTENANCE_MARKERS = [
+  'estamos en mantenimiento',
+  'we are under maintenance',
+  'temporalmente fuera de servicio',
+  'under maintenance',
+] as const;
+
+export type CentralOneProbeOutcome = 'up' | 'down_immediate' | 'down_transient';
+
+export interface CentralOneProbeResult {
+  outcome: CentralOneProbeOutcome;
+  reason: string;
+  httpStatus: number | null;
+}
+
+export interface CentralOneStateTransition {
+  state: CentralOneMaintenanceState;
+  changed: boolean;
+  previousActive: boolean;
+}
+
+export interface CheckCentralOneOptions {
+  fetchImpl?: typeof fetch;
+  portalUrl?: string;
+  apiBaseUrl?: string;
+  apiKey?: string;
+  timeoutMs?: number;
+  actorUid?: string | null;
+  actorEmail?: string | null;
+  ip?: string | null;
+}
+
+export interface CheckCentralOneResult {
+  state: CentralOneMaintenanceState;
+  changed: boolean;
+  previousActive: boolean;
+  manualMaintenanceMode: boolean;
+  autoSyncCentralOneMaintenance: boolean;
+  effectiveMaintenanceMode: boolean;
+  monitoredUrl: string;
+}
+
+/** Detecta marcadores explícitos de la pantalla de mantenimiento de Central One. */
+export function containsMaintenanceMarker(body: string): boolean {
+  if (!body) return false;
+  const normalized = body.toLowerCase();
+  return CENTRAL_ONE_MAINTENANCE_MARKERS.some((marker) => normalized.includes(marker));
+}
+
+/** Clasifica una respuesta HTTP o error de red en `up`, `down_immediate` o `down_transient`. */
+export function evaluateCentralOneProbeResponse(input: {
+  status?: number | null;
+  body?: string;
+  error?: unknown;
+}): CentralOneProbeResult {
+  if (input.error !== undefined && input.error !== null) {
+    const errName = (input.error as { name?: unknown })?.name;
+    const isTimeout = errName === 'AbortError' || errName === 'TimeoutError';
+    return {
+      outcome: 'down_transient',
+      reason: isTimeout ? 'timeout' : 'network_error',
+      httpStatus: null,
+    };
+  }
+
+  const status = typeof input.status === 'number' ? input.status : null;
+  const body = input.body ?? '';
+
+  if (status === 503) {
+    return {
+      outcome: 'down_immediate',
+      reason: 'http_503',
+      httpStatus: 503,
+    };
+  }
+
+  if (containsMaintenanceMarker(body)) {
+    return {
+      outcome: 'down_immediate',
+      reason: 'maintenance_page_detected',
+      httpStatus: status,
+    };
+  }
+
+  if (status === null) {
+    return {
+      outcome: 'down_transient',
+      reason: 'network_error',
+      httpStatus: null,
+    };
+  }
+
+  if (status === 502 || status === 504 || status >= 500) {
+    return {
+      outcome: 'down_transient',
+      reason: `http_${status}`,
+      httpStatus: status,
+    };
+  }
+
+  return {
+    outcome: 'up',
+    reason: 'operational',
+    httpStatus: status,
+  };
+}
+
+/**
+ * Calcula la transición de estado de mantenimiento aplicando:
+ * - Activación inmediata en `503` o marcadores explícitos.
+ * - Histéresis de 2 fallos consecutivos para timeouts/502/504/red.
+ * - Recuperación automática tras 2 chequeos sanos consecutivos.
+ */
+export function computeNextCentralOneMaintenanceState(
+  previous: Partial<CentralOneMaintenanceState> | null | undefined,
+  probe: CentralOneProbeResult,
+  timestamp: TimestampLike
+): CentralOneStateTransition {
+  const prev: CentralOneMaintenanceState = {
+    ...DEFAULT_CENTRAL_ONE_MAINTENANCE_STATE,
+    ...(previous ?? {}),
+  };
+  const previousActive = Boolean(prev.active);
+
+  if (probe.outcome === 'down_immediate') {
+    const changed = !previousActive;
+    return {
+      previousActive,
+      changed,
+      state: {
+        active: true,
+        lastCheckedAt: timestamp,
+        changedAt: changed ? timestamp : prev.changedAt,
+        reason: probe.reason,
+        httpStatus: probe.httpStatus,
+        consecutiveDown: (prev.consecutiveDown || 0) + 1,
+        consecutiveUp: 0,
+      },
+    };
+  }
+
+  if (probe.outcome === 'down_transient') {
+    const consecutiveDown = (prev.consecutiveDown || 0) + 1;
+    const active = previousActive || consecutiveDown >= CENTRAL_ONE_HYSTERESIS_CHECKS;
+    const changed = active !== previousActive;
+    return {
+      previousActive,
+      changed,
+      state: {
+        active,
+        lastCheckedAt: timestamp,
+        changedAt: changed ? timestamp : prev.changedAt,
+        reason: probe.reason,
+        httpStatus: probe.httpStatus,
+        consecutiveDown,
+        consecutiveUp: 0,
+      },
+    };
+  }
+
+  const consecutiveUp = (prev.consecutiveUp || 0) + 1;
+  const active = previousActive && consecutiveUp < CENTRAL_ONE_HYSTERESIS_CHECKS;
+  const changed = active !== previousActive;
+
+  return {
+    previousActive,
+    changed,
+    state: {
+      active,
+      lastCheckedAt: timestamp,
+      changedAt: changed ? timestamp : prev.changedAt,
+      reason: probe.reason,
+      httpStatus: probe.httpStatus,
+      consecutiveDown: 0,
+      consecutiveUp,
+    },
+  };
+}
+
+async function fetchWithTimeout(
+  url: string,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+  headers: Record<string, string>
+): Promise<CentralOneProbeResult> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetchImpl(url, {
+      method: 'GET',
+      headers,
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+    const body = await response.text().catch(() => '');
+    return evaluateCentralOneProbeResponse({ status: response.status, body });
+  } catch (error) {
+    return evaluateCentralOneProbeResponse({ error });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Ejecuta el chequeo HTTP contra el portal de Central One y, si hay API key
+ * configurada y el portal no falló ya, valida también `GET /balance`.
+ */
+export async function probeCentralOneHealth(options: {
+  fetchImpl?: typeof fetch;
+  portalUrl?: string;
+  apiBaseUrl?: string;
+  apiKey?: string;
+  timeoutMs?: number;
+} = {}): Promise<CentralOneProbeResult> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const portalUrl = (options.portalUrl ?? centralOnePortalUrl()).replace(/\/+$/, '');
+  const apiBaseUrl = (options.apiBaseUrl ?? centralOneBaseUrl()).replace(/\/+$/, '');
+  const apiKey = (options.apiKey ?? centralOneApiKey()).trim();
+  const timeoutMs = options.timeoutMs ?? CENTRAL_ONE_MAINTENANCE_TIMEOUT_MS;
+
+  const portalProbe = await fetchWithTimeout(portalUrl, fetchImpl, timeoutMs, {
+    Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
+    'User-Agent': 'RefillStore-HealthMonitor/1.0',
+  });
+
+  if (portalProbe.outcome === 'down_immediate' || portalProbe.outcome === 'down_transient') {
+    return portalProbe;
+  }
+
+  if (apiKey) {
+    const apiProbe = await fetchWithTimeout(`${apiBaseUrl}/balance`, fetchImpl, timeoutMs, {
+      Accept: 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    });
+    if (apiProbe.outcome === 'down_immediate' || apiProbe.outcome === 'down_transient') {
+      return apiProbe;
+    }
+    if (apiProbe.outcome === 'up') {
+      return apiProbe;
+    }
+  }
+
+  return portalProbe;
+}
+
+/**
+ * Sondea Central One, actualiza `config/app.centralOneMaintenance` de forma atómica
+ * y registra en la Bitácora cuando el estado efectivo de Central One cambia.
+ */
+export async function checkCentralOneMaintenance(
+  options: CheckCentralOneOptions = {}
+): Promise<CheckCentralOneResult> {
+  const monitoredUrl = (options.portalUrl ?? centralOnePortalUrl()).replace(/\/+$/, '');
+  const probe = await probeCentralOneHealth(options);
+  const timestamp = now();
+
+  const txResult = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(configDoc());
+    const data = (snap.data() as Record<string, unknown> | undefined) ?? {};
+    const features = (data.features as Record<string, unknown> | undefined) ?? {};
+    const prevState = data.centralOneMaintenance as Partial<CentralOneMaintenanceState> | undefined;
+
+    const transition = computeNextCentralOneMaintenanceState(prevState, probe, timestamp);
+    tx.set(configDoc(), { centralOneMaintenance: transition.state }, { merge: true });
+
+    const manualMaintenanceMode = Boolean(features.maintenanceMode);
+    const autoSyncCentralOneMaintenance =
+      typeof features.autoSyncCentralOneMaintenance === 'boolean'
+        ? features.autoSyncCentralOneMaintenance
+        : true;
+
+    return {
+      transition,
+      manualMaintenanceMode,
+      autoSyncCentralOneMaintenance,
+    };
+  });
+
+  invalidateConfigCache();
+  const updatedConfig = await getConfig({ fresh: true });
+  const effectiveMaintenanceMode = isEffectiveMaintenanceActive(updatedConfig);
+
+  if (txResult.transition.changed) {
+    const { state } = txResult.transition;
+    const summary = state.active
+      ? `Central One entró en mantenimiento (${state.reason}${state.httpStatus ? ` · HTTP ${state.httpStatus}` : ''}).`
+      : 'Central One volvió a estar operativo.';
+
+    log.warn('Cambio de estado de mantenimiento de Central One', {
+      active: state.active,
+      reason: state.reason,
+      httpStatus: state.httpStatus,
+      autoSyncEnabled: txResult.autoSyncCentralOneMaintenance,
+      effectiveMaintenanceMode,
+    });
+
+    await audit.record({
+      action: audit.ACTIONS.CENTRAL_ONE_MAINTENANCE_CHANGED,
+      actorUid: options.actorUid ?? null,
+      actorEmail: options.actorEmail ?? null,
+      targetType: 'config',
+      targetId: 'centralOneMaintenance',
+      summary,
+      data: {
+        active: state.active,
+        previousActive: txResult.transition.previousActive,
+        reason: state.reason,
+        httpStatus: state.httpStatus,
+        autoSyncCentralOneMaintenance: txResult.autoSyncCentralOneMaintenance,
+        manualMaintenanceMode: txResult.manualMaintenanceMode,
+        effectiveMaintenanceMode,
+      },
+      ip: options.ip ?? null,
+    });
+  }
+
+  return {
+    state: txResult.transition.state,
+    changed: txResult.transition.changed,
+    previousActive: txResult.transition.previousActive,
+    manualMaintenanceMode: txResult.manualMaintenanceMode,
+    autoSyncCentralOneMaintenance: txResult.autoSyncCentralOneMaintenance,
+    effectiveMaintenanceMode,
+    monitoredUrl,
+  };
+}

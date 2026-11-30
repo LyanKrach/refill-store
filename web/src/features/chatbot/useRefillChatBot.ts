@@ -134,8 +134,8 @@ export function useRefillChatBot() {
   const previewRef = useRef<PricePreview | null>(null);
   const previewMutation = usePricePreview();
 
-  const { user, me, signInWithGoogle } = useAuth();
-  const { config } = useConfig();
+  const { user, me, isStaff, signInWithGoogle } = useAuth();
+  const { config, effectiveMaintenanceMode } = useConfig();
   const createOrder = useCreateOrder();
   const verifyPayment = useVerifyPayment(orderData?.order.id);
   const cancelOrder = useCancelOrder();
@@ -599,10 +599,10 @@ export function useRefillChatBot() {
   };
 
   const askMethod = () => {
-    if (config?.features.maintenanceMode) {
+    if (effectiveMaintenanceMode && !isStaff) {
       botSay([
         {
-          text: config.features.maintenanceMessage || 'Estamos en mantenimiento. Intenta de nuevo más tarde.',
+          text: config?.features.maintenanceMessage || 'Estamos en mantenimiento. Intenta de nuevo más tarde.',
           actions: [MENU_ACTION],
         },
       ]);
@@ -650,7 +650,7 @@ export function useRefillChatBot() {
   const goToMethodOrPay = () => {
     const quote = previewRef.current;
     const coveredByWallet = walletRef.current && quote !== null && quote.amountDueUsd <= 0;
-    if (coveredByWallet && !config?.features.maintenanceMode) {
+    if (coveredByWallet && (!effectiveMaintenanceMode || isStaff)) {
       createOrderFor();
       return;
     }

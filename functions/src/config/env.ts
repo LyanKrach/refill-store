@@ -187,6 +187,21 @@ export const centralOneBaseUrl = () =>
   fromEnv('CENTRAL_ONE_BASE_URL', 'https://portal.centraloneglobal.com/api/v1');
 
 /**
+ * URL del portal web de Central One usada para detectar su pantalla de mantenimiento.
+ * Se deriva automáticamente del origen de `CENTRAL_ONE_BASE_URL` salvo que se
+ * sobrescriba con `CENTRAL_ONE_PORTAL_URL`.
+ */
+export const centralOnePortalUrl = () => {
+  const override = fromEnv('CENTRAL_ONE_PORTAL_URL', '');
+  if (override) return override.replace(/\/+$/, '');
+  try {
+    return new URL(centralOneBaseUrl()).origin;
+  } catch {
+    return 'https://portal.centraloneglobal.com';
+  }
+};
+
+/**
  * Valores que se guardan como marcador cuando el secreto real aún no existe.
  * Confundirlos con una clave haría llamadas condenadas a fallar (o, en el
  * webhook, firmar con un secreto que cualquiera puede adivinar).

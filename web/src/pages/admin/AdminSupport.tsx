@@ -159,6 +159,7 @@ export function AdminLogs() {
             { value: 'order.retried', label: 'Reintentos' },
             { value: 'order.refunded', label: 'Reembolsos' },
             { value: 'config.updated', label: 'Configuración' },
+            { value: 'centralone.maintenance.changed', label: 'Mantenimiento Central One' },
             { value: 'rate.updated', label: 'Cambios de tasa' },
             { value: 'user.role.changed', label: 'Cambios de rol' },
             { value: 'user.banned', label: 'Bloqueos' },

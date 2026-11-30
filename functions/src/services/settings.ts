@@ -8,6 +8,12 @@
 import { configDoc, now } from '../config/firebase';
 import { DEFAULT_TIERS } from '../lib/tiers';
 import type { AppConfig, PublicConfig } from '../types/models';
+import {
+  DEFAULT_CENTRAL_ONE_MAINTENANCE_STATE,
+  isEffectiveMaintenanceActive,
+} from '../lib/maintenance';
+
+export { DEFAULT_CENTRAL_ONE_MAINTENANCE_STATE, isEffectiveMaintenanceActive };
 
 /** Valores iniciales tomados del documento de especificaciones. */
 export const DEFAULT_CONFIG: AppConfig = {
@@ -78,6 +84,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   },
   features: {
     maintenanceMode: false,
+    autoSyncCentralOneMaintenance: true,
     maintenanceMessage: 'Estamos haciendo mantenimiento. Volvemos en unos minutos.',
     autoDispatchEnabled: true,
     manualProductsEnabled: true,
@@ -85,6 +92,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     referralsEnabled: true,
     creatorsEnabled: true,
   },
+  centralOneMaintenance: { ...DEFAULT_CENTRAL_ONE_MAINTENANCE_STATE },
   announcement: {
     enabled: false,
     intervalSeconds: 5,
@@ -197,6 +205,11 @@ export function toPublicConfig(config: AppConfig): PublicConfig {
     welcomeMessage: profile.welcomeMessage,
   });
 
+  const centralOneMaintenance = {
+    ...DEFAULT_CENTRAL_ONE_MAINTENANCE_STATE,
+    ...(config.centralOneMaintenance ?? {}),
+  };
+
   return {
     storeName: config.storeName,
     tagline: config.tagline,
@@ -215,11 +228,20 @@ export function toPublicConfig(config: AppConfig): PublicConfig {
     // del equipo, que no tienen por qué ser públicos.
     checkout: config.checkout,
     features: {
-      maintenanceMode: config.features.maintenanceMode,
+      maintenanceMode: Boolean(config.features.maintenanceMode),
+      autoSyncCentralOneMaintenance: config.features.autoSyncCentralOneMaintenance ?? true,
+      effectiveMaintenanceMode: isEffectiveMaintenanceActive(config),
       maintenanceMessage: config.features.maintenanceMessage,
       couponsEnabled: config.features.couponsEnabled,
       referralsEnabled: config.features.referralsEnabled,
       creatorsEnabled: config.features.creatorsEnabled,
+    },
+    centralOneMaintenance: {
+      active: Boolean(centralOneMaintenance.active),
+      lastCheckedAt: centralOneMaintenance.lastCheckedAt ?? null,
+      changedAt: centralOneMaintenance.changedAt ?? null,
+      reason: centralOneMaintenance.reason || 'operational',
+      httpStatus: centralOneMaintenance.httpStatus ?? null,
     },
     announcement: config.announcement,
     contact: config.contact,

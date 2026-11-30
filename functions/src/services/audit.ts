@@ -98,6 +98,8 @@ export const ACTIONS = {
   CENTRAL_ONE_SYNC_REQUESTED: 'centralone.sync.requested',
   /** Aviso de prueba del webhook de Central One pedido desde el panel. */
   CENTRAL_ONE_WEBHOOK_TESTED: 'centralone.webhook.tested',
+  /** Cambio de estado automático de mantenimiento de Central One. */
+  CENTRAL_ONE_MAINTENANCE_CHANGED: 'centralone.maintenance.changed',
   SETUP_ADMIN_GRANTED: 'setup.admin.granted',
   ADMIN_EMAIL_CHANGED: 'admin.email.changed',
   BANK_LEDGER_WITHDRAWAL_CREATED: 'bank_ledger.withdrawal.created',
