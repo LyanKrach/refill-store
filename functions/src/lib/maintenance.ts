@@ -12,8 +12,8 @@ export const DEFAULT_CENTRAL_ONE_MAINTENANCE_STATE: CentralOneMaintenanceState =
 };
 
 /**
- * Calcula si la tienda pública debe bloquearse:
- * `Boolean(maintenanceMode) || (Boolean(autoSyncCentralOneMaintenance) && Boolean(centralOneMaintenance?.active))`.
+ * Fuente única de verdad para el bloqueo de la tienda pública y endpoints de órdenes:
+ * depende directamente de `Boolean(config.features.maintenanceMode)`.
  */
 export function isEffectiveMaintenanceActive(
   config:
@@ -24,8 +24,5 @@ export function isEffectiveMaintenanceActive(
     | undefined
 ): boolean {
   if (!config) return false;
-  const manual = Boolean(config.features?.maintenanceMode);
-  const autoSync = config.features?.autoSyncCentralOneMaintenance ?? true;
-  const centralOneActive = Boolean(config.centralOneMaintenance?.active);
-  return manual || (autoSync && centralOneActive);
+  return Boolean(config.features?.maintenanceMode);
 }

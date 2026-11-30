@@ -13,6 +13,7 @@ import type {
   AppConfig,
   AuditLog,
   CentralOneMaintenanceState,
+  MaintenanceSource,
   BankLedgerEntry,
   BankLedgerQueryResult,
   BcvRateRecord,
@@ -611,7 +612,10 @@ export interface CheckCentralOneMaintenanceResponse {
   state: CentralOneMaintenanceState;
   changed: boolean;
   previousActive: boolean;
+  probeOutcome: 'up' | 'down_immediate' | 'down_transient';
   manualMaintenanceMode: boolean;
+  maintenanceModeChanged: boolean;
+  maintenanceSource: MaintenanceSource;
   autoSyncCentralOneMaintenance: boolean;
   effectiveMaintenanceMode: boolean;
   monitoredUrl: string;

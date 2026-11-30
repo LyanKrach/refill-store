@@ -116,6 +116,7 @@ function resetConfigDoc(overrides = {}) {
   store.set('config/app', {
     features: {
       maintenanceMode: false,
+      maintenanceSource: 'manual',
       autoSyncCentralOneMaintenance: true,
       maintenanceMessage: 'Estamos haciendo mantenimiento.',
       autoDispatchEnabled: true,
@@ -144,36 +145,41 @@ function getAuditEntries() {
     .map(([, val]) => val);
 }
 
-function makeResponse(status, body = '') {
+function makeResponse(status, body = '', url = 'https://portal.centraloneglobal.com/login') {
   return {
     status,
     ok: status >= 200 && status < 300,
+    url,
+    headers: { get: () => null },
     text: async () => body,
   };
 }
 
-test('HTML con "ESTAMOS EN MANTENIMIENTO" activa mantenimiento inmediato y registra en bitácora', async () => {
+test('a) Central One entra en mantenimiento (false -> true) con autoSync: true prende features.maintenanceMode', async () => {
   resetConfigDoc();
-  const html = '<html><body><h1>ESTAMOS EN MANTENIMIENTO</h1><p>Refill</p></body></html>';
+  const html = '<html><body><h1>ESTAMOS EN MANTENIMIENTO</h1></body></html>';
 
   const result = await checkCentralOneMaintenance({
     apiKey: '',
     portalUrl: 'https://portal.centraloneglobal.com',
-    fetchImpl: async () => makeResponse(200, html),
+    fetchImpl: async () => makeResponse(200, html, 'https://portal.centraloneglobal.com/mantenimiento'),
   });
 
   assert.equal(result.state.active, true);
   assert.equal(result.state.reason, 'maintenance_page_detected');
-  assert.equal(result.state.httpStatus, 200);
   assert.equal(result.changed, true);
+  assert.equal(result.maintenanceModeChanged, true);
+  assert.equal(result.maintenanceSource, 'central_one_auto');
   assert.equal(result.effectiveMaintenanceMode, true);
+  assert.equal(store.get('config/app').features.maintenanceMode, true);
+  assert.equal(store.get('config/app').features.maintenanceSource, 'central_one_auto');
 
   const logs = getAuditEntries();
   assert.equal(logs.length, 1);
   assert.equal(logs[0].action, 'centralone.maintenance.changed');
 });
 
-test('HTTP 503 activa mantenimiento inmediato', async () => {
+test('HTTP 503 activa mantenimiento inmediato cuando autoSync está activo', async () => {
   resetConfigDoc();
 
   const result = await checkCentralOneMaintenance({
@@ -184,9 +190,8 @@ test('HTTP 503 activa mantenimiento inmediato', async () => {
 
   assert.equal(result.state.active, true);
   assert.equal(result.state.reason, 'http_503');
-  assert.equal(result.state.httpStatus, 503);
-  assert.equal(result.changed, true);
   assert.equal(result.effectiveMaintenanceMode, true);
+  assert.equal(store.get('config/app').features.maintenanceMode, true);
 });
 
 test('Timeout aislado único NO dispara falso positivo; 2 consecutivos sí activan', async () => {
@@ -198,7 +203,6 @@ test('Timeout aislado único NO dispara falso positivo; 2 consecutivos sí activ
     throw err;
   };
 
-  // Primer timeout aislado: no activa
   const first = await checkCentralOneMaintenance({
     apiKey: '',
     portalUrl: 'https://portal.centraloneglobal.com',
@@ -206,12 +210,9 @@ test('Timeout aislado único NO dispara falso positivo; 2 consecutivos sí activ
   });
   assert.equal(first.state.active, false);
   assert.equal(first.state.consecutiveDown, 1);
-  assert.equal(first.state.reason, 'timeout');
-  assert.equal(first.changed, false);
   assert.equal(first.effectiveMaintenanceMode, false);
   assert.equal(getAuditEntries().length, 0);
 
-  // Segundo timeout consecutivo: sí activa
   const second = await checkCentralOneMaintenance({
     apiKey: '',
     portalUrl: 'https://portal.centraloneglobal.com',
@@ -219,13 +220,18 @@ test('Timeout aislado único NO dispara falso positivo; 2 consecutivos sí activ
   });
   assert.equal(second.state.active, true);
   assert.equal(second.state.consecutiveDown, 2);
-  assert.equal(second.changed, true);
   assert.equal(second.effectiveMaintenanceMode, true);
+  assert.equal(store.get('config/app').features.maintenanceMode, true);
   assert.equal(getAuditEntries().length, 1);
 });
 
-test('Recuperación tras 2 chequeos sanos consecutivos desactiva automático', async () => {
+test('Recuperación tras 2 chequeos sanos consecutivos desactiva features.maintenanceMode automáticamente', async () => {
   resetConfigDoc({
+    features: {
+      maintenanceMode: true,
+      maintenanceSource: 'central_one_auto',
+      autoSyncCentralOneMaintenance: true,
+    },
     centralOneMaintenance: {
       active: true,
       reason: 'http_503',
@@ -237,7 +243,6 @@ test('Recuperación tras 2 chequeos sanos consecutivos desactiva automático', a
 
   const healthyFetch = async () => makeResponse(200, '<html><body>Portal Central One</body></html>');
 
-  // Primer chequeo sano: sigue activo esperando confirmación
   const first = await checkCentralOneMaintenance({
     apiKey: '',
     portalUrl: 'https://portal.centraloneglobal.com',
@@ -245,11 +250,9 @@ test('Recuperación tras 2 chequeos sanos consecutivos desactiva automático', a
   });
   assert.equal(first.state.active, true);
   assert.equal(first.state.consecutiveUp, 1);
-  assert.equal(first.changed, false);
   assert.equal(first.effectiveMaintenanceMode, true);
   assert.equal(getAuditEntries().length, 0);
 
-  // Segundo chequeo sano consecutivo: sale de mantenimiento automáticamente
   const second = await checkCentralOneMaintenance({
     apiKey: '',
     portalUrl: 'https://portal.centraloneglobal.com',
@@ -257,40 +260,185 @@ test('Recuperación tras 2 chequeos sanos consecutivos desactiva automático', a
   });
   assert.equal(second.state.active, false);
   assert.equal(second.state.consecutiveUp, 2);
-  assert.equal(second.state.reason, 'operational');
-  assert.equal(second.changed, true);
   assert.equal(second.effectiveMaintenanceMode, false);
+  assert.equal(store.get('config/app').features.maintenanceMode, false);
+  assert.equal(store.get('config/app').features.maintenanceSource, 'central_one_auto');
   assert.equal(getAuditEntries().length, 1);
 });
 
-test('Precedencia: si maintenanceMode manual está true, salir de Central One NO apaga el mantenimiento manual', async () => {
+test('b) Admin apaga manualmente maintenanceMode = false con Central One caído: tienda operativa y el cron (true -> true) NO lo vuelve a prender', async () => {
   resetConfigDoc({
     features: {
-      maintenanceMode: true,
+      maintenanceMode: false,
+      maintenanceSource: 'manual',
       autoSyncCentralOneMaintenance: true,
     },
     centralOneMaintenance: {
       active: true,
-      reason: 'http_503',
-      httpStatus: 503,
-      consecutiveDown: 1,
-      consecutiveUp: 1,
+      reason: 'maintenance_page_detected',
+      httpStatus: 200,
+      consecutiveDown: 3,
+      consecutiveUp: 0,
+    },
+  });
+
+  // Antes de correr el cron, la tienda ya debe estar operativa
+  assert.equal(isEffectiveMaintenanceActive(store.get('config/app')), false);
+
+  // Siguiente corrida del cron con Central One aún caído (true -> true)
+  const result = await checkCentralOneMaintenance({
+    apiKey: '',
+    portalUrl: 'https://portal.centraloneglobal.com',
+    fetchImpl: async () =>
+      makeResponse(200, '<h1>ESTAMOS EN MANTENIMIENTO</h1>', 'https://portal.centraloneglobal.com/mantenimiento'),
+  });
+
+  assert.equal(result.state.active, true);
+  assert.equal(result.changed, false);
+  assert.equal(result.maintenanceModeChanged, false);
+  assert.equal(result.effectiveMaintenanceMode, false);
+  assert.equal(store.get('config/app').features.maintenanceMode, false);
+  assert.equal(store.get('config/app').features.maintenanceSource, 'manual');
+  assert.equal(getAuditEntries().length, 0);
+});
+
+test('c) Admin prende manualmente maintenanceMode = true con Central One operativo: el cron (false -> false) NO lo apaga', async () => {
+  resetConfigDoc({
+    features: {
+      maintenanceMode: true,
+      maintenanceSource: 'manual',
+      autoSyncCentralOneMaintenance: true,
+    },
+    centralOneMaintenance: {
+      active: false,
+      reason: 'operational',
+      httpStatus: 200,
+      consecutiveDown: 0,
+      consecutiveUp: 5,
     },
   });
 
   const result = await checkCentralOneMaintenance({
     apiKey: '',
     portalUrl: 'https://portal.centraloneglobal.com',
-    fetchImpl: async () => makeResponse(200, 'OK'),
+    fetchImpl: async () => makeResponse(200, '<html><body>Central One Portal</body></html>'),
   });
 
   assert.equal(result.state.active, false);
-  assert.equal(result.manualMaintenanceMode, true);
+  assert.equal(result.changed, false);
+  assert.equal(result.maintenanceModeChanged, false);
   assert.equal(result.effectiveMaintenanceMode, true);
   assert.equal(store.get('config/app').features.maintenanceMode, true);
+  assert.equal(store.get('config/app').features.maintenanceSource, 'manual');
+  assert.equal(getAuditEntries().length, 0);
 });
 
-test('Si autoSyncCentralOneMaintenance está false, Central One en mantenimiento NO bloquea la tienda', async () => {
+test('d) Botón Verificar ahora (forceOverride: true) con Central One en mantenimiento sobrescribe maintenanceMode = true aunque estuviera apagado manualmente', async () => {
+  resetConfigDoc({
+    features: {
+      maintenanceMode: false,
+      maintenanceSource: 'manual',
+      autoSyncCentralOneMaintenance: false,
+    },
+    centralOneMaintenance: {
+      active: true,
+      reason: 'maintenance_page_detected',
+      httpStatus: 200,
+      consecutiveDown: 2,
+      consecutiveUp: 0,
+    },
+  });
+
+  const result = await checkCentralOneMaintenance({
+    forceOverride: true,
+    actorUid: 'admin-1',
+    actorEmail: 'admin@refill.test',
+    apiKey: '',
+    portalUrl: 'https://portal.centraloneglobal.com',
+    fetchImpl: async () =>
+      makeResponse(200, '<h1>ESTAMOS EN MANTENIMIENTO</h1>', 'https://portal.centraloneglobal.com/mantenimiento'),
+  });
+
+  assert.equal(result.state.active, true);
+  assert.equal(result.probeOutcome, 'down_immediate');
+  assert.equal(result.maintenanceModeChanged, true);
+  assert.equal(result.maintenanceSource, 'central_one_sync');
+  assert.equal(result.effectiveMaintenanceMode, true);
+  assert.equal(store.get('config/app').features.maintenanceMode, true);
+  assert.equal(store.get('config/app').features.maintenanceSource, 'central_one_sync');
+  assert.equal(getAuditEntries().length, 1);
+});
+
+test('e) Botón Verificar ahora (forceOverride: true) con Central One operativo sobrescribe maintenanceMode = false al instante sin esperar 2 chequeos', async () => {
+  resetConfigDoc({
+    features: {
+      maintenanceMode: true,
+      maintenanceSource: 'manual',
+      autoSyncCentralOneMaintenance: true,
+    },
+    centralOneMaintenance: {
+      active: true,
+      reason: 'http_503',
+      httpStatus: 503,
+      consecutiveDown: 2,
+      consecutiveUp: 0,
+    },
+  });
+
+  const result = await checkCentralOneMaintenance({
+    forceOverride: true,
+    actorUid: 'admin-1',
+    actorEmail: 'admin@refill.test',
+    apiKey: '',
+    portalUrl: 'https://portal.centraloneglobal.com',
+    fetchImpl: async () => makeResponse(200, '<html><body>Central One Portal</body></html>'),
+  });
+
+  assert.equal(result.state.active, false);
+  assert.equal(result.probeOutcome, 'up');
+  assert.equal(result.changed, true);
+  assert.equal(result.maintenanceModeChanged, true);
+  assert.equal(result.maintenanceSource, 'central_one_sync');
+  assert.equal(result.effectiveMaintenanceMode, false);
+  assert.equal(store.get('config/app').features.maintenanceMode, false);
+  assert.equal(store.get('config/app').features.maintenanceSource, 'central_one_sync');
+  assert.equal(getAuditEntries().length, 1);
+});
+
+test('Verificar ahora ante error transitorio aislado (timeout) conserva estado actual sin falso positivo', async () => {
+  resetConfigDoc({
+    features: {
+      maintenanceMode: false,
+      maintenanceSource: 'manual',
+    },
+    centralOneMaintenance: {
+      active: false,
+      reason: 'operational',
+      httpStatus: 200,
+      consecutiveDown: 0,
+      consecutiveUp: 1,
+    },
+  });
+
+  const result = await checkCentralOneMaintenance({
+    forceOverride: true,
+    apiKey: '',
+    portalUrl: 'https://portal.centraloneglobal.com',
+    fetchImpl: async () => {
+      const err = new Error('aborted');
+      err.name = 'AbortError';
+      throw err;
+    },
+  });
+
+  assert.equal(result.probeOutcome, 'down_transient');
+  assert.equal(result.state.active, false);
+  assert.equal(result.effectiveMaintenanceMode, false);
+  assert.equal(store.get('config/app').features.maintenanceMode, false);
+  assert.equal(getAuditEntries().length, 0);
+});
+
+test('Si autoSyncCentralOneMaintenance está false, el cron NO prende features.maintenanceMode', async () => {
   resetConfigDoc({
     features: {
       maintenanceMode: false,
@@ -307,6 +455,7 @@ test('Si autoSyncCentralOneMaintenance está false, Central One en mantenimiento
   assert.equal(result.state.active, true);
   assert.equal(result.autoSyncCentralOneMaintenance, false);
   assert.equal(result.effectiveMaintenanceMode, false);
+  assert.equal(store.get('config/app').features.maintenanceMode, false);
   assert.equal(isEffectiveMaintenanceActive(store.get('config/app')), false);
 });
 
@@ -336,7 +485,6 @@ test('Regresión real Central One: /reseller redirigido a /mantenimiento activa 
     '<head><meta charSet="utf-8"/><title>Mantenimiento · Central One Global</title></head>' +
     '<body><section lang="es"><h1>ESTAMOS EN MANTENIMIENTO</h1>' +
     '<p>Central One Global se encuentra temporalmente fuera de servicio.</p>' +
-    '<p>Estamos trabajando para restablecer nuestras operaciones lo antes posible.</p>' +
     '</section><section lang="en"><h2>WE ARE UNDER MAINTENANCE</h2></section></body></html>';
 
   const downRes = await checkCentralOneMaintenance({
@@ -344,13 +492,7 @@ test('Regresión real Central One: /reseller redirigido a /mantenimiento activa 
     portalUrl: 'https://portal.centraloneglobal.com',
     fetchImpl: async (url) => {
       requestedUrls.push(String(url));
-      return {
-        status: 200,
-        ok: true,
-        url: 'https://portal.centraloneglobal.com/mantenimiento',
-        headers: { get: () => null },
-        text: async () => sanitizedMaintenanceHtml,
-      };
+      return makeResponse(200, sanitizedMaintenanceHtml, 'https://portal.centraloneglobal.com/mantenimiento');
     },
   });
 
@@ -359,19 +501,18 @@ test('Regresión real Central One: /reseller redirigido a /mantenimiento activa 
   assert.equal(downRes.state.active, true);
   assert.equal(downRes.state.reason, 'maintenance_page_detected');
   assert.equal(downRes.effectiveMaintenanceMode, true);
+  assert.equal(store.get('config/app').features.maintenanceMode, true);
 
-  // Cuando Central One está operativo, /reseller redirige a /login (sin marcadores)
   resetConfigDoc();
   const upRes = await checkCentralOneMaintenance({
     apiKey: '',
     portalUrl: 'https://portal.centraloneglobal.com',
-    fetchImpl: async () => ({
-      status: 200,
-      ok: true,
-      url: 'https://portal.centraloneglobal.com/login',
-      headers: { get: () => null },
-      text: async () => '<!DOCTYPE html><html lang="es"><head><title>Central One Portal</title></head><body>Acceder</body></html>',
-    }),
+    fetchImpl: async () =>
+      makeResponse(
+        200,
+        '<!DOCTYPE html><html lang="es"><head><title>Central One Portal</title></head><body>Acceder</body></html>',
+        'https://portal.centraloneglobal.com/login'
+      ),
   });
 
   assert.equal(upRes.state.active, false);

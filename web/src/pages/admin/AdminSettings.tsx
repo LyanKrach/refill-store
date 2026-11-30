@@ -1027,7 +1027,11 @@ export function AdminSettings() {
         />
         <div className="space-y-4">
           <Switch
-            checked={sectionValue('features', 'maintenanceMode', config.features.maintenanceMode)}
+            checked={sectionValue(
+              'features',
+              'maintenanceMode',
+              livePublicConfig?.features.maintenanceMode ?? config.features.maintenanceMode
+            )}
             onChange={(maintenanceMode) => patch('features', { maintenanceMode })}
             disabled={!isAdmin}
             label="Modo mantenimiento"
@@ -1104,30 +1108,63 @@ export function AdminSettings() {
                     )}
                   </div>
 
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    disabled={!isAdmin}
-                    loading={checkCentralOne.isPending}
-                    leftIcon={<RefreshCw className="h-3.5 w-3.5" aria-hidden />}
-                    onClick={() => {
-                      checkCentralOne.mutate(undefined, {
-                        onSuccess: (res) => {
-                          if (res.state.active) {
-                            toast.error(
-                              `Central One en mantenimiento (${centralOneReasonLabel(res.state)}).`
-                            );
-                          } else {
-                            toast.success('Central One operativo.');
-                          }
-                        },
-                        onError: (error) => toast.error(errorMessage(error)),
-                      });
-                    }}
-                  >
-                    Verificar ahora
-                  </Button>
+                  <div className="flex flex-col items-start gap-1 sm:items-end">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      disabled={!isAdmin}
+                      loading={checkCentralOne.isPending}
+                      leftIcon={<RefreshCw className="h-3.5 w-3.5" aria-hidden />}
+                      onClick={() => {
+                        checkCentralOne.mutate(undefined, {
+                          onSuccess: (res) => {
+                            // Limpia cualquier edición local sin guardar de `maintenanceMode`
+                            // para que el switch refleje en vivo el estado sincronizado y
+                            // no lo revierta al guardar otros cambios después.
+                            setForm((current) => {
+                              const currentFeatures = current.features as
+                                | Record<string, unknown>
+                                | undefined;
+                              if (!currentFeatures || currentFeatures.maintenanceMode === undefined) {
+                                return current;
+                              }
+                              const nextFeatures = { ...currentFeatures };
+                              delete nextFeatures.maintenanceMode;
+                              const nextForm = { ...current };
+                              if (Object.keys(nextFeatures).length === 0) {
+                                delete nextForm.features;
+                              } else {
+                                nextForm.features = nextFeatures;
+                              }
+                              return nextForm;
+                            });
+
+                            if (res.probeOutcome === 'down_transient') {
+                              toast(
+                                `Fallo temporal consultando Central One (${centralOneReasonLabel(res.state)}). Se conserva el estado actual.`,
+                                { icon: '⚠️' }
+                              );
+                            } else if (res.state.active) {
+                              toast.error(
+                                `Central One en mantenimiento (${centralOneReasonLabel(res.state)}). Modo mantenimiento activado.`
+                              );
+                            } else {
+                              toast.success(
+                                'Central One operativo. Modo mantenimiento desactivado.'
+                              );
+                            }
+                          },
+                          onError: (error) => toast.error(errorMessage(error)),
+                        });
+                      }}
+                    >
+                      Verificar ahora
+                    </Button>
+                    <p className="text-[11px] text-slate-500">
+                      Consulta en vivo y sincroniza el modo mantenimiento.
+                    </p>
+                  </div>
                 </div>
               </div>
             );

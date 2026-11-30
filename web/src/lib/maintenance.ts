@@ -1,31 +1,41 @@
-import type { AppConfig, CentralOneMaintenanceState, PublicConfig } from '@/types/models';
+import type {
+  AppConfig,
+  CentralOneMaintenanceState,
+  MaintenanceSource,
+  PublicConfig,
+} from '@/types/models';
 
-export type MaintenanceSource = 'manual' | 'centralone' | 'both' | null;
+export type ActiveMaintenanceSource = MaintenanceSource | null;
 
 export interface EffectiveMaintenanceInfo {
   effective: boolean;
   manual: boolean;
   autoSync: boolean;
   centralOneActive: boolean;
-  source: MaintenanceSource;
+  source: ActiveMaintenanceSource;
 }
 
-/** Calcula el estado efectivo de mantenimiento combinando control manual y Central One. */
+/**
+ * Fuente única de verdad para el bloqueo de la tienda pública:
+ * depende directamente de `Boolean(config.features.maintenanceMode)`.
+ */
 export function computeEffectiveMaintenance(
   config: Pick<PublicConfig | AppConfig, 'features' | 'centralOneMaintenance'> | null | undefined
 ): EffectiveMaintenanceInfo {
-  const manual = Boolean(config?.features?.maintenanceMode);
+  const effective = Boolean(config?.features?.maintenanceMode);
   const autoSync = config?.features?.autoSyncCentralOneMaintenance ?? true;
   const centralOneActive = Boolean(config?.centralOneMaintenance?.active);
-  const autoTriggered = autoSync && centralOneActive;
-  const effective = manual || autoTriggered;
 
-  const source: MaintenanceSource =
-    manual && autoTriggered ? 'both' : manual ? 'manual' : autoTriggered ? 'centralone' : null;
+  const rawSource = config?.features?.maintenanceSource;
+  const source: ActiveMaintenanceSource = !effective
+    ? null
+    : rawSource === 'central_one_auto' || rawSource === 'central_one_sync' || rawSource === 'manual'
+      ? rawSource
+      : 'manual';
 
   return {
     effective,
-    manual,
+    manual: effective && source === 'manual',
     autoSync,
     centralOneActive,
     source,

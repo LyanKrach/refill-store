@@ -1053,6 +1053,7 @@ export interface AppConfig {
   };
   features: {
     maintenanceMode: boolean;
+    maintenanceSource?: MaintenanceSource;
     autoSyncCentralOneMaintenance: boolean;
     maintenanceMessage: string;
     autoDispatchEnabled: boolean;
@@ -1094,6 +1095,9 @@ export interface AppConfig {
   updatedAt: TimestampLike | null;
   updatedBy: string | null;
 }
+
+/** Origen del estado actual de mantenimiento de la tienda. */
+export type MaintenanceSource = 'manual' | 'central_one_auto' | 'central_one_sync';
 
 /** Estado de mantenimiento detectado en Central One (mantenido por backend). */
 export interface CentralOneMaintenanceState {
@@ -1162,6 +1166,7 @@ export interface PublicConfig {
   features: Pick<
     AppConfig['features'],
     | 'maintenanceMode'
+    | 'maintenanceSource'
     | 'autoSyncCentralOneMaintenance'
     | 'maintenanceMessage'
     | 'couponsEnabled'

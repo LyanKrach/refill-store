@@ -2067,6 +2067,15 @@ adminRouter.patch(
       }
     }
 
+    // Si el administrador modificó el interruptor de mantenimiento manualmente,
+    // registramos el origen como 'manual' para el banner de staff y la bitácora.
+    if (body.features && body.features.maintenanceMode !== undefined) {
+      patch.features = {
+        ...(patch.features as Record<string, unknown>),
+        maintenanceSource: 'manual',
+      };
+    }
+
     // Activar la transferencia sin cuenta le mostraría al cliente un método que
     // no puede usar, y el dinero acabaría en cualquier parte menos donde toca.
     const transferPatch = patch.transfer as { enabled?: boolean; accountNumber?: string } | undefined;
@@ -2106,6 +2115,7 @@ adminRouter.post(
   asyncHandler(async (req, res) => {
     const actor = currentUser(req);
     const result = await checkCentralOneMaintenance({
+      forceOverride: true,
       actorUid: actor.uid,
       actorEmail: actor.email,
       ip: clientIp(req),

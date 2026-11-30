@@ -84,6 +84,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   },
   features: {
     maintenanceMode: false,
+    maintenanceSource: 'manual',
     autoSyncCentralOneMaintenance: true,
     maintenanceMessage: 'Estamos haciendo mantenimiento. Volvemos en unos minutos.',
     autoDispatchEnabled: true,
@@ -229,6 +230,7 @@ export function toPublicConfig(config: AppConfig): PublicConfig {
     checkout: config.checkout,
     features: {
       maintenanceMode: Boolean(config.features.maintenanceMode),
+      maintenanceSource: config.features.maintenanceSource ?? 'manual',
       autoSyncCentralOneMaintenance: config.features.autoSyncCentralOneMaintenance ?? true,
       effectiveMaintenanceMode: isEffectiveMaintenanceActive(config),
       maintenanceMessage: config.features.maintenanceMessage,

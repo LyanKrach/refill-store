@@ -14,7 +14,7 @@ import {
   isEffectiveMaintenanceActive,
 } from '../lib/maintenance';
 import { getConfig, invalidateConfigCache } from './settings';
-import type { CentralOneMaintenanceState, TimestampLike } from '../types/models';
+import type { CentralOneMaintenanceState, MaintenanceSource, TimestampLike } from '../types/models';
 
 export const CENTRAL_ONE_MAINTENANCE_TIMEOUT_MS = 7_000;
 export const CENTRAL_ONE_HYSTERESIS_CHECKS = 2;
@@ -46,6 +46,12 @@ export interface CheckCentralOneOptions {
   apiBaseUrl?: string;
   apiKey?: string;
   timeoutMs?: number;
+  /**
+   * Cuando es `true` (botón "Verificar ahora"), si el resultado es concluyente
+   * (`down_immediate` o `up`) aplica inmediatamente y sobrescribe
+   * `features.maintenanceMode` con `maintenanceSource: 'central_one_sync'`.
+   */
+  forceOverride?: boolean;
   actorUid?: string | null;
   actorEmail?: string | null;
   ip?: string | null;
@@ -55,7 +61,10 @@ export interface CheckCentralOneResult {
   state: CentralOneMaintenanceState;
   changed: boolean;
   previousActive: boolean;
+  probeOutcome: CentralOneProbeOutcome;
   manualMaintenanceMode: boolean;
+  maintenanceModeChanged: boolean;
+  maintenanceSource: MaintenanceSource;
   autoSyncCentralOneMaintenance: boolean;
   effectiveMaintenanceMode: boolean;
   monitoredUrl: string;
@@ -316,6 +325,7 @@ export async function checkCentralOneMaintenance(
   const monitoredUrl = resolveCentralOneMonitorUrl(options.portalUrl ?? centralOnePortalUrl());
   const probe = await probeCentralOneHealth(options);
   const timestamp = now();
+  const forceOverride = Boolean(options.forceOverride);
 
   const txResult = await db.runTransaction(async (tx) => {
     const snap = await tx.get(configDoc());
@@ -323,18 +333,116 @@ export async function checkCentralOneMaintenance(
     const features = (data.features as Record<string, unknown> | undefined) ?? {};
     const prevState = data.centralOneMaintenance as Partial<CentralOneMaintenanceState> | undefined;
 
-    const transition = computeNextCentralOneMaintenanceState(prevState, probe, timestamp);
-    tx.set(configDoc(), { centralOneMaintenance: transition.state }, { merge: true });
-
-    const manualMaintenanceMode = Boolean(features.maintenanceMode);
+    const prevMaintenanceMode = Boolean(features.maintenanceMode);
+    const prevMaintenanceSource: MaintenanceSource =
+      features.maintenanceSource === 'central_one_auto' ||
+      features.maintenanceSource === 'central_one_sync' ||
+      features.maintenanceSource === 'manual'
+        ? features.maintenanceSource
+        : 'manual';
     const autoSyncCentralOneMaintenance =
       typeof features.autoSyncCentralOneMaintenance === 'boolean'
         ? features.autoSyncCentralOneMaintenance
         : true;
 
+    let transition: CentralOneStateTransition;
+    let nextMaintenanceMode = prevMaintenanceMode;
+    let nextMaintenanceSource: MaintenanceSource = prevMaintenanceSource;
+    let shouldUpdateFeatures = false;
+
+    if (forceOverride) {
+      const prev: CentralOneMaintenanceState = {
+        ...DEFAULT_CENTRAL_ONE_MAINTENANCE_STATE,
+        ...(prevState ?? {}),
+      };
+      const previousActive = Boolean(prev.active);
+
+      if (probe.outcome === 'down_immediate') {
+        const changed = !previousActive;
+        transition = {
+          previousActive,
+          changed,
+          state: {
+            active: true,
+            lastCheckedAt: timestamp,
+            changedAt: changed ? timestamp : prev.changedAt,
+            reason: probe.reason,
+            httpStatus: probe.httpStatus,
+            consecutiveDown: (prev.consecutiveDown || 0) + 1,
+            consecutiveUp: 0,
+          },
+        };
+        nextMaintenanceMode = true;
+        nextMaintenanceSource = 'central_one_sync';
+        shouldUpdateFeatures = true;
+      } else if (probe.outcome === 'up') {
+        const changed = previousActive;
+        transition = {
+          previousActive,
+          changed,
+          state: {
+            active: false,
+            lastCheckedAt: timestamp,
+            changedAt: changed ? timestamp : prev.changedAt,
+            reason: probe.reason,
+            httpStatus: probe.httpStatus,
+            consecutiveDown: 0,
+            consecutiveUp: (prev.consecutiveUp || 0) + 1,
+          },
+        };
+        nextMaintenanceMode = false;
+        nextMaintenanceSource = 'central_one_sync';
+        shouldUpdateFeatures = true;
+      } else {
+        // Error transitorio aislado (timeout/502/504/red): conserva estado actual sin falsos positivos.
+        transition = {
+          previousActive,
+          changed: false,
+          state: {
+            ...prev,
+            active: previousActive,
+            lastCheckedAt: timestamp,
+            reason: probe.reason,
+            httpStatus: probe.httpStatus,
+            consecutiveDown: (prev.consecutiveDown || 0) + 1,
+            consecutiveUp: 0,
+          },
+        };
+      }
+    } else {
+      transition = computeNextCentralOneMaintenanceState(prevState, probe, timestamp);
+      // El cron solo sincroniza `features.maintenanceMode` si `autoSync` está activo
+      // Y hubo una transición real de Central One (`prevActive !== nextActive`).
+      if (autoSyncCentralOneMaintenance && transition.changed) {
+        nextMaintenanceMode = transition.state.active;
+        nextMaintenanceSource = 'central_one_auto';
+        shouldUpdateFeatures = true;
+      }
+    }
+
+    if (shouldUpdateFeatures) {
+      tx.set(
+        configDoc(),
+        {
+          centralOneMaintenance: transition.state,
+          features: {
+            ...features,
+            maintenanceMode: nextMaintenanceMode,
+            maintenanceSource: nextMaintenanceSource,
+          },
+        },
+        { merge: true }
+      );
+    } else {
+      tx.set(configDoc(), { centralOneMaintenance: transition.state }, { merge: true });
+    }
+
     return {
       transition,
-      manualMaintenanceMode,
+      prevMaintenanceMode,
+      nextMaintenanceMode,
+      maintenanceModeChanged: nextMaintenanceMode !== prevMaintenanceMode,
+      nextMaintenanceSource,
       autoSyncCentralOneMaintenance,
     };
   });
@@ -343,16 +451,22 @@ export async function checkCentralOneMaintenance(
   const updatedConfig = await getConfig({ fresh: true });
   const effectiveMaintenanceMode = isEffectiveMaintenanceActive(updatedConfig);
 
-  if (txResult.transition.changed) {
+  if (txResult.transition.changed || txResult.maintenanceModeChanged) {
     const { state } = txResult.transition;
+    const modeAction = txResult.maintenanceModeChanged
+      ? ` · Modo mantenimiento ${txResult.nextMaintenanceMode ? 'activado' : 'desactivado'} (${txResult.nextMaintenanceSource}).`
+      : '';
     const summary = state.active
-      ? `Central One entró en mantenimiento (${state.reason}${state.httpStatus ? ` · HTTP ${state.httpStatus}` : ''}).`
-      : 'Central One volvió a estar operativo.';
+      ? `Central One en mantenimiento (${state.reason}${state.httpStatus ? ` · HTTP ${state.httpStatus}` : ''})${modeAction}`
+      : `Central One operativo${modeAction || '.'}`;
 
     log.warn('Cambio de estado de mantenimiento de Central One', {
       active: state.active,
       reason: state.reason,
       httpStatus: state.httpStatus,
+      forceOverride,
+      maintenanceModeChanged: txResult.maintenanceModeChanged,
+      maintenanceSource: txResult.nextMaintenanceSource,
       autoSyncEnabled: txResult.autoSyncCentralOneMaintenance,
       effectiveMaintenanceMode,
     });
@@ -369,8 +483,12 @@ export async function checkCentralOneMaintenance(
         previousActive: txResult.transition.previousActive,
         reason: state.reason,
         httpStatus: state.httpStatus,
+        forceOverride,
         autoSyncCentralOneMaintenance: txResult.autoSyncCentralOneMaintenance,
-        manualMaintenanceMode: txResult.manualMaintenanceMode,
+        previousMaintenanceMode: txResult.prevMaintenanceMode,
+        maintenanceMode: txResult.nextMaintenanceMode,
+        maintenanceModeChanged: txResult.maintenanceModeChanged,
+        maintenanceSource: txResult.nextMaintenanceSource,
         effectiveMaintenanceMode,
       },
       ip: options.ip ?? null,
@@ -381,7 +499,10 @@ export async function checkCentralOneMaintenance(
     state: txResult.transition.state,
     changed: txResult.transition.changed,
     previousActive: txResult.transition.previousActive,
-    manualMaintenanceMode: txResult.manualMaintenanceMode,
+    probeOutcome: probe.outcome,
+    manualMaintenanceMode: txResult.nextMaintenanceMode,
+    maintenanceModeChanged: txResult.maintenanceModeChanged,
+    maintenanceSource: txResult.nextMaintenanceSource,
     autoSyncCentralOneMaintenance: txResult.autoSyncCentralOneMaintenance,
     effectiveMaintenanceMode,
     monitoredUrl,

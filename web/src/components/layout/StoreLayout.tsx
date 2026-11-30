@@ -671,11 +671,9 @@ function StaffMaintenanceBanner() {
   if (!isStaff || !effectiveMaintenanceMode) return null;
 
   const sourceLabel =
-    maintenanceSource === 'both'
-      ? 'Modo manual y Central One (automático)'
-      : maintenanceSource === 'centralone'
-        ? 'Central One (automático)'
-        : 'Modo manual';
+    maintenanceSource === 'central_one_auto' || maintenanceSource === 'central_one_sync'
+      ? 'Central One (automático)'
+      : 'Modo manual';
 
   return (
     <div

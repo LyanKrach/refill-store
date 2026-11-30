@@ -12,7 +12,8 @@ let currentConfig = {
   whatsapp: { adminNumber: '584122686326', supportNumber: '584122686326' },
   checkout: { referenceMinLength: 4, referenceMaxLength: 20, orderExpiryMinutes: 30, amountTolerancePercent: 0.5, maxVerifyAttempts: 5, maxOpenOrdersPerUser: 3, walletEnabled: true },
   features: {
-    maintenanceMode: false,
+    maintenanceMode: true,
+    maintenanceSource: 'central_one_auto',
     autoSyncCentralOneMaintenance: true,
     maintenanceMessage: 'Tienda en mantenimiento.',
     autoDispatchEnabled: true,
@@ -176,4 +177,26 @@ test('Staff no es bloqueado por mantenimiento efectivo en createOrder', async ()
       }),
     (err) => err && err.status === 404 && err.code === 'not_found'
   );
+});
+
+test('Si el admin apaga features.maintenanceMode = false aunque centralOneMaintenance.active sea true, createOrder NO rechaza con 503', async () => {
+  const prev = currentConfig.features.maintenanceMode;
+  currentConfig.features.maintenanceMode = false;
+  try {
+    await assert.rejects(
+      () =>
+        ordersService.createOrder(customerUser, profile, {
+          gameId: 'missing-game',
+          productId: 'missing-prod',
+          playerFields: { playerId: '12345' },
+          quantity: 1,
+          clientPlatform: 'web',
+          ip: null,
+          userAgent: null,
+        }),
+      (err) => err && err.status === 404 && err.code === 'not_found'
+    );
+  } finally {
+    currentConfig.features.maintenanceMode = prev;
+  }
 });

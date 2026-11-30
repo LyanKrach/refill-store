@@ -635,6 +635,8 @@ export interface StoreNotice {
   active: boolean;
 }
 
+export type MaintenanceSource = 'manual' | 'central_one_auto' | 'central_one_sync';
+
 export interface CentralOneMaintenanceState {
   active: boolean;
   lastCheckedAt: TimestampLike | null;
@@ -672,6 +674,7 @@ export interface PublicConfig {
   };
   features: {
     maintenanceMode: boolean;
+    maintenanceSource?: MaintenanceSource;
     autoSyncCentralOneMaintenance?: boolean;
     effectiveMaintenanceMode?: boolean;
     maintenanceMessage: string;

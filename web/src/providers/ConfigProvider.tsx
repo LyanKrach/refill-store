@@ -14,12 +14,13 @@ import { db } from '@/lib/firebase';
 import { QUERY_KEYS } from '@/lib/constants';
 import {
   computeEffectiveMaintenance,
-  type MaintenanceSource,
+  type ActiveMaintenanceSource,
 } from '@/lib/maintenance';
-import type { CentralOneMaintenanceState, PublicConfig } from '@/types/models';
+import type { CentralOneMaintenanceState, MaintenanceSource, PublicConfig } from '@/types/models';
 
 interface LiveMaintenanceSlice {
   maintenanceMode: boolean;
+  maintenanceSource: MaintenanceSource;
   autoSyncCentralOneMaintenance: boolean;
   maintenanceMessage: string;
   centralOneMaintenance?: CentralOneMaintenanceState;
@@ -31,7 +32,7 @@ interface ConfigContextValue {
   /** `true` cuando ya tenemos respuesta inicial de Firestore o `/api/config`. */
   maintenanceReady: boolean;
   effectiveMaintenanceMode: boolean;
-  maintenanceSource: MaintenanceSource;
+  maintenanceSource: ActiveMaintenanceSource;
   error: unknown;
   rate: number;
   /** Convierte dólares a bolívares con la tasa vigente. */
@@ -44,9 +45,16 @@ function extractLiveSlice(data: Record<string, unknown> | undefined): LiveMainte
   if (!data) return null;
   const features = (data.features as Record<string, unknown> | undefined) ?? {};
   const co = data.centralOneMaintenance as CentralOneMaintenanceState | undefined;
+  const maintenanceSource: MaintenanceSource =
+    features.maintenanceSource === 'central_one_auto' ||
+    features.maintenanceSource === 'central_one_sync' ||
+    features.maintenanceSource === 'manual'
+      ? features.maintenanceSource
+      : 'manual';
 
   return {
     maintenanceMode: Boolean(features.maintenanceMode),
+    maintenanceSource,
     autoSyncCentralOneMaintenance:
       typeof features.autoSyncCentralOneMaintenance === 'boolean'
         ? features.autoSyncCentralOneMaintenance
@@ -93,6 +101,7 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
             const info = computeEffectiveMaintenance({
               features: {
                 maintenanceMode: nextSlice.maintenanceMode,
+                maintenanceSource: nextSlice.maintenanceSource,
                 autoSyncCentralOneMaintenance: nextSlice.autoSyncCentralOneMaintenance,
                 maintenanceMessage: nextSlice.maintenanceMessage,
                 couponsEnabled: true,
@@ -108,6 +117,7 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
                 features: {
                   ...old.features,
                   maintenanceMode: nextSlice.maintenanceMode,
+                  maintenanceSource: nextSlice.maintenanceSource,
                   autoSyncCentralOneMaintenance: nextSlice.autoSyncCentralOneMaintenance,
                   effectiveMaintenanceMode: info.effective,
                   maintenanceMessage: nextSlice.maintenanceMessage,
@@ -136,6 +146,7 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
       features: {
         ...base.features,
         maintenanceMode: liveSlice.maintenanceMode,
+        maintenanceSource: liveSlice.maintenanceSource,
         autoSyncCentralOneMaintenance: liveSlice.autoSyncCentralOneMaintenance,
         maintenanceMessage: liveSlice.maintenanceMessage,
       },
@@ -147,6 +158,7 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
       features: {
         ...base.features,
         maintenanceMode: liveSlice.maintenanceMode,
+        maintenanceSource: liveSlice.maintenanceSource,
         autoSyncCentralOneMaintenance: liveSlice.autoSyncCentralOneMaintenance,
         effectiveMaintenanceMode: info.effective,
         maintenanceMessage: liveSlice.maintenanceMessage,
@@ -160,6 +172,7 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
       return computeEffectiveMaintenance({
         features: {
           maintenanceMode: liveSlice.maintenanceMode,
+          maintenanceSource: liveSlice.maintenanceSource,
           autoSyncCentralOneMaintenance: liveSlice.autoSyncCentralOneMaintenance,
           maintenanceMessage: liveSlice.maintenanceMessage,
           couponsEnabled: true,
