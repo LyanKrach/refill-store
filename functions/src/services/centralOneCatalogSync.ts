@@ -435,9 +435,29 @@ function normalizeOptions(raw: unknown): PlayerFieldOption[] {
   return out;
 }
 
-function defaultPattern(key: string, options: PlayerFieldOption[]): string {
+const ROBLOX_USERNAME_PATTERN = '^[A-Za-z0-9_.]{3,30}$';
+const ROBLOX_USERNAME_LABEL = 'Usuario de Roblox';
+const ROBLOX_USERNAME_HELP =
+  'Ingresa tu usuario exacto de Roblox (mínimo 3 caracteres). Revisa este dato antes de pagar: una entrega al usuario equivocado no se puede recuperar.';
+const ROBLOX_2FA_LABEL = '¿Verificación en 2 pasos activa?';
+const ROBLOX_2FA_PLACEHOLDER = 'Selecciona una opción';
+const ROBLOX_2FA_OPTION_LABEL = 'Sí, la tengo activa';
+const ROBLOX_2FA_HELP = 'Confirma que tienes activa la verificación en 2 pasos en tu cuenta de Roblox.';
+
+function isRobloxPorUsuarioGame(idOrName?: string | null): boolean {
+  if (!idOrName) return false;
+  const s = idOrName.toLowerCase();
+  return s.includes('roblox') && (s.includes('usuario') || s.includes('por-usuario'));
+}
+
+function defaultPattern(key: string, options: PlayerFieldOption[], label?: string | null, isRobloxUser = false): string {
   if (options.length > 0) return `^(${options.map((option) => escapeRegex(option.value)).join('|')})$`;
+  if (isRobloxUser) return ROBLOX_USERNAME_PATTERN;
   const lower = key.toLowerCase();
+  const lowerLabel = (label ?? '').toLowerCase();
+  if (lowerLabel.includes('username') || lowerLabel.includes('usuario')) {
+    return '^.{3,120}$';
+  }
   return lower.includes('id') && !lower.includes('riot') ? '^\\d{1,30}$' : '^.{1,120}$';
 }
 
@@ -548,18 +568,65 @@ export function buildCentralOnePlayerFields(
 
     providerKeys.add(key);
     const index = providerKeys.size - 1;
-    const options = spec.type === 'select' ? normalizeOptions(spec.options) : [];
+    const rawSpecLabel = text(spec.label);
+    const rawSpecLabelLower = (rawSpecLabel ?? '').toLowerCase();
+    const isRobloxGame = isRobloxPorUsuarioGame(gameId);
+    const isRobloxUserField =
+      (isRobloxGame && key === 'player_id') || /username\s+roblox/i.test(rawSpecLabelLower);
+    const isRoblox2FaField =
+      (isRobloxGame && key === 'additional_information') || /verifikasi\s+2\s+langkah/i.test(rawSpecLabelLower);
+
+    const rawOptions = spec.type === 'select' ? normalizeOptions(spec.options) : [];
+    const options = isRoblox2FaField
+      ? rawOptions.map((opt) => ({
+          value: opt.value,
+          label:
+            opt.value.toLowerCase() === 'si' || /s[ií]\s*\/\s*yes/i.test(opt.label)
+              ? ROBLOX_2FA_OPTION_LABEL
+              : opt.label,
+        }))
+      : rawOptions;
     const isSelect = options.length > 0;
-    const autoPattern = defaultPattern(key, options);
+    const autoPattern = defaultPattern(key, options, rawSpecLabel, isRobloxUserField);
     const previous = previousByKey.get(key);
+
+    const prevLabelClean = previous?.label?.trim() || '';
+    const keepPrevLabel =
+      Boolean(prevLabelClean) &&
+      !(isRobloxUserField && /^username\s+roblox$/i.test(prevLabelClean)) &&
+      !(isRoblox2FaField && /verifikasi\s+2\s+langkah/i.test(prevLabelClean));
+    const defaultLabel = isRobloxUserField
+      ? ROBLOX_USERNAME_LABEL
+      : isRoblox2FaField
+        ? ROBLOX_2FA_LABEL
+        : rawSpecLabel || FIELD_KEY_LABELS[key] || humanizeKey(key);
+
+    const prevPlaceholderClean = previous?.placeholder?.trim() || '';
+    const keepPrevPlaceholder =
+      Boolean(prevPlaceholderClean) &&
+      !(isRobloxUserField && /^username\s+roblox$/i.test(prevPlaceholderClean)) &&
+      !(isRoblox2FaField && /verifikasi\s+2\s+langkah/i.test(prevPlaceholderClean));
+    const defaultPlaceholder = isRobloxUserField
+      ? ROBLOX_USERNAME_LABEL
+      : isRoblox2FaField
+        ? ROBLOX_2FA_PLACEHOLDER
+        : '';
+
+    const prevPattern = previous?.pattern?.trim() || '';
+    const keepPrevPattern =
+      Boolean(prevPattern) && !(isRobloxUserField && prevPattern === '^\\d{1,30}$');
+
+    const prevHelp = previous?.help?.trim() || '';
+    const keepPrevHelp = Boolean(prevHelp) && !((isRobloxUserField || isRoblox2FaField) && prevHelp === FIELD_HELP);
+
     const field: PlayerField = {
       key,
-      label: previous?.label || text(spec.label) || FIELD_KEY_LABELS[key] || humanizeKey(key),
+      label: keepPrevLabel ? prevLabelClean : defaultLabel,
       // Con lista cerrada el patrón sale de las opciones: si el proveedor
       // añade una, un patrón viejo rechazaría un valor válido.
-      pattern: isSelect ? autoPattern : previous?.pattern || autoPattern,
-      help: previous?.help ?? FIELD_HELP,
-      placeholder: previous?.placeholder ?? '',
+      pattern: isSelect ? autoPattern : keepPrevPattern ? prevPattern : autoPattern,
+      help: keepPrevHelp ? prevHelp : isRobloxUserField ? ROBLOX_USERNAME_HELP : isRoblox2FaField ? ROBLOX_2FA_HELP : FIELD_HELP,
+      placeholder: keepPrevPlaceholder ? prevPlaceholderClean : defaultPlaceholder,
       type: isSelect ? 'select' : 'text',
       providerField: index === 0 ? 'player_id' : index === 1 ? 'player_id2' : null,
       required: previous?.required ?? true,
@@ -2640,6 +2707,7 @@ function upsertGame(
   }
 
   const isBs = isBloodStrike(`${plan.id} ${plan.name}`);
+  const isRobloxUser = isRobloxPorUsuarioGame(`${plan.id} ${plan.name}`);
   const finalPlayerFields = isBs
     ? (Array.isArray(existingGame?.playerFields) && existingGame.playerFields.length === 1
         ? existingGame.playerFields
@@ -2660,6 +2728,13 @@ function upsertGame(
     regionWarning: regionInfo.regionWarning,
     platform: null,
     playerFields: finalPlayerFields,
+    ...(isRobloxUser && finalPlayerFields[0]
+      ? {
+          playerIdLabel: finalPlayerFields[0].label,
+          playerIdPattern: finalPlayerFields[0].pattern,
+          playerIdHelp: finalPlayerFields[0].help,
+        }
+      : {}),
     validatesPlayerId: plan.validatesPlayerId,
     productCount: sold.length,
     minPriceUsd: sold.length > 0 ? round(Math.min(...sold), 2) : null,

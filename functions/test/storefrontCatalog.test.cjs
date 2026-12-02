@@ -207,6 +207,40 @@ test('resolvePlayerFields: los juegos de Central One conservan sus campos del pr
   assert.equal(fz[0].label, 'User ID');
 });
 
+test('resolvePlayerFields y resolvePlayerData: Roblox por usuario normaliza etiquetas y valida usuarios como layansadas + 2FA "si"', () => {
+  const robloxRaw = game({
+    id: 'co-topup-roblox-por-usuario-global',
+    name: 'Roblox por usuario',
+    provider: 'centralone',
+    providerFamily: 'topup',
+    playerFields: [
+      { key: 'player_id', label: 'Username Roblox', pattern: '^\\d{1,30}$', help: 'h', placeholder: '', type: 'text', providerField: 'player_id', required: true, sensitive: false },
+      { key: 'additional_information', label: 'Verifikasi 2 Langkah sudah aktif', pattern: '^(si)$', help: 'h', placeholder: '', type: 'select', options: [{ value: 'si', label: 'Sí / Yes' }], providerField: 'player_id2', required: true, sensitive: false },
+    ],
+  });
+
+  const resolvedFields = catalog.resolvePlayerFields(robloxRaw);
+  assert.equal(resolvedFields[0].label, 'Usuario de Roblox');
+  assert.equal(resolvedFields[0].placeholder, 'Usuario de Roblox');
+  assert.equal(resolvedFields[1].label, '¿Verificación en 2 pasos activa?');
+  assert.equal(resolvedFields[1].placeholder, 'Selecciona una opción');
+  assert.deepEqual(resolvedFields[1].options, [{ value: 'si', label: 'Sí, la tengo activa' }]);
+
+  const resolvedOrder = catalog.resolvePlayerData(
+    { player_id: '  layansadas  ', additional_information: 'si' },
+    robloxRaw
+  );
+  assert.equal(resolvedOrder.playerId, 'layansadas');
+  assert.equal(resolvedOrder.playerId2, 'si');
+  assert.deepEqual(resolvedOrder.values, { player_id: 'layansadas', additional_information: 'si' });
+
+  const resolvedUserUnder = catalog.resolvePlayerData(
+    { player_id: 'User_123', additional_information: 'si' },
+    robloxRaw
+  );
+  assert.equal(resolvedUserUnder.playerId, 'User_123');
+});
+
 // ---------------------------------------------------------------------------
 // Compra y validación
 // ---------------------------------------------------------------------------

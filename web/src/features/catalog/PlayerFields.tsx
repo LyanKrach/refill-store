@@ -72,12 +72,48 @@ export function gameFields(game: Game | null | undefined): PlayerField[] {
     ];
   }
 
+  const isRobloxUserGame = Boolean(
+    game.id?.toLowerCase().includes('roblox') && game.id?.toLowerCase().includes('usuario')
+  ) || Boolean(game.name?.toLowerCase().includes('roblox') && game.name?.toLowerCase().includes('usuario'));
+
   // Deduplicación universal: jamás pedir dos veces el ID de jugador
   // ni dos veces el servidor/zona en ningún juego del catálogo.
   let seenId = false;
   let seenServer = false;
   const sanitizedDeclared: PlayerField[] = [];
-  for (const f of declared) {
+  for (const rawField of declared) {
+    let f = rawField;
+    const rawLabel = (f.label || '').trim();
+    const isRobloxUsername =
+      (isRobloxUserGame && f.key === 'player_id') || /^username\s+roblox$/i.test(rawLabel);
+    const isRoblox2Fa =
+      (isRobloxUserGame && f.key === 'additional_information') || /verifikasi\s+2\s+langkah/i.test(rawLabel);
+
+    if (isRobloxUsername) {
+      f = {
+        ...f,
+        label: /^username\s+roblox$/i.test(rawLabel) || !rawLabel ? 'Usuario de Roblox' : rawLabel,
+        placeholder: !f.placeholder || /^username\s+roblox$/i.test(f.placeholder.trim()) ? 'Usuario de Roblox' : f.placeholder,
+        pattern: !f.pattern || f.pattern === '^\\d{1,30}$' ? '^[A-Za-z0-9_.]{3,30}$' : f.pattern,
+        type: 'text',
+      };
+    } else if (isRoblox2Fa) {
+      f = {
+        ...f,
+        label: /verifikasi\s+2\s+langkah/i.test(rawLabel) || !rawLabel ? '¿Verificación en 2 pasos activa?' : rawLabel,
+        placeholder: !f.placeholder || /verifikasi\s+2\s+langkah/i.test(f.placeholder.trim()) ? 'Selecciona una opción' : f.placeholder,
+        options: Array.isArray(f.options)
+          ? f.options.map((opt) => ({
+              value: opt.value,
+              label:
+                opt.value.toLowerCase() === 'si' || /s[ií]\s*\/\s*yes/i.test(opt.label)
+                  ? 'Sí, la tengo activa'
+                  : opt.label,
+            }))
+          : f.options,
+      };
+    }
+
     const key = (f.key || '').toLowerCase();
     const norm = (f.label || '').trim().toLowerCase();
     const isId =
@@ -262,7 +298,10 @@ export function PlayerFields({
               id={`${idPrefix}-${field.key}`}
               label={field.label}
               options={options}
-              placeholder={field.placeholder || `Elige ${field.label.toLowerCase()}`}
+              placeholder={
+                field.placeholder ||
+                (field.label.startsWith('¿') ? 'Selecciona una opción' : `Elige ${field.label.toLowerCase()}`)
+              }
               value={known ? value : ''}
               onChange={(event) => onChange({ ...values, [field.key]: event.target.value })}
               onBlur={onBlur}
@@ -271,8 +310,9 @@ export function PlayerFields({
           );
         }
 
-        const valid = value.length > 0 && patterns[field.key].test(value);
-        const invalid = value.length > 0 && !valid;
+        const trimmed = value.trim();
+        const valid = trimmed.length > 0 && patterns[field.key].test(trimmed);
+        const invalid = trimmed.length > 0 && !valid;
 
         return (
           <Input

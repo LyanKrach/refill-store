@@ -269,6 +269,83 @@ test('playerFields: unión de claves, select con opciones y providerField por po
   assert.deepEqual(offers.get('ml-2').targetFields, ['player_id', 'nickname']);
 });
 
+test('Roblox por usuario: traduce etiquetas y opciones al español manteniendo value="si" y acepta usuarios válidos como layansadas', () => {
+  const existingDirty = [
+    {
+      key: 'player_id',
+      label: 'Username Roblox',
+      pattern: '^\\d{1,30}$',
+      help: 'Revisa este dato antes de pagar: una entrega al identificador equivocado no se puede recuperar.',
+      placeholder: '',
+      type: 'text',
+      providerField: 'player_id',
+      required: true,
+      sensitive: false,
+    },
+    {
+      key: 'additional_information',
+      label: 'Verifikasi 2 Langkah sudah aktif',
+      pattern: '^(si)$',
+      help: 'Revisa este dato antes de pagar: una entrega al identificador equivocado no se puede recuperar.',
+      placeholder: '',
+      type: 'select',
+      providerField: 'player_id2',
+      required: true,
+      sensitive: false,
+      options: [{ value: 'si', label: 'Sí / Yes' }],
+    },
+  ];
+
+  const mapping = sync.mapCentralOneCatalog(
+    [
+      item({
+        product_id: 'roblox-100',
+        name: 'Roblox por usuario · 100 Robux',
+        product_family_id: 'roblox-por-usuario',
+        product_family_name: 'Roblox por usuario',
+        region: 'GLOBAL',
+        target_fields: ['player_id', 'additional_information'],
+        target_schema: [
+          { key: 'player_id', label: 'Username Roblox', type: 'text', options: null },
+          {
+            key: 'additional_information',
+            label: 'Verifikasi 2 Langkah sudah aktif',
+            type: 'select',
+            options: [{ value: 'si', label: 'Sí / Yes' }],
+          },
+        ],
+      }),
+    ],
+    [],
+    { games: new Map([['co-topup-roblox-por-usuario-global', { playerFields: existingDirty }]]) }
+  );
+
+  const game = mapping.games[0];
+  assert.equal(game.id, 'co-topup-roblox-por-usuario-global');
+  assert.equal(game.playerFields.length, 2);
+
+  const [userField, twoFaField] = game.playerFields;
+  assert.equal(userField.key, 'player_id');
+  assert.equal(userField.label, 'Usuario de Roblox');
+  assert.equal(userField.placeholder, 'Usuario de Roblox');
+  assert.equal(userField.type, 'text');
+  assert.ok(!/username\s+roblox/i.test(userField.label));
+
+  const userRe = new RegExp(userField.pattern);
+  assert.equal(userRe.test('layansadas'), true);
+  assert.equal(userRe.test('User_123'), true);
+  assert.equal(userRe.test('user.name_99'), true);
+  assert.equal(userRe.test('ab'), false);
+
+  assert.equal(twoFaField.key, 'additional_information');
+  assert.equal(twoFaField.label, '¿Verificación en 2 pasos activa?');
+  assert.equal(twoFaField.placeholder, 'Selecciona una opción');
+  assert.equal(twoFaField.type, 'select');
+  assert.ok(!/verifikasi/i.test(twoFaField.label));
+  assert.deepEqual(twoFaField.options, [{ value: 'si', label: 'Sí, la tengo activa' }]);
+  assert.equal(twoFaField.pattern, '^(si)$');
+});
+
 test('playerFields: conserva lo editado por el admin y quita lo que el proveedor ya no pide', () => {
   const existing = [
     {

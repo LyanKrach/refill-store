@@ -631,6 +631,31 @@ export function sanitizePlayerFields(fields: PlayerField[]): PlayerField[] {
       seenServer = true;
     }
 
+    // Normaliza etiquetas crudas del proveedor y patrones numéricos heredados en Roblox por usuario.
+    if (/^username\s+roblox$/i.test(field.label?.trim() || '')) {
+      sanitized.push({
+        ...field,
+        label: 'Usuario de Roblox',
+        placeholder: /^username\s+roblox$/i.test(field.placeholder?.trim() || '') || !field.placeholder ? 'Usuario de Roblox' : field.placeholder,
+        pattern: field.pattern === '^\\d{1,30}$' || !field.pattern ? '^[A-Za-z0-9_.]{3,30}$' : field.pattern,
+      });
+      continue;
+    }
+    if (/verifikasi\s+2\s+langkah/i.test(field.label?.trim() || '')) {
+      sanitized.push({
+        ...field,
+        label: '¿Verificación en 2 pasos activa?',
+        placeholder: !field.placeholder || /verifikasi\s+2\s+langkah/i.test(field.placeholder) ? 'Selecciona una opción' : field.placeholder,
+        options: Array.isArray(field.options)
+          ? field.options.map((opt) => ({
+              value: opt.value,
+              label: opt.value.toLowerCase() === 'si' || /s[ií]\s*\/\s*yes/i.test(opt.label) ? 'Sí, la tengo activa' : opt.label,
+            }))
+          : field.options,
+      });
+      continue;
+    }
+
     sanitized.push(field);
   }
 
