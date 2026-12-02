@@ -799,7 +799,7 @@ test('findExtrasAtLoss: extras activos cuyo costo alcanza el precio', () => {
 // Tests de Combos de Central One (Free Fire LATAM y Blood Strike)
 // ---------------------------------------------------------------------------
 
-test('planCentralOneCombos: Blood Strike genera los 5 combos de Gold con llamadas quantity: 1 y target_payload game_user_id', () => {
+test('planCentralOneCombos: Blood Strike genera únicamente el combo 425 Gold (860/1640/3360/8060 son nativos) con llamadas quantity: 1 y target_payload game_user_id', () => {
   const bloodStrikePlan = {
     id: 'co-topup-blood-strike-latam',
     familyName: 'Blood Strike',
@@ -823,14 +823,10 @@ test('planCentralOneCombos: Blood Strike genera los 5 combos de Gold con llamada
     timestamp: 'ts',
   });
 
-  // 1. Debe generar exactamente los 5 combos de Gold
-  assert.equal(result.combos.length, 5);
+  // 1. Debe generar únicamente el combo 425 Gold (860/1640/3360/8060 ya son nativos de 1 llamada)
+  assert.equal(result.combos.length, 1);
   const ids = result.combos.map((c) => c.id);
-  assert.ok(ids.includes('co-topup-blood-strike-latam--c-425'));
-  assert.ok(ids.includes('co-topup-blood-strike-latam--c-860'));
-  assert.ok(ids.includes('co-topup-blood-strike-latam--c-1640'));
-  assert.ok(ids.includes('co-topup-blood-strike-latam--c-3360'));
-  assert.ok(ids.includes('co-topup-blood-strike-latam--c-8060'));
+  assert.deepEqual(ids, ['co-topup-blood-strike-latam--c-425']);
 
   // 2. Todas las llamadas deben tener estrictamente quantity: 1 y targetFields: ['game_user_id']
   for (const combo of result.combos) {
@@ -1449,7 +1445,8 @@ test('planCentralOneCombos: cada combo Free Fire usa su piso sumado (LATAM y fre
   assert.equal(lockedResult.combos.find((c) => c.id === 'co-topup-free-fire-latam--c-451').priceUsd, 3.29);
   assert.equal(lockedResult.combos.find((c) => c.id === 'co-topup-free-fire-latam--c-682').priceUsd, 5.50);
 
-  // Blood Strike NO recibe piso (usa applyMargin estándar)
+  // Blood Strike también recibe piso de ganancia ($0.80 para c-425 = $0.20 + $0.60);
+  // un juego sin tabla de pisos (ej. PUBG) mantiene applyMargin estándar.
   const bsPlan = {
     id: 'co-topup-blood-strike-global',
     familyName: 'Blood Strike',
@@ -1468,7 +1465,90 @@ test('planCentralOneCombos: cada combo Free Fire usa su piso sumado (LATAM y fre
     timestamp: 'ts',
   });
   assert.equal(bsCombos.combos[0].costUsd, 2.4818);
-  assert.equal(bsCombos.combos[0].priceUsd, money.applyMargin(2.4818, 30, 0.01));
+  assert.equal(bsCombos.combos[0].priceUsd, money.roundUpTo(2.4818 + 0.80, 0.01));
+});
+
+test('Blood Strike: pisos de ganancia ($0.20/100 base), 30% cuando lo supera, rompe priceLocked bajo y preserva especiales bloqueados', () => {
+  const bsPlan = { id: 'co-topup-blood-strike-global', familyName: 'Blood Strike', isFreeFireLatam: false, family: 'topup' };
+
+  // (a) costUsd * 1.30 supera costo + piso -> usa 30% (105 BC a $0.7174: 30% = $0.93 > $0.92)
+  const policy105 = sync.centralOneOfferProfitPolicy(bsPlan, { kind: 'package', amount: 105, isFreeFireCard: false, isPin: false });
+  assert.deepEqual(policy105, { profitFloorUsd: 0.20, enforceFloorOnLocked: true });
+  const res105Live = sync.resolveCentralOnePrice({
+    costUsd: 0.7174,
+    marginPercent: 30,
+    roundToUsd: 0.01,
+    ...policy105,
+  });
+  assert.equal(res105Live.priceUsd, 0.93);
+
+  // (b) costUsd * 1.30 cae por debajo de costo + piso -> respeta costo + piso (105 BC a $0.6318: 30% = $0.82 < $0.84)
+  const res105Low = sync.resolveCentralOnePrice({
+    costUsd: 0.6318,
+    marginPercent: 30,
+    roundToUsd: 0.01,
+    ...policy105,
+  });
+  assert.equal(res105Low.priceUsd, 0.84);
+  assert.ok(money.round(res105Low.priceUsd - 0.6318, 4) >= 0.20);
+
+  // Denominaciones proporcionales nuevas (ej. 645 BC -> $1.20, 860 BC -> $1.60, 1640 BC -> $3.00, 3360 BC -> $6.00, 8060 BC -> $14.00)
+  assert.equal(sync.bloodStrikeBaseProfitFloor(645), 1.20);
+  assert.equal(sync.bloodStrikeBaseProfitFloor(860), 1.60);
+  assert.equal(sync.bloodStrikeBaseProfitFloor(1640), 3.00);
+  assert.equal(sync.bloodStrikeBaseProfitFloor(3360), 6.00);
+  assert.equal(sync.bloodStrikeBaseProfitFloor(8060), 14.00);
+  assert.equal(sync.bloodStrikeBaseProfitFloor(58000), 100.00);
+
+  // (c) priceLocked: true por debajo de costo + piso -> rompe el lock y sube al 30% (320 Oro: $2.75 < $2.1548 + $0.60)
+  const policy320 = sync.centralOneOfferProfitPolicy(bsPlan, { kind: 'package', amount: 300, isFreeFireCard: false, isPin: false });
+  assert.deepEqual(policy320, { profitFloorUsd: 0.60, enforceFloorOnLocked: true });
+  const locked320 = sync.resolveCentralOnePrice({
+    costUsd: 2.1548,
+    marginPercent: 30,
+    roundToUsd: 0.01,
+    ...policy320,
+    currentPriceUsd: 2.75,
+    priceLocked: true,
+  });
+  assert.equal(locked320.floorOverride, true);
+  assert.equal(locked320.priceUsd, 2.80);
+
+  // (d) Especiales (Cofre, Pase de Temporada, Pase de Mejora) conservan priceLocked salvo pérdida (< costUsd)
+  const specialPolicy = sync.centralOneOfferProfitPolicy(bsPlan, { kind: 'special', amount: 0, isFreeFireCard: false, isPin: false });
+  assert.deepEqual(specialPolicy, { profitFloorUsd: 0, enforceFloorOnLocked: false });
+  const cofreLocked = sync.resolveCentralOnePrice({
+    costUsd: 0.4128,
+    marginPercent: 30,
+    roundToUsd: 0.01,
+    ...specialPolicy,
+    currentPriceUsd: 0.60,
+    priceLocked: true,
+  });
+  assert.equal(cofreLocked.floorOverride, false);
+  assert.equal(cofreLocked.priceUsd, 0.60);
+
+  const cofreLoss = sync.resolveCentralOnePrice({
+    costUsd: 0.70,
+    marginPercent: 30,
+    roundToUsd: 0.01,
+    ...specialPolicy,
+    currentPriceUsd: 0.60,
+    priceLocked: true,
+  });
+  assert.equal(cofreLoss.floorOverride, true);
+  assert.equal(cofreLoss.priceUsd, 0.91);
+
+  // Juego sin tabla de pisos (ej. PUBG) mantiene piso 0 y 30% estándar
+  assert.deepEqual(
+    sync.centralOneProductProfitPolicy({ gameId: 'co-topup-pubg-mobile-global', kind: 'package', amount: 60 }),
+    { profitFloorUsd: 0, enforceFloorOnLocked: true }
+  );
+  // silver-and-blood no debe confundirse con Blood Strike
+  assert.deepEqual(
+    sync.centralOneProductProfitPolicy({ gameId: 'co-topup-silver-and-blood-global', kind: 'package', amount: 100 }),
+    { profitFloorUsd: 0, enforceFloorOnLocked: true }
+  );
 });
 
 test('Free Fire tarjetas y Pase Booyah: pisos $0.50 / $2.00 / $0.60 y preservación de priceLocked en Booyah', () => {

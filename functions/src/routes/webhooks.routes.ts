@@ -48,7 +48,7 @@ import { applyMarginWithProfitFloor, round } from '../lib/money';
 import * as adminAlerts from '../services/adminAlerts';
 import * as catalog from '../services/catalog';
 import * as centralOne from '../services/centralOne';
-import { freeFireProductProfitPolicy } from '../services/centralOneCatalogSync';
+import { centralOneProductProfitPolicy } from '../services/centralOneCatalogSync';
 import {
   resolveCentralOneWebhookOrder,
   resolveFazerProcessingOrder,
@@ -643,7 +643,7 @@ async function applyProductChanges(changes: CoProductChange[], occurredAt: strin
       if (fresh.price !== 'fresh' && fresh.stock !== 'fresh') continue;
       const change = fresh.change;
 
-      const { profitFloorUsd, enforceFloorOnLocked } = freeFireProductProfitPolicy(data);
+      const { profitFloorUsd, enforceFloorOnLocked } = centralOneProductProfitPolicy(data);
       const lockedProfitFloorUsd = enforceFloorOnLocked ? profitFloorUsd : 0;
       const freshPrice = (cost: number) =>
         applyMarginWithProfitFloor(cost, margin, profitFloorUsd, roundStep);

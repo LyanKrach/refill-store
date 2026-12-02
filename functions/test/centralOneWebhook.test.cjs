@@ -640,10 +640,34 @@ test('webhook Central One: product.price_changed aplica piso de ganancia a diama
     providerSyncedAt: synced, kind: 'level_up', amount: 6, name: 'Nivel 6',
     costUsd: 0.70, priceUsd: 0.91, stock: null, active: true,
   });
-  // 10. Blood Strike 100 Gold: otro juego, sin piso -> $0.6318 * 1.30 = $0.82
+  // 10. Blood Strike 105 Gold debajo del piso ($0.6318 * 1.30 = $0.82 < $0.8318 -> $0.84)
   store.set('products/co-topup-blood-strike-global--bs100', {
     gameId: 'co-topup-blood-strike-global', provider: 'centralone', providerOfferId: 'bs100',
-    providerSyncedAt: synced, kind: 'package', amount: 100, name: '100 + 5 Gold',
+    providerSyncedAt: synced, kind: 'package', amount: 105, name: '105 BC',
+    costUsd: 0.70, priceUsd: 0.91, stock: null, active: true,
+  });
+  // 11. Blood Strike 105 Gold sobre el piso ($0.7174 * 1.30 = $0.93 > $0.9174 -> $0.93)
+  store.set('products/co-topup-blood-strike-global--bs105-live', {
+    gameId: 'co-topup-blood-strike-global', provider: 'centralone', providerOfferId: 'bs105-live',
+    providerSyncedAt: synced, kind: 'package', amount: 105, name: '105 BC',
+    costUsd: 0.70, priceUsd: 0.91, stock: null, active: true,
+  });
+  // 12. Blood Strike 320 Oro con priceLocked debajo del piso ($2.75 < $2.1548 + $0.60) -> rompe lock y sube a $2.80
+  store.set('products/co-topup-blood-strike-global--bs320-locked', {
+    gameId: 'co-topup-blood-strike-global', provider: 'centralone', providerOfferId: 'bs320-locked',
+    providerSyncedAt: synced, kind: 'package', amount: 300, name: '320 Oro',
+    costUsd: 2.10, priceUsd: 2.75, stock: null, active: true, priceLocked: true,
+  });
+  // 13. Blood Strike Cofre (special) con priceLocked ($0.60 >= $0.4128): conserva lock
+  store.set('products/co-topup-blood-strike-global--bscofre-locked', {
+    gameId: 'co-topup-blood-strike-global', provider: 'centralone', providerOfferId: 'bscofre-locked',
+    providerSyncedAt: synced, kind: 'special', amount: 0, name: 'Cofre de la Suerte Ultra Skin',
+    costUsd: 0.40, priceUsd: 0.60, stock: null, active: true, priceLocked: true,
+  });
+  // 14. Otro juego sin tabla de pisos (PUBG): $0.6318 * 1.30 = $0.82
+  store.set('products/co-topup-pubg-mobile-global--pubg60', {
+    gameId: 'co-topup-pubg-mobile-global', provider: 'centralone', providerOfferId: 'pubg60',
+    providerSyncedAt: synced, kind: 'package', amount: 60, name: '60 UC',
     costUsd: 0.70, priceUsd: 0.91, stock: null, active: true,
   });
 
@@ -664,6 +688,10 @@ test('webhook Central One: product.price_changed aplica piso de ganancia a diama
         { product_id: 'ffcard-lite', reseller_price: '0.6318' },
         { product_id: 'fflvl6', reseller_price: '0.6318' },
         { product_id: 'bs100', reseller_price: '0.6318' },
+        { product_id: 'bs105-live', reseller_price: '0.7174' },
+        { product_id: 'bs320-locked', reseller_price: '2.1548' },
+        { product_id: 'bscofre-locked', reseller_price: '0.4128' },
+        { product_id: 'pubg60', reseller_price: '0.6318' },
       ],
     })
   );
@@ -678,5 +706,9 @@ test('webhook Central One: product.price_changed aplica piso de ganancia a diama
   assert.equal(store.get('products/co-topup-free-fire-latam--ffbooyah-locked').priceUsd, 1.20);
   assert.equal(store.get('products/co-topup-free-fire-latam--ffcard-lite').priceUsd, 0.82);
   assert.equal(store.get('products/co-topup-free-fire-latam--fflvl6').priceUsd, 0.82);
-  assert.equal(store.get('products/co-topup-blood-strike-global--bs100').priceUsd, 0.82);
+  assert.equal(store.get('products/co-topup-blood-strike-global--bs100').priceUsd, 0.84);
+  assert.equal(store.get('products/co-topup-blood-strike-global--bs105-live').priceUsd, 0.93);
+  assert.equal(store.get('products/co-topup-blood-strike-global--bs320-locked').priceUsd, 2.80);
+  assert.equal(store.get('products/co-topup-blood-strike-global--bscofre-locked').priceUsd, 0.60);
+  assert.equal(store.get('products/co-topup-pubg-mobile-global--pubg60').priceUsd, 0.82);
 });

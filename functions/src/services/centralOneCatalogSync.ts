@@ -1552,54 +1552,6 @@ export const BLOOD_STRIKE_COMBO_SPECS: CentralOneComboSpec[] = [
     badge: 'COMBO',
     baseRequirements: [100, 300], // 105 Gold + 320 Gold
   },
-  {
-    idSuffix: 'c-860',
-    legacyId: 'bs-c-860',
-    skuSuffix: 'C-860',
-    name: '860 Gold',
-    description: 'Combo de 860 Gold para Blood Strike (540 + 320 Gold). Recarga rápida y directa a tu cuenta.',
-    amount: 800,
-    bonus: 60,
-    sortOrder: 48,
-    badge: 'COMBO',
-    baseRequirements: [500, 300], // 540 Gold + 320 Gold
-  },
-  {
-    idSuffix: 'c-1640',
-    legacyId: 'bs-c-1620',
-    skuSuffix: 'C-1640',
-    name: '1.640 Gold',
-    description: 'Combo de 1.640 Gold para Blood Strike (1100 + 540 Gold). Recarga rápida y directa a tu cuenta.',
-    amount: 1500,
-    bonus: 140,
-    sortOrder: 55,
-    badge: 'COMBO',
-    baseRequirements: [1000, 500], // 1100 Gold + 540 Gold
-  },
-  {
-    idSuffix: 'c-3360',
-    legacyId: 'bs-c-3340',
-    skuSuffix: 'C-3360',
-    name: '3.360 Gold',
-    description: 'Combo de 3.360 Gold para Blood Strike (2260 + 1100 Gold). Recarga rápida y directa a tu cuenta.',
-    amount: 3000,
-    bonus: 360,
-    sortOrder: 65,
-    badge: 'COMBO',
-    baseRequirements: [2000, 1000], // 2260 Gold + 1100 Gold
-  },
-  {
-    idSuffix: 'c-8060',
-    legacyId: 'bs-c-8060',
-    skuSuffix: 'C-8060',
-    name: '8.060 Gold',
-    description: 'Combo de 8.060 Gold para Blood Strike (5800 + 2260 Gold). Recarga rápida y directa a tu cuenta.',
-    amount: 7000,
-    bonus: 1060,
-    sortOrder: 75,
-    badge: 'COMBO',
-    baseRequirements: [5000, 2000], // 5800 Gold + 2260 Gold
-  },
 ];
 
 /**
@@ -1628,20 +1580,114 @@ export const FREE_FIRE_TOTAL_TO_BASE_AMOUNT: Readonly<Record<number, number>> = 
   6160: 5600,
 };
 
+function lookupTieredProfitFloor(
+  amount: number | null | undefined,
+  totalToBase: Readonly<Record<number, number>>,
+  floorByBase: Readonly<Record<number, number>>
+): number {
+  if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) return 0;
+  const base = totalToBase[amount] ?? amount;
+  return floorByBase[base] ?? 0;
+}
+
+function sumRequirementsProfitFloor(
+  baseRequirements: readonly number[],
+  floorFn: (amount: number) => number
+): number {
+  let sum = 0;
+  for (const req of baseRequirements) {
+    sum += floorFn(req);
+  }
+  return round(sum, 2);
+}
+
 /** Devuelve el piso de ganancia en USD para un paquete base de diamantes Free Fire, o `0`. */
 export function freeFireBaseProfitFloor(amount: number | null | undefined): number {
-  if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) return 0;
-  const base = FREE_FIRE_TOTAL_TO_BASE_AMOUNT[amount] ?? amount;
-  return FREE_FIRE_DIAMOND_PROFIT_FLOOR_USD[base] ?? 0;
+  return lookupTieredProfitFloor(amount, FREE_FIRE_TOTAL_TO_BASE_AMOUNT, FREE_FIRE_DIAMOND_PROFIT_FLOOR_USD);
 }
 
 /** Piso de ganancia en USD para un combo de Free Fire = suma de pisos de `baseRequirements`. */
 export function freeFireComboProfitFloor(baseRequirements: readonly number[]): number {
-  let sum = 0;
-  for (const req of baseRequirements) {
-    sum += freeFireBaseProfitFloor(req);
-  }
-  return round(sum, 2);
+  return sumRequirementsProfitFloor(baseRequirements, freeFireBaseProfitFloor);
+}
+
+/**
+ * Piso mínimo de ganancia en USD para Blood Strike ($0.20 por cada 100 de oro base),
+ * indexado por `amount` base sin bono.
+ */
+export const BLOOD_STRIKE_GOLD_PROFIT_FLOOR_USD: Readonly<Record<number, number>> = {
+  50: 0.10,
+  100: 0.20,
+  300: 0.60,
+  400: 0.80,
+  500: 1.00,
+  600: 1.20,
+  800: 1.60,
+  1000: 2.00,
+  1200: 2.40,
+  1500: 3.00,
+  2000: 4.00,
+  2500: 5.00,
+  3000: 6.00,
+  4000: 8.00,
+  5000: 10.00,
+  6000: 12.00,
+  7000: 14.00,
+  8000: 16.00,
+  9000: 18.00,
+  10000: 20.00,
+  15000: 30.00,
+  20000: 40.00,
+  25000: 50.00,
+  50000: 100.00,
+};
+
+/**
+ * Central One etiqueta las ofertas de Blood Strike con el total (ej. "105 BC",
+ * "320 BC") en lugar de la base sin bono. Mapeo hacia la base de `BLOOD_STRIKE_GOLD_PROFIT_FLOOR_USD`.
+ */
+export const BLOOD_STRIKE_TOTAL_TO_BASE_AMOUNT: Readonly<Record<number, number>> = {
+  51: 50,
+  105: 100,
+  320: 300,
+  425: 400,
+  540: 500,
+  645: 600,
+  860: 800,
+  1100: 1000,
+  1310: 1200,
+  1640: 1500,
+  2260: 2000,
+  2800: 2500,
+  3360: 3000,
+  4520: 4000,
+  5800: 5000,
+  6900: 6000,
+  8060: 7000,
+  9160: 8000,
+  10260: 9000,
+  11600: 10000,
+  17400: 15000,
+  23200: 20000,
+  29000: 25000,
+  58000: 50000,
+};
+
+/** Devuelve el piso de ganancia en USD para un paquete de oro de Blood Strike, o `0`. */
+export function bloodStrikeBaseProfitFloor(amount: number | null | undefined): number {
+  return lookupTieredProfitFloor(amount, BLOOD_STRIKE_TOTAL_TO_BASE_AMOUNT, BLOOD_STRIKE_GOLD_PROFIT_FLOOR_USD);
+}
+
+/** Piso de ganancia en USD para un combo de Blood Strike = suma de pisos de `baseRequirements`. */
+export function bloodStrikeComboProfitFloor(baseRequirements: readonly number[]): number {
+  return sumRequirementsProfitFloor(baseRequirements, bloodStrikeBaseProfitFloor);
+}
+
+/** `true` si el `gameId` corresponde a Blood Strike (Central One o legado `blood-strike`). */
+export function isBloodStrikeProfitFloorGameId(gameId: string | null | undefined): boolean {
+  if (typeof gameId !== 'string' || !gameId) return false;
+  const id = gameId.toLowerCase();
+  return id === 'blood-strike' || (id.startsWith('co-topup-') && isBloodStrike(id));
 }
 
 /** `true` si el `gameId` corresponde a Free Fire LATAM de Central One o clones `free-fire`/`freefire-id`. */
@@ -1734,6 +1780,69 @@ export function freeFireProductProfitPolicy(product: {
   if (kind === 'combo' && Number.isFinite(amount)) {
     const spec = FREE_FIRE_LATAM_COMBO_SPECS.find((s) => s.amount === amount);
     return { profitFloorUsd: spec ? freeFireComboProfitFloor(spec.baseRequirements) : 0, enforceFloorOnLocked: true };
+  }
+  return { profitFloorUsd: 0, enforceFloorOnLocked: true };
+}
+
+/** Política de piso de ganancia para una oferta mapeada de Blood Strike. */
+export function bloodStrikeOfferProfitPolicy(
+  plan: Pick<CentralOneGamePlan, 'family'> & { id?: string; familyName?: string },
+  offer: Pick<CentralOneOffer, 'kind' | 'amount' | 'isPin'>
+): FreeFireProfitPolicy {
+  const isBs = isBloodStrike(`${plan.id ?? ''} ${plan.familyName ?? ''}`);
+  if (!isBs || plan.family !== 'topup' || offer.isPin || offer.kind === 'level_up') {
+    return { profitFloorUsd: 0, enforceFloorOnLocked: true };
+  }
+  if (offer.kind === 'special') {
+    // Cofres y pases conservan precio manual fijado salvo pérdida (mismo criterio que Booyah).
+    return { profitFloorUsd: 0, enforceFloorOnLocked: false };
+  }
+  if (offer.kind === 'package') {
+    return { profitFloorUsd: bloodStrikeBaseProfitFloor(offer.amount), enforceFloorOnLocked: true };
+  }
+  return { profitFloorUsd: 0, enforceFloorOnLocked: true };
+}
+
+/** Política unificada de piso de ganancia para cualquier oferta mapeada de Central One. */
+export function centralOneOfferProfitPolicy(
+  plan: Pick<CentralOneGamePlan, 'isFreeFireLatam' | 'family'> & { id?: string; familyName?: string },
+  offer: Pick<CentralOneOffer, 'kind' | 'amount' | 'isFreeFireCard' | 'isPin'> & { label?: string }
+): FreeFireProfitPolicy {
+  if (plan.isFreeFireLatam) {
+    return freeFireOfferProfitPolicy(plan, offer);
+  }
+  if (plan.family === 'topup' && isBloodStrike(`${plan.id ?? ''} ${plan.familyName ?? ''}`)) {
+    return bloodStrikeOfferProfitPolicy(plan, offer);
+  }
+  return { profitFloorUsd: 0, enforceFloorOnLocked: true };
+}
+
+/** Política unificada de piso de ganancia para un producto almacenado (usado por webhook). */
+export function centralOneProductProfitPolicy(product: {
+  gameId?: unknown;
+  kind?: unknown;
+  amount?: unknown;
+  name?: unknown;
+}): FreeFireProfitPolicy {
+  const gameId = typeof product.gameId === 'string' ? product.gameId : '';
+  if (isFreeFireDiamondFloorGameId(gameId)) {
+    return freeFireProductProfitPolicy(product);
+  }
+  if (!isBloodStrikeProfitFloorGameId(gameId)) {
+    return { profitFloorUsd: 0, enforceFloorOnLocked: true };
+  }
+  const kind = product.kind;
+  if (kind === 'special' || kind === 'level_up') {
+    return { profitFloorUsd: 0, enforceFloorOnLocked: false };
+  }
+  const amount = typeof product.amount === 'number' ? product.amount : Number(product.amount);
+  if (kind === 'package') {
+    return { profitFloorUsd: bloodStrikeBaseProfitFloor(amount), enforceFloorOnLocked: true };
+  }
+  if (kind === 'combo' && Number.isFinite(amount)) {
+    const spec = BLOOD_STRIKE_COMBO_SPECS.find((s) => s.amount === amount);
+    const floor = spec ? bloodStrikeComboProfitFloor(spec.baseRequirements) : bloodStrikeBaseProfitFloor(amount);
+    return { profitFloorUsd: floor, enforceFloorOnLocked: true };
   }
   return { profitFloorUsd: 0, enforceFloorOnLocked: true };
 }
@@ -1984,7 +2093,11 @@ export function planCentralOneCombos(input: CentralOneComboPlanInput): {
       (offer) => offer.providerAvailable && (offer.stock === null || offer.stock > 0)
     );
 
-    const profitFloorUsd = isFreeFire ? freeFireComboProfitFloor(spec.baseRequirements) : 0;
+    const profitFloorUsd = isFreeFire
+      ? freeFireComboProfitFloor(spec.baseRequirements)
+      : isBloodStrike
+        ? bloodStrikeComboProfitFloor(spec.baseRequirements)
+        : 0;
     const { priceUsd } = resolveCentralOnePrice({
       costUsd,
       marginPercent: input.pricing.marginPercent,
@@ -2393,7 +2506,7 @@ function upsertGame(
     const calls: DispatchCall[] = [
       { packageId: offer.productId, quantity: 1, provider: 'centralone', targetFields: [...offer.targetFields] },
     ];
-    const { profitFloorUsd, enforceFloorOnLocked } = freeFireOfferProfitPolicy(plan, offer);
+    const { profitFloorUsd, enforceFloorOnLocked } = centralOneOfferProfitPolicy(plan, offer);
     const freshPrice = priceFor(ctx, offer.costUsd, profitFloorUsd);
     const productNotice =
       extractPackageRegionNotice(offer.label) ||
