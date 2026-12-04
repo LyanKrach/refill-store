@@ -57,6 +57,24 @@ import type { PricePreview, PublicProduct } from '@/types/models';
 
 type Tab = 'auto' | 'evo' | 'manual' | 'level_up';
 
+const ROBLOX_RULES_ACK_KEY = 'refill_roblox_user_rules_ack_v1';
+
+function readRobloxRulesAck(): boolean {
+  try {
+    return window.localStorage.getItem(ROBLOX_RULES_ACK_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeRobloxRulesAck(): void {
+  try {
+    window.localStorage.setItem(ROBLOX_RULES_ACK_KEY, '1');
+  } catch {
+    // Si localStorage está bloqueado, se mantiene el estado en memoria de sesión.
+  }
+}
+
 /**
  * Determina si un producto es un pase único de temporada o una subida de nivel
  * no repetible (se limitan a 1 unidad por cuenta/temporada en la UI).
@@ -125,6 +143,8 @@ export function GamePage() {
   const [helpOpen, setHelpOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [roblox2FaConfirmed, setRoblox2FaConfirmed] = useState(false);
+  const [robloxRulesAcked, setRobloxRulesAcked] = useState<boolean>(() => readRobloxRulesAck());
+  const [robloxRulesModalChecked, setRobloxRulesModalChecked] = useState(false);
   const [playerValidation, setPlayerValidation] = useState<{
     values: Record<string, string>;
     playerName: string | null;
@@ -421,6 +441,18 @@ export function GamePage() {
   }, [game?.id]);
 
   useEffect(() => {
+    if (!game?.id) return;
+    if (isRobloxUser) {
+      if (!robloxRulesAcked) {
+        setRobloxRulesModalChecked(false);
+        setHelpOpen(true);
+      }
+    } else {
+      setHelpOpen(false);
+    }
+  }, [game?.id, isRobloxUser, robloxRulesAcked]);
+
+  useEffect(() => {
     if (selected?.id) notifyTour('package-selected');
   }, [selected?.id, notifyTour]);
 
@@ -487,7 +519,20 @@ export function GamePage() {
     });
   };
 
+  const confirmRobloxRules = () => {
+    if (!robloxRulesModalChecked) return;
+    writeRobloxRulesAck();
+    setRobloxRulesAcked(true);
+    setHelpOpen(false);
+  };
+
   const goToPayment = () => {
+    if (isRobloxUser && !robloxRulesAcked) {
+      setRobloxRulesModalChecked(false);
+      setHelpOpen(true);
+      return;
+    }
+
     if (!selected || !idIsValid || !roblox2FaActiveSelected || roblox2FaMissingConfirm) {
       setTouched(true);
       if (!idIsValid) {
@@ -1038,24 +1083,49 @@ export function GamePage() {
 
       <Modal
         open={helpOpen}
-        onClose={() => setHelpOpen(false)}
+        onClose={() => {
+          if (!isRobloxUser || robloxRulesAcked) setHelpOpen(false);
+        }}
+        dismissible={!isRobloxUser || robloxRulesAcked}
         title={`¿Dónde encuentro mis datos de ${game.name}?`}
         size="sm"
+        footer={
+          isRobloxUser ? (
+            !robloxRulesAcked ? (
+              <Button
+                type="button"
+                variant="primary"
+                className="w-full"
+                disabled={!robloxRulesModalChecked}
+                onClick={confirmRobloxRules}
+              >
+                Entendido, continuar
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                variant="secondary"
+                className="w-full"
+                onClick={() => setHelpOpen(false)}
+              >
+                Entendido
+              </Button>
+            )
+          ) : undefined
+        }
       >
         {isRobloxUser ? (
           <div className="space-y-4">
-            {game.howToFindId.length > 0 && (
-              <ol className="space-y-3">
-                {game.howToFindId.map((step, index) => (
-                  <li key={step} className="flex gap-3">
-                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-neon-red/20 text-xs font-bold text-neon-crimson">
-                      {index + 1}
-                    </span>
-                    <span className="text-sm text-slate-300">{step}</span>
-                  </li>
-                ))}
-              </ol>
-            )}
+            <ol className="space-y-3">
+              <li className="flex gap-3">
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-neon-red/20 text-xs font-bold text-neon-crimson">
+                  1
+                </span>
+                <span className="text-sm text-slate-300">
+                  Abre Roblox, verifica tu nombre de usuario exacto y revisa estas reglas antes de comprar.
+                </span>
+              </li>
+            </ol>
             <div className="rounded-xl border border-base-600 bg-base-900/80 p-3.5">
               <p className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-slate-300">
                 Reglas clave antes de comprar
@@ -1072,8 +1142,8 @@ export function GamePage() {
                 <li className="flex items-start gap-2">
                   <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-neon-crimson" aria-hidden />
                   <span>
-                    Elige <strong className="font-semibold text-white">18+</strong> o{' '}
-                    <strong className="font-semibold text-white">U18</strong> según la edad configurada en la cuenta.
+                    Elige <strong className="font-semibold text-white">18+</strong> (18 años o más) o{' '}
+                    <strong className="font-semibold text-white">-18</strong> (menor de 18 años) según la edad configurada en la cuenta.
                   </span>
                 </li>
                 <li className="flex items-start gap-2">
@@ -1097,6 +1167,25 @@ export function GamePage() {
               <p className="rounded-xl bg-base-900 px-4 py-3 text-xs text-slate-400">
                 {game.playerIdHelp}
               </p>
+            )}
+            {!robloxRulesAcked && (
+              <div className="rounded-xl border border-base-600 bg-base-900/80 p-3">
+                <label
+                  htmlFor="modal-roblox-rules-ack"
+                  className="flex cursor-pointer select-none items-start gap-2.5 text-xs leading-relaxed text-slate-200"
+                >
+                  <input
+                    id="modal-roblox-rules-ack"
+                    type="checkbox"
+                    checked={robloxRulesModalChecked}
+                    onChange={(event) => setRobloxRulesModalChecked(event.target.checked)}
+                    className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-base-500 bg-base-800 accent-[#f03030] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neon-red/60"
+                  />
+                  <span>
+                    Confirmo que leí y entendí todas las reglas antes de recargar Roblox por usuario.
+                  </span>
+                </label>
+              </div>
             )}
           </div>
         ) : (
