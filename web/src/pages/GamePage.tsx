@@ -112,6 +112,20 @@ function isNonRepeatablePass(product: { id: string; name?: string; kind?: string
   return false;
 }
 
+function robloxAgeVariantKey(product: Pick<PublicProduct, 'id' | 'name'>): string {
+  const name = (product.name || '').trim();
+  if (/(?:^|[\s(])18\+(?=$|[\s)])/.test(name)) return '18+';
+  if (/(?:^|[\s(])(?:-18|u18)(?=$|[\s)])/i.test(name)) return '-18';
+  return product.id;
+}
+
+function robloxAgeSortRank(product: Pick<PublicProduct, 'id' | 'name'>): number {
+  const variant = robloxAgeVariantKey(product);
+  if (variant === '18+') return 0;
+  if (variant === '-18') return 1;
+  return 2;
+}
+
 export function GamePage() {
   const { slug } = useParams<{ slug: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -153,6 +167,7 @@ export function GamePage() {
   const [validatingPlayer, setValidatingPlayer] = useState(false);
 
   const game = catalog.data?.game;
+  const isRobloxUser = isRobloxUserGame(game);
   const games = useMemo(() => {
     if (!game) return [];
     const family = game.providerFamily ?? 'topup';
@@ -296,7 +311,9 @@ export function GamePage() {
       const isPkg = p.kind === 'package' || (p.amount > 0 && p.kind !== 'special');
       let key: string;
       if (isPkg && p.amount > 0) {
-        key = `pkg:${p.amount}:${p.bonus || 0}`;
+        key = isRobloxUser
+          ? `pkg:${p.amount}:${p.bonus || 0}:${robloxAgeVariantKey(p)}`
+          : `pkg:${p.amount}:${p.bonus || 0}`;
       } else {
         const clean = name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
         const isBooyahPass = /\bbooyah\b/i.test(name) && !/\btarjeta\b/i.test(name);
@@ -316,8 +333,19 @@ export function GamePage() {
         }
       }
     }
-    return Array.from(seen.values());
-  }, [showTabs, activeTab, products, evoProducts, levelUp, specials, currencyProducts]);
+    const result = Array.from(seen.values());
+    if (isRobloxUser) {
+      result.sort((a, b) => {
+        const totalDiff = (a.amount + (a.bonus || 0)) - (b.amount + (b.bonus || 0));
+        if (totalDiff !== 0) return totalDiff;
+        const ageDiff = robloxAgeSortRank(a) - robloxAgeSortRank(b);
+        if (ageDiff !== 0) return ageDiff;
+        if (a.priceUsd !== b.priceUsd) return a.priceUsd - b.priceUsd;
+        return (a.name || '').localeCompare(b.name || '', 'es');
+      });
+    }
+    return result;
+  }, [showTabs, activeTab, products, evoProducts, levelUp, specials, currencyProducts, isRobloxUser]);
   const selected = products.find((item) => item.id === selectedProductId) ?? null;
   // Misma regla que `catalog.maxOrderQuantity` en el servidor: las recargas
   // del catálogo de Central One (juegos `co-*` y extras que la sincronización
@@ -347,7 +375,6 @@ export function GamePage() {
 
   const fields = useMemo(() => gameFields(game), [game]);
   const requiresPlayerData = game?.requiresPlayerData !== false;
-  const isRobloxUser = isRobloxUserGame(game);
   const idIsValid = !requiresPlayerData || fieldsAreValid(fields, playerValues);
   const roblox2FaField = isRobloxUser
     ? fields.find((field) => field.key === 'additional_information')

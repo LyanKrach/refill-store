@@ -1842,3 +1842,69 @@ test('changedPatch: regionNotice null en Firestore frente a undefined o null pro
     { regionNotice: 'Solo cuenta LATAM' }
   );
 });
+
+test('Roblox por usuario: normaliza U18 -> -18 en mapCentralOneCatalog sin alterar 18+ ni IDs del proveedor', () => {
+  const mapping = sync.mapCentralOneCatalog([
+    item({
+      product_id: 'rbx-200-u18',
+      sku: 'RBX-200-U18',
+      name: 'Roblox por usuario · 200 Robux (U18)',
+      product_family_id: 'roblox-por-usuario',
+      product_family_name: 'Roblox por usuario',
+      region: 'GLOBAL',
+      reseller_price: '2.10',
+      target_fields: ['player_id', 'additional_information'],
+    }),
+    item({
+      product_id: 'rbx-200-18plus',
+      sku: 'RBX-200-18P',
+      name: 'Roblox por usuario · 200 Robux (18+)',
+      product_family_id: 'roblox-por-usuario',
+      product_family_name: 'Roblox por usuario',
+      region: 'GLOBAL',
+      reseller_price: '2.15',
+      target_fields: ['player_id', 'additional_information'],
+    }),
+    item({
+      product_id: 'rbx-400-u18-lower',
+      sku: 'RBX-400-U18',
+      name: 'Roblox por usuario · 400 Robux u18',
+      product_family_id: 'roblox-por-usuario',
+      product_family_name: 'Roblox por usuario',
+      region: 'GLOBAL',
+      reseller_price: '4.10',
+      target_fields: ['player_id', 'additional_information'],
+    }),
+    item({
+      product_id: 'other-game-u18',
+      sku: 'OTH-U18',
+      name: 'Otro Juego · 100 Coins (U18)',
+      product_family_id: 'otro-juego',
+      product_family_name: 'Otro Juego',
+      region: 'GLOBAL',
+      reseller_price: '1.00',
+    }),
+  ]);
+
+  const robloxGame = mapping.games.find((g) => g.id === 'co-topup-roblox-por-usuario-global');
+  assert.ok(robloxGame);
+  assert.equal(robloxGame.offers.length, 3);
+
+  const u18 = robloxGame.offers.find((o) => o.productId === 'rbx-200-u18');
+  const plus18 = robloxGame.offers.find((o) => o.productId === 'rbx-200-18plus');
+  const u18Lower = robloxGame.offers.find((o) => o.productId === 'rbx-400-u18-lower');
+
+  assert.equal(u18.label, '200 Robux (-18)');
+  assert.equal(u18.docId, 'co-topup-roblox-por-usuario-global--rbx-200-u18');
+  assert.equal(u18.providerSku, 'RBX-200-U18');
+  assert.equal(u18.sku, 'CO-TOP-rbx-200-u18');
+  assert.deepEqual(u18.targetFields, ['player_id', 'additional_information']);
+
+  assert.equal(plus18.label, '200 Robux (18+)');
+  assert.equal(plus18.docId, 'co-topup-roblox-por-usuario-global--rbx-200-18plus');
+
+  assert.equal(u18Lower.label, '400 Robux -18');
+
+  const otherGame = mapping.games.find((g) => g.id === 'co-topup-otro-juego-global');
+  assert.equal(otherGame.offers[0].label, '100 Coins (U18)');
+});

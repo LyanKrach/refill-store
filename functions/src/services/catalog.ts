@@ -302,6 +302,18 @@ export function compareProducts(a: Product, b: Product): number {
   return a.sortOrder - b.sortOrder;
 }
 
+export const ROBLOX_POR_USUARIO_GAME_ID = 'co-topup-roblox-por-usuario-global';
+
+/**
+ * Normaliza la etiqueta visible de edad en paquetes de Roblox por usuario:
+ * `200 Robux (U18)` → `200 Robux (-18)`, `200 Robux U18` → `200 Robux -18`.
+ * Mantiene intactos `18+`, IDs del proveedor y cualquier otro juego.
+ */
+export function normalizeRobloxProductDisplayName(name: string, gameId?: string | null): string {
+  if (gameId !== ROBLOX_POR_USUARIO_GAME_ID) return name;
+  return name.replace(/\bU18\b/gi, '-18');
+}
+
 /**
  * Producto con los campos que pueden faltar ya resueltos.
  *
@@ -310,9 +322,14 @@ export function compareProducts(a: Product, b: Product): number {
  * documento viejo nunca llegue al checkout con el campo en `undefined`.
  */
 function toProduct(id: string, data: FirebaseFirestore.DocumentData): Product {
+  const gameId = typeof data.gameId === 'string' ? data.gameId : undefined;
+  const rawName = typeof data.name === 'string' ? data.name : undefined;
   return {
     id,
     ...data,
+    ...(rawName !== undefined
+      ? { name: normalizeRobloxProductDisplayName(rawName, gameId) }
+      : {}),
     manualFlow: (data.manualFlow as Product['manualFlow'] | undefined) ?? 'notify',
   } as Product;
 }
@@ -353,7 +370,8 @@ export function toPublicProduct(product: Product, rate: number, roundToBs: numbe
     ...rest
   } = product;
 
-  const notice = product.regionNotice || extractPackageRegionNotice(product.name) || undefined;
+  const name = normalizeRobloxProductDisplayName(product.name ?? '', product.gameId);
+  const notice = product.regionNotice || extractPackageRegionNotice(name) || undefined;
   const badge =
     typeof product.stock === 'number' &&
     product.stock > 0 &&
@@ -364,6 +382,7 @@ export function toPublicProduct(product: Product, rate: number, roundToBs: numbe
 
   return {
     ...rest,
+    name,
     badge,
     regionNotice: notice,
     priceBs: usdToBs(product.priceUsd, rate, roundToBs),

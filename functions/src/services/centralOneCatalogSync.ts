@@ -41,7 +41,11 @@ import { slugify } from '../lib/ids';
 import { log } from '../lib/logger';
 import { resolveRegionInfo, extractPackageRegionNotice, calculateGameSortOrder } from '../lib/regions';
 import { getConfig } from './settings';
-import { invalidateCatalogCache } from './catalog';
+import {
+  ROBLOX_POR_USUARIO_GAME_ID,
+  invalidateCatalogCache,
+  normalizeRobloxProductDisplayName,
+} from './catalog';
 import * as centralOne from './centralOne';
 import type { CoCatalogItem } from './centralOne';
 import * as adminAlerts from './adminAlerts';
@@ -1028,7 +1032,8 @@ export function mapCentralOneCatalog(
       const baseLabel = FREE_FIRE_NAME.test(familyName) ? spanishFreeFireName(rawLabel) : rawLabel;
       const preliminaryKind = classifyCentralOneKind(baseLabel, family);
       const distinctBooyah = isFreeFireLatamBooyahPass(isFreeFireLatam, baseLabel, preliminaryKind);
-      const label = distinctBooyah ? resolveFreeFireLatamBooyahLabel(item, baseLabel) : baseLabel;
+      const rawDisplayLabel = distinctBooyah ? resolveFreeFireLatamBooyahLabel(item, baseLabel) : baseLabel;
+      const label = normalizeRobloxProductDisplayName(rawDisplayLabel, id);
       const kind = classifyCentralOneKind(label, family);
       const parsed = parseOfferAmount(label);
       const amount =
@@ -2670,8 +2675,16 @@ function upsertGame(
     const inStock = effectiveStock === null || effectiveStock > 0;
     const availability = inStock ? 'in_stock' : 'out_of_stock';
     const desiredImageUrl = (current.imageUrl as string | undefined) || (plan.family === 'gift_card' ? gameImage : extraImage(offer.label, offer.kind));
+    const robloxNormalizedName =
+      plan.id === ROBLOX_POR_USUARIO_GAME_ID && typeof current.name === 'string'
+        ? normalizeRobloxProductDisplayName(current.name, plan.id)
+        : null;
+    const robloxNamePatch =
+      robloxNormalizedName !== null && robloxNormalizedName !== current.name
+        ? { name: robloxNormalizedName }
+        : {};
     const changed = changedPatch(current, {
-      ...(offer.preserveDistinct ? { name: offer.label, badge: offer.badge ?? null } : {}),
+      ...(offer.preserveDistinct ? { name: offer.label, badge: offer.badge ?? null } : robloxNamePatch),
       provider: 'centralone',
       providerOfferId: offer.productId,
       providerSku: offer.providerSku ?? null,

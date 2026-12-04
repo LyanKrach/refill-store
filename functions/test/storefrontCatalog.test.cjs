@@ -355,3 +355,59 @@ test('catálogo storefront: oculta juegos con productCount === 0 y omite liveOff
   const pub = catalog.toPublicGame(list[0]);
   assert.equal('liveOfferIds' in pub, false);
 });
+
+test('toPublicProduct y normalizeRobloxProductDisplayName: normalizan U18 -> -18 solo en Roblox por usuario sin alterar 18+ ni IDs', () => {
+  const rbxU18 = catalog.toPublicProduct(
+    product({
+      id: 'co-topup-roblox-por-usuario-global--uuid-u18',
+      gameId: 'co-topup-roblox-por-usuario-global',
+      sku: 'CO-TOP-uuid-u18',
+      providerOfferId: 'uuid-u18',
+      name: '200 Robux (U18)',
+      amount: 200,
+      priceUsd: 2.5,
+    }),
+    1000,
+    1
+  );
+  assert.equal(rbxU18.name, '200 Robux (-18)');
+  assert.equal(rbxU18.id, 'co-topup-roblox-por-usuario-global--uuid-u18');
+  assert.equal(rbxU18.sku, 'CO-TOP-uuid-u18');
+  assert.equal(rbxU18.providerOfferId, 'uuid-u18');
+
+  const rbxLower = catalog.toPublicProduct(
+    product({
+      id: 'co-topup-roblox-por-usuario-global--uuid-u18-plain',
+      gameId: 'co-topup-roblox-por-usuario-global',
+      name: '400 Robux u18',
+      amount: 400,
+    }),
+    1000,
+    1
+  );
+  assert.equal(rbxLower.name, '400 Robux -18');
+
+  const rbx18Plus = catalog.toPublicProduct(
+    product({
+      id: 'co-topup-roblox-por-usuario-global--uuid-18plus',
+      gameId: 'co-topup-roblox-por-usuario-global',
+      name: '200 Robux (18+)',
+      amount: 200,
+    }),
+    1000,
+    1
+  );
+  assert.equal(rbx18Plus.name, '200 Robux (18+)');
+
+  const otherGame = catalog.toPublicProduct(
+    product({
+      id: 'co-topup-otro-juego--uuid-1',
+      gameId: 'co-topup-otro-juego',
+      name: '100 Tokens (U18)',
+      amount: 100,
+    }),
+    1000,
+    1
+  );
+  assert.equal(otherGame.name, '100 Tokens (U18)');
+});
