@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useId, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { X } from 'lucide-react';
@@ -35,6 +35,7 @@ export function Modal({
   dismissable = true,
   containerClassName,
 }: ModalProps) {
+  const titleId = useId();
   useEffect(() => {
     if (!open) return undefined;
 
@@ -74,6 +75,7 @@ export function Modal({
             transition={{ type: 'spring', damping: 26, stiffness: 320 }}
             role="dialog"
             aria-modal="true"
+            aria-labelledby={title ? titleId : undefined}
             className={cn(
               'relative flex max-h-[92dvh] w-full flex-col overflow-hidden',
               'rounded-t-3xl border border-base-600 bg-base-800 shadow-2xl sm:rounded-2xl',
@@ -83,7 +85,7 @@ export function Modal({
             {(title || dismissable) && (
               <div className="flex items-start justify-between gap-4 border-b border-base-600 px-5 py-4">
                 <div className="min-w-0">
-                  {title && <h2 className="text-lg font-semibold text-white">{title}</h2>}
+                  {title && <h2 id={titleId} className="text-lg font-semibold text-white">{title}</h2>}
                   {description && <p className="mt-1 text-sm text-slate-400">{description}</p>}
                 </div>
                 {dismissable && (

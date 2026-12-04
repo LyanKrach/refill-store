@@ -11,6 +11,7 @@ import { cn } from '@/lib/utils';
 
 interface FieldWrapperProps {
   label?: ReactNode;
+  labelAction?: ReactNode;
   hint?: ReactNode;
   error?: string | null;
   required?: boolean;
@@ -22,6 +23,7 @@ interface FieldWrapperProps {
 
 export function FieldWrapper({
   label,
+  labelAction,
   hint,
   error,
   required,
@@ -33,10 +35,20 @@ export function FieldWrapper({
   return (
     <div id={id} className={cn('w-full', className)}>
       {label && (
-        <label htmlFor={htmlFor} className="label-base">
-          {label}
-          {required && <span className="ml-0.5 text-neon-red">*</span>}
-        </label>
+        labelAction ? (
+          <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+            <label htmlFor={htmlFor} className="label-base mb-0">
+              {label}
+              {required && <span className="ml-0.5 text-neon-red">*</span>}
+            </label>
+            {labelAction}
+          </div>
+        ) : (
+          <label htmlFor={htmlFor} className="label-base">
+            {label}
+            {required && <span className="ml-0.5 text-neon-red">*</span>}
+          </label>
+        )
       )}
       {children}
       {error ? (
@@ -145,6 +157,7 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(function 
 
 export interface SelectProps extends SelectHTMLAttributes<HTMLSelectElement> {
   label?: ReactNode;
+  labelAction?: ReactNode;
   hint?: ReactNode;
   error?: string | null;
   options: Array<{ value: string; label: string }>;
@@ -153,7 +166,7 @@ export interface SelectProps extends SelectHTMLAttributes<HTMLSelectElement> {
 }
 
 export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select(
-  { label, hint, error, options, placeholder, className, containerClassName, required, id, ...props },
+  { label, labelAction, hint, error, options, placeholder, className, containerClassName, required, id, ...props },
   ref
 ) {
   const generatedId = useId();
@@ -162,6 +175,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select
   return (
     <FieldWrapper
       label={label}
+      labelAction={labelAction}
       hint={hint}
       error={error}
       required={required}

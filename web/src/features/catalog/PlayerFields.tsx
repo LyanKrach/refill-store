@@ -9,10 +9,12 @@
  * El juego declara sus campos y esta pieza los pinta; nada aquí conoce ningún
  * juego en concreto.
  */
-import { useMemo } from 'react';
-import { BadgeCheck, Gamepad2, KeyRound, Mail, MapPin } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, BadgeCheck, Gamepad2, HelpCircle, KeyRound, Mail, MapPin } from 'lucide-react';
 import { motion } from 'framer-motion';
+import { Button } from '@/components/ui/Button';
 import { Input, Select } from '@/components/ui/Field';
+import { Modal } from '@/components/ui/Modal';
 import { onlyDigits } from '@/lib/utils';
 import { DEFAULT_PLAYER_FIELD, type Game, type PlayerField } from '@/types/models';
 import { resolveFazerValidationCategory } from './validation';
@@ -41,6 +43,16 @@ const SERVER_KEYS = new Set([
   'serverid',
   'zoneid',
 ]);
+
+export function isRobloxUserGame(game: Pick<Game, 'id' | 'name'> | null | undefined): boolean {
+  if (!game) return false;
+  const id = game.id?.toLowerCase() ?? '';
+  const name = game.name?.toLowerCase() ?? '';
+  return (
+    (id.includes('roblox') && id.includes('usuario')) ||
+    (name.includes('roblox') && name.includes('usuario'))
+  );
+}
 
 /** Campos del juego, con respaldo para documentos antiguos sin `playerFields`. */
 export function gameFields(game: Game | null | undefined): PlayerField[] {
@@ -72,9 +84,7 @@ export function gameFields(game: Game | null | undefined): PlayerField[] {
     ];
   }
 
-  const isRobloxUserGame = Boolean(
-    game.id?.toLowerCase().includes('roblox') && game.id?.toLowerCase().includes('usuario')
-  ) || Boolean(game.name?.toLowerCase().includes('roblox') && game.name?.toLowerCase().includes('usuario'));
+  const robloxUserGame = isRobloxUserGame(game);
 
   // Deduplicación universal: jamás pedir dos veces el ID de jugador
   // ni dos veces el servidor/zona en ningún juego del catálogo.
@@ -85,9 +95,9 @@ export function gameFields(game: Game | null | undefined): PlayerField[] {
     let f = rawField;
     const rawLabel = (f.label || '').trim();
     const isRobloxUsername =
-      (isRobloxUserGame && f.key === 'player_id') || /^username\s+roblox$/i.test(rawLabel);
+      (robloxUserGame && f.key === 'player_id') || /^username\s+roblox$/i.test(rawLabel);
     const isRoblox2Fa =
-      (isRobloxUserGame && f.key === 'additional_information') || /verifikasi\s+2\s+langkah/i.test(rawLabel);
+      (robloxUserGame && f.key === 'additional_information') || /verifikasi\s+2\s+langkah/i.test(rawLabel);
 
     if (isRobloxUsername) {
       f = {
@@ -267,6 +277,8 @@ interface PlayerFieldsProps {
   onBlur?: () => void;
   /** Prefijo del `id` del input, para poder enfocarlo desde fuera. */
   idPrefix?: string;
+  /** Activa ayudas específicas de Roblox por usuario (botón `?` de 2FA). */
+  isRobloxUser?: boolean;
 }
 
 export function PlayerFields({
@@ -276,82 +288,162 @@ export function PlayerFields({
   showErrors,
   onBlur,
   idPrefix = 'campo',
+  isRobloxUser = false,
 }: PlayerFieldsProps) {
+  const [twoFaHelpOpen, setTwoFaHelpOpen] = useState(false);
+
+  useEffect(() => {
+    if (!isRobloxUser) setTwoFaHelpOpen(false);
+  }, [isRobloxUser]);
+
   const patterns = useMemo(
     () => Object.fromEntries(fields.map((field) => [field.key, compile(field.pattern)])),
     [fields]
   );
 
   return (
-    <div className={fields.length > 1 ? 'grid gap-3 sm:grid-cols-2' : 'space-y-3'}>
-      {fields.map((field) => {
-        const value = values[field.key] ?? '';
-        const options = fieldOptions(field);
+    <>
+      <div className={fields.length > 1 ? 'grid gap-3 sm:grid-cols-2' : 'space-y-3'}>
+        {fields.map((field) => {
+          const value = values[field.key] ?? '';
+          const options = fieldOptions(field);
 
-        if (options.length > 0) {
-          // Lista cerrada (servidor/región de Central One): un desplegable evita
-          // que el cliente escriba un valor que el proveedor rechazaría.
-          const known = options.some((option) => option.value === value);
+          if (options.length > 0) {
+            // Lista cerrada (servidor/región de Central One): un desplegable evita
+            // que el cliente escriba un valor que el proveedor rechazaría.
+            const known = options.some((option) => option.value === value);
+            const showRoblox2FaHelp = isRobloxUser && field.key === 'additional_information';
+
+            return (
+              <Select
+                key={field.key}
+                id={`${idPrefix}-${field.key}`}
+                label={field.label}
+                labelAction={
+                  showRoblox2FaHelp ? (
+                    <button
+                      type="button"
+                      onClick={() => setTwoFaHelpOpen(true)}
+                      aria-label="Cómo activar la verificación en 2 pasos"
+                      className="relative inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-base-500 bg-base-800 text-slate-300 transition before:absolute before:-inset-2 before:content-[''] hover:border-neon-crimson/60 hover:bg-base-700 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neon-red/60"
+                    >
+                      <HelpCircle className="h-3.5 w-3.5" aria-hidden />
+                    </button>
+                  ) : undefined
+                }
+                options={options}
+                placeholder={
+                  field.placeholder ||
+                  (field.label.startsWith('¿') ? 'Selecciona una opción' : `Elige ${field.label.toLowerCase()}`)
+                }
+                value={known ? value : ''}
+                onChange={(event) => onChange({ ...values, [field.key]: event.target.value })}
+                onBlur={onBlur}
+                error={showErrors && field.required && !known ? field.help : null}
+              />
+            );
+          }
+
+          const trimmed = value.trim();
+          const valid = trimmed.length > 0 && patterns[field.key].test(trimmed);
+          const invalid = trimmed.length > 0 && !valid;
+
           return (
-            <Select
+            <Input
               key={field.key}
               id={`${idPrefix}-${field.key}`}
-              label={field.label}
-              options={options}
-              placeholder={
-                field.placeholder ||
-                (field.label.startsWith('¿') ? 'Selecciona una opción' : `Elige ${field.label.toLowerCase()}`)
-              }
-              value={known ? value : ''}
-              onChange={(event) => onChange({ ...values, [field.key]: event.target.value })}
+              label={fields.length > 1 ? field.label : undefined}
+              type={field.type === 'password' ? 'password' : 'text'}
+              inputMode={field.type === 'number' ? 'numeric' : field.type === 'email' ? 'email' : 'text'}
+              autoComplete={field.type === 'password' ? 'new-password' : 'off'}
+              placeholder={field.placeholder || field.label}
+              value={value}
+              onChange={(event) => {
+                // Los identificadores se conservan como texto: convertirlos a
+                // number pierde precisión en IDs largos, y un límite fijo puede
+                // recortar IDs válidos (por ejemplo, los de Delta Force).
+                const next =
+                  field.type === 'number'
+                    ? onlyDigits(event.target.value).slice(0, 120)
+                    : event.target.value.slice(0, 120);
+                onChange({ ...values, [field.key]: next });
+              }}
               onBlur={onBlur}
-              error={showErrors && field.required && !known ? field.help : null}
+              leftIcon={iconFor(field)}
+              error={(showErrors || invalid) && invalid ? field.help : null}
+              className={fields.length === 1 ? 'text-lg font-semibold tracking-wide' : undefined}
+              rightSlot={
+                valid && field.type !== 'password' ? (
+                  <motion.span
+                    initial={{ scale: 0 }}
+                    animate={{ scale: 1 }}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400"
+                  >
+                    <BadgeCheck className="h-4 w-4" aria-hidden />
+                  </motion.span>
+                ) : null
+              }
             />
           );
-        }
+        })}
+      </div>
 
-        const trimmed = value.trim();
-        const valid = trimmed.length > 0 && patterns[field.key].test(trimmed);
-        const invalid = trimmed.length > 0 && !valid;
-
-        return (
-          <Input
-            key={field.key}
-            id={`${idPrefix}-${field.key}`}
-            label={fields.length > 1 ? field.label : undefined}
-            type={field.type === 'password' ? 'password' : 'text'}
-            inputMode={field.type === 'number' ? 'numeric' : field.type === 'email' ? 'email' : 'text'}
-            autoComplete={field.type === 'password' ? 'new-password' : 'off'}
-            placeholder={field.placeholder || field.label}
-            value={value}
-            onChange={(event) => {
-              // Los identificadores se conservan como texto: convertirlos a
-              // number pierde precisión en IDs largos, y un límite fijo puede
-              // recortar IDs válidos (por ejemplo, los de Delta Force).
-              const next =
-                field.type === 'number'
-                  ? onlyDigits(event.target.value).slice(0, 120)
-                  : event.target.value.slice(0, 120);
-              onChange({ ...values, [field.key]: next });
-            }}
-            onBlur={onBlur}
-            leftIcon={iconFor(field)}
-            error={(showErrors || invalid) && invalid ? field.help : null}
-            className={fields.length === 1 ? 'text-lg font-semibold tracking-wide' : undefined}
-            rightSlot={
-              valid && field.type !== 'password' ? (
-                <motion.span
-                  initial={{ scale: 0 }}
-                  animate={{ scale: 1 }}
-                  className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400"
-                >
-                  <BadgeCheck className="h-4 w-4" aria-hidden />
-                </motion.span>
-              ) : null
-            }
-          />
-        );
-      })}
-    </div>
+      {isRobloxUser && (
+        <Modal
+          open={twoFaHelpOpen}
+          onClose={() => setTwoFaHelpOpen(false)}
+          title="¿Cómo activar la verificación en 2 pasos (2FA)?"
+          size="sm"
+          footer={
+            <Button
+              type="button"
+              variant="secondary"
+              className="w-full"
+              onClick={() => setTwoFaHelpOpen(false)}
+            >
+              Entendido
+            </Button>
+          }
+        >
+          <div className="mb-4 flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs leading-relaxed text-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden />
+            <span>
+              Sin la verificación en 2 pasos activa, los Robux no llegan o llegan incompletos.
+            </span>
+          </div>
+          <ol className="space-y-3">
+            <li className="flex gap-3">
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-neon-red/20 text-xs font-bold text-neon-crimson">
+                1
+              </span>
+              <span className="text-sm text-slate-300">
+                Entra a Roblox y ve a{' '}
+                <strong className="font-semibold text-white">
+                  Configuración → Seguridad → Verificación en 2 pasos
+                </strong>
+                .
+              </span>
+            </li>
+            <li className="flex gap-3">
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-neon-red/20 text-xs font-bold text-neon-crimson">
+                2
+              </span>
+              <span className="text-sm text-slate-300">
+                Actívala con tu <strong className="font-semibold text-white">correo electrónico</strong> o con una{' '}
+                <strong className="font-semibold text-white">app de autenticación</strong>.
+              </span>
+            </li>
+            <li className="flex gap-3">
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-neon-red/20 text-xs font-bold text-neon-crimson">
+                3
+              </span>
+              <span className="text-sm text-slate-300">
+                Hazlo <strong className="font-semibold text-white">antes de comprar</strong>, no después.
+              </span>
+            </li>
+          </ol>
+        </Modal>
+      )}
+    </>
   );
 }

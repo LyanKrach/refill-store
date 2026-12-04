@@ -40,6 +40,7 @@ import {
   cleanValues,
   fieldsAreValid,
   gameFields,
+  isRobloxUserGame,
 } from '@/features/catalog/PlayerFields';
 import { resolveFazerValidationCategory } from '@/features/catalog/validation';
 import { stepIndex, useRechargeTour } from '@/features/tour/useRechargeTour';
@@ -123,6 +124,7 @@ export function GamePage() {
   const [walletAmountUsd, setWalletAmountUsd] = useState<number | undefined>(undefined);
   const [helpOpen, setHelpOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [roblox2FaConfirmed, setRoblox2FaConfirmed] = useState(false);
   const [playerValidation, setPlayerValidation] = useState<{
     values: Record<string, string>;
     playerName: string | null;
@@ -325,7 +327,14 @@ export function GamePage() {
 
   const fields = useMemo(() => gameFields(game), [game]);
   const requiresPlayerData = game?.requiresPlayerData !== false;
+  const isRobloxUser = isRobloxUserGame(game);
   const idIsValid = !requiresPlayerData || fieldsAreValid(fields, playerValues);
+  const roblox2FaField = isRobloxUser
+    ? fields.find((field) => field.key === 'additional_information')
+    : undefined;
+  const roblox2FaActiveSelected =
+    !roblox2FaField || (playerValues[roblox2FaField.key] ?? '').trim().toLowerCase() === 'si';
+  const roblox2FaMissingConfirm = isRobloxUser && requiresPlayerData && !roblox2FaConfirmed;
   const primaryField = fields[0];
   const validationCategory = useMemo(() => resolveFazerValidationCategory(game), [game]);
   // Los juegos de Central One dicen por sí mismos si el proveedor valida el ID
@@ -356,6 +365,7 @@ export function GamePage() {
     setTab('auto');
     setPlayerValues({});
     setPlayerValidation(null);
+    setRoblox2FaConfirmed(false);
     setTouched(false);
     navigate(ROUTES.game(gameId));
   };
@@ -407,6 +417,10 @@ export function GamePage() {
   }, [playerIdVerified, notifyTour]);
 
   useEffect(() => {
+    setRoblox2FaConfirmed(false);
+  }, [game?.id]);
+
+  useEffect(() => {
     if (selected?.id) notifyTour('package-selected');
   }, [selected?.id, notifyTour]);
 
@@ -435,14 +449,23 @@ export function GamePage() {
     .map((field) => field.label)
     .join(' y ');
 
-  const continueDisabled = !selected || !idIsValid || (requiresFazerValidation && !playerIdVerified);
+  const continueDisabled =
+    !selected ||
+    !idIsValid ||
+    !roblox2FaActiveSelected ||
+    (requiresFazerValidation && !playerIdVerified) ||
+    roblox2FaMissingConfirm;
   const disabledReason = !selected
     ? undefined
     : !idIsValid
       ? `Completa ${missingLabel || primaryField?.label || 'los datos solicitados'} para continuar`
-      : requiresFazerValidation && !playerIdVerified
-        ? `Verifica tu ID de ${validationName} para continuar`
-      : undefined;
+      : !roblox2FaActiveSelected
+        ? 'Selecciona "Sí, la tengo activa" en la verificación en 2 pasos para continuar'
+        : requiresFazerValidation && !playerIdVerified
+          ? `Verifica tu ID de ${validationName} para continuar`
+          : roblox2FaMissingConfirm
+            ? 'Confirma el aviso de verificación en 2 pasos para continuar'
+            : undefined;
 
   const startCheckout = () => {
     if (!selected) return;
@@ -465,11 +488,19 @@ export function GamePage() {
   };
 
   const goToPayment = () => {
-    if (!selected || !idIsValid) {
+    if (!selected || !idIsValid || !roblox2FaActiveSelected || roblox2FaMissingConfirm) {
       setTouched(true);
       if (!idIsValid) {
         toast.error(`Necesitamos tu ${missingLabel || primaryField.label} para continuar.`);
         document.getElementById(`compra-${primaryField.key}`)?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'center',
+        });
+      } else if (!roblox2FaActiveSelected) {
+        toast.error('Debes tener la verificación en 2 pasos activa para continuar.');
+      } else if (roblox2FaMissingConfirm) {
+        toast.error('Confirma el aviso de verificación en 2 pasos para continuar.');
+        document.getElementById('compra-roblox-2fa-confirm')?.scrollIntoView({
           behavior: 'smooth',
           block: 'center',
         });
@@ -639,6 +670,7 @@ export function GamePage() {
               showErrors={touched}
               onBlur={() => setTouched(true)}
               idPrefix="compra"
+              isRobloxUser={isRobloxUser}
             />
 
             {requiresFazerValidation && (
@@ -725,6 +757,27 @@ export function GamePage() {
                   previa. Revisa bien tus datos: una vez enviada no se puede revertir.
                 </span>
               </p>
+            )}
+
+            {isRobloxUser && (
+              <div className="mt-3 rounded-xl border border-base-600 bg-base-900/70 p-3">
+                <label
+                  htmlFor="compra-roblox-2fa-confirm"
+                  className="flex cursor-pointer select-none items-start gap-2.5 text-xs leading-relaxed text-slate-200"
+                >
+                  <input
+                    id="compra-roblox-2fa-confirm"
+                    type="checkbox"
+                    checked={roblox2FaConfirmed}
+                    onChange={(event) => setRoblox2FaConfirmed(event.target.checked)}
+                    className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-base-500 bg-base-800 accent-[#f03030] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neon-red/60"
+                  />
+                  <span>
+                    Confirmo que tengo activa la verificación en 2 pasos (2FA) y entiendo que, si no la
+                    tengo activa, mis Robux pueden llegar incompletos o no llegar.
+                  </span>
+                </label>
+              </div>
             )}
           </div>
         </section>}
@@ -989,22 +1042,85 @@ export function GamePage() {
         title={`¿Dónde encuentro mis datos de ${game.name}?`}
         size="sm"
       >
-        <ol className="space-y-3">
-          {(game.howToFindId.length > 0
-            ? game.howToFindId
-            : ['Abre el juego.', 'Entra a tu perfil.', 'Copia el ID numérico.']
-          ).map((step, index) => (
-            <li key={step} className="flex gap-3">
-              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-neon-red/20 text-xs font-bold text-neon-crimson">
-                {index + 1}
-              </span>
-              <span className="text-sm text-slate-300">{step}</span>
-            </li>
-          ))}
-        </ol>
-        <p className="mt-5 rounded-xl bg-base-900 px-4 py-3 text-xs text-slate-400">
-          {game.playerIdHelp}
-        </p>
+        {isRobloxUser ? (
+          <div className="space-y-4">
+            {game.howToFindId.length > 0 && (
+              <ol className="space-y-3">
+                {game.howToFindId.map((step, index) => (
+                  <li key={step} className="flex gap-3">
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-neon-red/20 text-xs font-bold text-neon-crimson">
+                      {index + 1}
+                    </span>
+                    <span className="text-sm text-slate-300">{step}</span>
+                  </li>
+                ))}
+              </ol>
+            )}
+            <div className="rounded-xl border border-base-600 bg-base-900/80 p-3.5">
+              <p className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-slate-300">
+                Reglas clave antes de comprar
+              </p>
+              <ul className="space-y-2 text-xs leading-relaxed text-slate-300">
+                <li className="flex items-start gap-2">
+                  <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-neon-crimson" aria-hidden />
+                  <span>
+                    Escribe tu <strong className="font-semibold text-white">nombre de usuario sin @</strong>{' '}
+                    (ej.: <code className="rounded bg-base-800 px-1 py-0.5 text-slate-200">Builderman</code>, no{' '}
+                    <code className="rounded bg-base-800 px-1 py-0.5 text-slate-200">@Builderman</code>).
+                  </span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-neon-crimson" aria-hidden />
+                  <span>
+                    Elige <strong className="font-semibold text-white">18+</strong> o{' '}
+                    <strong className="font-semibold text-white">U18</strong> según la edad configurada en la cuenta.
+                  </span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-neon-crimson" aria-hidden />
+                  <span>
+                    Límite por cuenta:{' '}
+                    <strong className="font-semibold text-white">5.000 Robux cada 24 horas</strong> y{' '}
+                    <strong className="font-semibold text-white">10.000 cada 30 días</strong>.
+                  </span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-neon-crimson" aria-hidden />
+                  <span>
+                    Activa la <strong className="font-semibold text-white">verificación en 2 pasos (2FA)</strong>{' '}
+                    antes de comprar.
+                  </span>
+                </li>
+              </ul>
+            </div>
+            {game.playerIdHelp && (
+              <p className="rounded-xl bg-base-900 px-4 py-3 text-xs text-slate-400">
+                {game.playerIdHelp}
+              </p>
+            )}
+          </div>
+        ) : (
+          <>
+            <ol className="space-y-3">
+              {(game.howToFindId.length > 0
+                ? game.howToFindId
+                : ['Abre el juego.', 'Entra a tu perfil.', 'Copia el ID numérico.']
+              ).map((step, index) => (
+                <li key={step} className="flex gap-3">
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-neon-red/20 text-xs font-bold text-neon-crimson">
+                    {index + 1}
+                  </span>
+                  <span className="text-sm text-slate-300">{step}</span>
+                </li>
+              ))}
+            </ol>
+            {game.playerIdHelp && (
+              <p className="mt-5 rounded-xl bg-base-900 px-4 py-3 text-xs text-slate-400">
+                {game.playerIdHelp}
+              </p>
+            )}
+          </>
+        )}
       </Modal>
     </div>
   );
