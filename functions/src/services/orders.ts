@@ -55,6 +55,7 @@ import { resolveWebUserForWhatsappOrder } from './whatsappSync';
 import type { AuthUser } from '../middleware/auth';
 import type {
   AppConfig,
+  DispatchCallResult,
   Order,
   OrderCreatorRef,
   OrderPricing,
@@ -2133,6 +2134,56 @@ export async function retryDispatch(actor: AuthUser, orderId: string): Promise<O
 
   await dispatchService.dispatchOrder(orderId, { actorUid: actor.uid, isRetry: true });
   return getOrder(orderId);
+}
+
+/** Reintento individual de una única llamada de un combo desde el panel. */
+export async function retryDispatchCall(
+  actor: AuthUser,
+  orderId: string,
+  callIndex: number
+): Promise<{ order: Order; call: DispatchCallResult | null; message: string }> {
+  if (!Number.isInteger(callIndex) || callIndex < 0) {
+    throw invalidArgument('Índice de llamada inválido.');
+  }
+
+  const order = await getOrder(orderId);
+
+  if (order.fulfillment !== 'auto') {
+    throw failedPrecondition('Sólo las órdenes automáticas se pueden reintentar.');
+  }
+  if (
+    order.status === 'cancelled' ||
+    order.status === 'refunded' ||
+    order.status === 'completed' ||
+    Boolean(order.refundedAt) ||
+    order.pricing?.walletRefunded === true ||
+    !['in_review', 'failed', 'paid', 'dispatching'].includes(order.status)
+  ) {
+    throw failedPrecondition('Esta orden no está en un estado que permita reintentar.');
+  }
+
+  const outcome = await dispatchService.dispatchOrder(orderId, {
+    actorUid: actor.uid,
+    isRetry: true,
+    callIndex,
+  });
+
+  await audit.record({
+    action: audit.ACTIONS.ORDER_RETRIED,
+    actorUid: actor.uid,
+    actorEmail: actor.email,
+    targetType: 'order',
+    targetId: orderId,
+    summary: `Reintento individual de llamada #${callIndex + 1} de la orden ${order.code}.`,
+    data: { callIndex, status: outcome.status },
+  });
+
+  const updated = await getOrder(orderId);
+  return {
+    order: updated,
+    call: updated.dispatch.calls.find((c) => c.index === callIndex) ?? null,
+    message: outcome.message,
+  };
 }
 
 /** Cierre manual: el admin entregó el producto por fuera del API. */

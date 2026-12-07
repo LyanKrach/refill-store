@@ -26,6 +26,7 @@ import {
   useCompleteOrder,
   useRefundOrder,
   useRetryDispatch,
+  useRetryDispatchCall,
   useSetOrderNote,
 } from '@/hooks/useAdmin';
 import { useAuth } from '@/providers/AuthProvider';
@@ -40,7 +41,69 @@ import { ROUTES } from '@/lib/constants';
 import { formatBs, formatDateTime, formatOrderPaymentMethod, formatUsd, formatRefillCoins } from '@/lib/format';
 import { describeOrder } from '@/lib/orderItem';
 import { cn, errorMessage, openWhatsapp } from '@/lib/utils';
-import type { Order } from '@/types/models';
+import type { DispatchCallResult, Order } from '@/types/models';
+
+const COMPLETED_PROVIDER_STATUSES = new Set(['completed', 'ok', 'delivered', 'success']);
+const PROCESSING_PROVIDER_STATUSES = new Set([
+  'processing',
+  'pending',
+  'queued',
+  'in_progress',
+  'accepted',
+]);
+
+function isCallCompleted(call: DispatchCallResult): boolean {
+  const providerStatus = String(call.providerStatus ?? '').trim().toLowerCase();
+  return call.status === 'success' || COMPLETED_PROVIDER_STATUSES.has(providerStatus);
+}
+
+function isCallInProgress(call: DispatchCallResult): boolean {
+  const providerStatus = String(call.providerStatus ?? '').trim().toLowerCase();
+  return (
+    call.status === 'processing' ||
+    (call.httpStatus === 202 && call.status !== 'error') ||
+    (call.status === 'pending' && (call.attempts > 0 || Boolean(call.providerOrderId))) ||
+    (PROCESSING_PROVIDER_STATUSES.has(providerStatus) && call.status !== 'error')
+  );
+}
+
+function callHasDoNotRetryWarning(call: DispatchCallResult): boolean {
+  const errorCode = (call as { errorCode?: string | null }).errorCode;
+  if (typeof errorCode === 'string' && errorCode.toLowerCase() === 'not_eligible') {
+    return true;
+  }
+
+  const raw = call.providerResponse as Record<string, unknown> | null | undefined;
+  if (!raw || typeof raw !== 'object') return false;
+
+  const data = (raw.data && typeof raw.data === 'object' ? raw.data : null) as Record<
+    string,
+    unknown
+  > | null;
+  const rawItems = Array.isArray(raw.items) ? raw.items : null;
+  const dataItems = data && Array.isArray(data.items) ? data.items : null;
+
+  const candidates: Array<unknown> = [
+    raw.failure,
+    raw.error,
+    rawItems?.[0] && typeof rawItems[0] === 'object'
+      ? (rawItems[0] as Record<string, unknown>).failure
+      : null,
+    data?.failure,
+    data?.error,
+    dataItems?.[0] && typeof dataItems[0] === 'object'
+      ? (dataItems[0] as Record<string, unknown>).failure
+      : null,
+  ];
+
+  return candidates.some((entry) => {
+    if (!entry || typeof entry !== 'object') return false;
+    const obj = entry as Record<string, unknown>;
+    const action = typeof obj.action === 'string' ? obj.action.toLowerCase() : '';
+    const code = typeof obj.code === 'string' ? obj.code.toLowerCase() : '';
+    return action === 'do_not_retry' || code === 'not_eligible';
+  });
+}
 
 /** Nombre del proveedor para el equipo; sin proveedor la orden es de Inefable. */
 function providerLabel(provider: Order['provider'] | null | undefined): string {
@@ -56,11 +119,14 @@ export function AdminOrderDetail() {
   const { copy } = useCopy();
 
   const retry = useRetryDispatch();
+  const retryCall = useRetryDispatchCall();
   const complete = useCompleteOrder();
   const refund = useRefundOrder();
   const setNote = useSetOrderNote();
   const checkProvider = useCheckOrderProviderStatus();
   const [lastCheckResult, setLastCheckResult] = useState<CheckProviderStatusResponse | null>(null);
+  const [retryingCallIndex, setRetryingCallIndex] = useState<number | null>(null);
+  const [confirmRetryCall, setConfirmRetryCall] = useState<DispatchCallResult | null>(null);
 
   const [note, setNoteValue] = useState('');
   const [refundOpen, setRefundOpen] = useState(false);
@@ -111,6 +177,34 @@ export function AdminOrderDetail() {
   const canRefund =
     ['in_review', 'paid', 'dispatching', 'awaiting_manual', 'failed'].includes(order.status) ||
     alreadyRefunded;
+  const anyDispatchActionPending = retry.isPending || retryCall.isPending || checkProvider.isPending;
+
+  const executeRetryCall = (callIndex: number) => {
+    setRetryingCallIndex(callIndex);
+    retryCall.mutate(
+      { orderId: order.id, callIndex },
+      {
+        onSuccess: (res) => {
+          void refetch();
+          const label = `#${callIndex + 1}`;
+          if (res.call?.status === 'success') {
+            toast.success(`Llamada ${label} completada correctamente.`);
+          } else if (res.call?.status === 'processing') {
+            toast(`Llamada ${label} en proceso en el proveedor.`, { icon: '⏳' });
+          } else {
+            toast.error(
+              res.call?.error || res.message || `La llamada ${label} devolvió un error.`
+            );
+          }
+        },
+        onError: (mutationError) => toast.error(errorMessage(mutationError)),
+        onSettled: () => {
+          setRetryingCallIndex(null);
+          setConfirmRetryCall(null);
+        },
+      }
+    );
+  };
 
   const handleCheckProviderStatus = () => {
     checkProvider.mutate(order.id, {
@@ -241,6 +335,7 @@ export function AdminOrderDetail() {
             <Button
               size="sm"
               loading={retry.isPending}
+              disabled={anyDispatchActionPending}
               leftIcon={<RotateCcw className="h-4 w-4" aria-hidden />}
               onClick={() =>
                 retry.mutate(order.id, {
@@ -443,6 +538,7 @@ export function AdminOrderDetail() {
                 variant="outline"
                 onClick={handleCheckProviderStatus}
                 loading={checkProvider.isPending}
+                disabled={anyDispatchActionPending}
                 leftIcon={<Search className="h-3.5 w-3.5" aria-hidden />}
                 className="text-xs"
               >
@@ -524,24 +620,64 @@ export function AdminOrderDetail() {
                     </span>
                   </div>
 
-                  <div className="text-right text-xs">
-                    {call.providerOrderId && (
-                      <p className="tabular text-slate-300">
-                        Orden proveedor: {call.providerOrderId}
-                        {call.providerStatus && (
-                          <span className="text-slate-500"> · {call.providerStatus}</span>
-                        )}
+                  <div className="flex flex-wrap items-center justify-end gap-3">
+                    <div className="text-right text-xs">
+                      {call.providerOrderId && (
+                        <p className="tabular text-slate-300">
+                          Orden proveedor: {call.providerOrderId}
+                          {call.providerStatus && (
+                            <span className="text-slate-500"> · {call.providerStatus}</span>
+                          )}
+                        </p>
+                      )}
+                      {call.playerName && (
+                        <p className="text-slate-300">Jugador: {call.playerName}</p>
+                      )}
+                      {call.error && <p className="text-red-400">{call.error}</p>}
+                      <p className="text-slate-500">
+                        {call.attempts} intento(s)
+                        {call.httpStatus ? ` · HTTP ${call.httpStatus}` : ''}
+                        {call.completedAt ? ` · ${formatDateTime(call.completedAt)}` : ''}
                       </p>
+                    </div>
+
+                    {canRetry && !alreadyRefunded && !isCallCompleted(call) && (
+                      isCallInProgress(call) ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled
+                          title="En proceso en el proveedor. Usa 'Consultar estado al proveedor' primero."
+                          className="h-8 px-2.5 text-xs"
+                        >
+                          En proceso
+                        </Button>
+                      ) : (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          loading={retryCall.isPending && retryingCallIndex === call.index}
+                          disabled={anyDispatchActionPending}
+                          leftIcon={<RotateCcw className="h-3.5 w-3.5" aria-hidden />}
+                          onClick={() => {
+                            if (callHasDoNotRetryWarning(call)) {
+                              setConfirmRetryCall(call);
+                            } else {
+                              executeRetryCall(call.index);
+                            }
+                          }}
+                          className="h-8 px-2.5 text-xs"
+                        >
+                          {retryingCallIndex === call.index && retryCall.isPending
+                            ? 'Enviando...'
+                            : call.attempts === 0
+                              ? 'Enviar esta llamada'
+                              : 'Reintentar llamada'}
+                        </Button>
+                      )
                     )}
-                    {call.playerName && (
-                      <p className="text-slate-300">Jugador: {call.playerName}</p>
-                    )}
-                    {call.error && <p className="text-red-400">{call.error}</p>}
-                    <p className="text-slate-500">
-                      {call.attempts} intento(s)
-                      {call.httpStatus ? ` · HTTP ${call.httpStatus}` : ''}
-                      {call.completedAt ? ` · ${formatDateTime(call.completedAt)}` : ''}
-                    </p>
                   </div>
 
                   {/* Respuesta cruda del proveedor: sin esto, un fallo de
@@ -710,6 +846,21 @@ export function AdminOrderDetail() {
         confirmLabel="Reembolsar"
         destructive
         loading={refund.isPending}
+      />
+
+      <ConfirmDialog
+        open={Boolean(confirmRetryCall)}
+        onClose={() => {
+          if (!retryCall.isPending) setConfirmRetryCall(null);
+        }}
+        onConfirm={() => {
+          if (confirmRetryCall) executeRetryCall(confirmRetryCall.index);
+        }}
+        title="Confirmar reintento de llamada"
+        message="El proveedor indicó no reintentar para esta llamada. ¿Seguro que quieres reintentarla?"
+        confirmLabel="Sí, reintentar"
+        destructive
+        loading={retryCall.isPending}
       />
     </div>
   );

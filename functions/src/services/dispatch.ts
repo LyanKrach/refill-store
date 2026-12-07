@@ -17,7 +17,7 @@ import { Timestamp } from 'firebase-admin/firestore';
 import { db, orders, games, products, now, minutesFromNow, providerOrders } from '../config/firebase';
 import { createHash } from 'node:crypto';
 import { log, stripCodes } from '../lib/logger';
-import { notFound } from '../lib/errors';
+import { failedPrecondition, invalidArgument, notFound } from '../lib/errors';
 import { round } from '../lib/money';
 import * as inefable from './inefable';
 import * as fazercards from './fazercards';
@@ -628,6 +628,50 @@ export async function prepareManualOrder(orderId: string): Promise<DispatchOutco
   };
 }
 
+const SINGLE_CALL_LOCK_TTL_MS = 90_000;
+const SINGLE_CALL_COMPLETED_PROVIDER_STATUSES = new Set(['completed', 'ok', 'delivered', 'success']);
+const SINGLE_CALL_PROCESSING_PROVIDER_STATUSES = new Set([
+  'processing',
+  'pending',
+  'queued',
+  'in_progress',
+  'accepted',
+]);
+
+/**
+ * Determina si una llamada tiene prohibido el reintento individual (ya completada
+ * o en proceso en el proveedor) para impedir físicamente dobles despachos.
+ */
+export function isCallBlockedForSingleRetry(call: DispatchCallResult): {
+  blocked: boolean;
+  reason?: string;
+} {
+  const label = `#${call.index + 1}`;
+  const providerStatus = String(call.providerStatus ?? '').trim().toLowerCase();
+
+  if (call.status === 'success' || SINGLE_CALL_COMPLETED_PROVIDER_STATUSES.has(providerStatus)) {
+    return {
+      blocked: true,
+      reason: `La llamada ${label} ya fue completada y no se puede reintentar.`,
+    };
+  }
+
+  const inProgress =
+    call.status === 'processing' ||
+    (call.httpStatus === 202 && call.status !== 'error') ||
+    (call.status === 'pending' && (call.attempts > 0 || Boolean(call.providerOrderId))) ||
+    (SINGLE_CALL_PROCESSING_PROVIDER_STATUSES.has(providerStatus) && call.status !== 'error');
+
+  if (inProgress) {
+    return {
+      blocked: true,
+      reason: `La llamada ${label} está en proceso en el proveedor. Consulta el estado al proveedor antes de reintentar.`,
+    };
+  }
+
+  return { blocked: false };
+}
+
 /**
  * Ejecuta (o reintenta) las llamadas pendientes de una orden automática.
  *
@@ -638,9 +682,14 @@ export async function prepareManualOrder(orderId: string): Promise<DispatchOutco
  */
 export async function dispatchOrder(
   orderId: string,
-  options: { actorUid?: string | null; isRetry?: boolean } = {}
+  options: { actorUid?: string | null; isRetry?: boolean; callIndex?: number } = {}
 ): Promise<DispatchOutcome> {
   const orderRef = orders().doc(orderId);
+  const isSingleCall = typeof options.callIndex === 'number';
+
+  if (isSingleCall && (!Number.isInteger(options.callIndex) || options.callIndex! < 0)) {
+    throw invalidArgument('Índice de llamada inválido.');
+  }
 
   const claimed = await orderRef.firestore.runTransaction(async (tx) => {
     const snap = await tx.get(orderRef);
@@ -648,13 +697,70 @@ export async function dispatchOrder(
 
     const order = { id: snap.id, ...snap.data() } as Order;
 
-    if (order.fulfillment !== 'auto') return { order, claimed: false as const };
-    if (
+    const isCancelledOrRefunded =
       order.status === 'cancelled' ||
       order.status === 'refunded' ||
       Boolean(order.refundedAt) ||
-      order.pricing?.walletRefunded === true
-    ) {
+      order.pricing?.walletRefunded === true;
+
+    if (isSingleCall) {
+      if (order.fulfillment !== 'auto') {
+        throw failedPrecondition('Sólo las órdenes automáticas se pueden reintentar.');
+      }
+      if (
+        isCancelledOrRefunded ||
+        order.status === 'completed' ||
+        !['paid', 'dispatching', 'in_review', 'failed'].includes(order.status)
+      ) {
+        throw failedPrecondition('Esta orden no está en un estado que permita reintentar.');
+      }
+
+      const activeLock = order.dispatch?.activeCallLock;
+      const lockedAtMs = millisOf(activeLock?.lockedAt);
+      if (activeLock && lockedAtMs !== null && Date.now() - lockedAtMs < SINGLE_CALL_LOCK_TTL_MS) {
+        throw failedPrecondition('Ya hay un reintento en curso para esta orden. Espera unos segundos.');
+      }
+
+      const targetCall = (order.dispatch?.calls ?? []).find((c) => c.index === options.callIndex);
+      if (!targetCall) {
+        throw notFound(`No existe la llamada #${options.callIndex! + 1} en esta orden.`);
+      }
+
+      const blockCheck = isCallBlockedForSingleRetry(targetCall);
+      if (blockCheck.blocked) {
+        throw failedPrecondition(blockCheck.reason!);
+      }
+
+      const initialProvider = order.provider ?? 'inefable';
+      tx.set(
+        orderRef,
+        {
+          status: 'dispatching',
+          estado:
+            initialProvider === 'centralone'
+              ? 'DESPACHANDO_CENTRAL_ONE'
+              : initialProvider === 'fazercards'
+                ? 'DESPACHANDO_FAZERCARDS'
+                : 'DESPACHANDO_INEFABLE',
+          dispatch: {
+            ...order.dispatch,
+            startedAt: order.dispatch.startedAt ?? now(),
+            activeCallLock: {
+              callIndex: options.callIndex!,
+              lockedAt: now(),
+              actorUid: options.actorUid ?? null,
+            },
+          },
+          updatedAt: now(),
+        },
+        { merge: true }
+      );
+
+      return { order, claimed: true as const };
+    }
+
+    if (order.fulfillment !== 'auto') return { order, claimed: false as const };
+    if (isCancelledOrRefunded) {
       log.warn('Intento de despachar una orden ya cancelada o reembolsada (ignorado)', {
         orderId,
         code: order.code,
@@ -700,6 +806,8 @@ export async function dispatchOrder(
   }
 
   const order = claimed.order;
+  let finalized = false;
+  try {
   const config = await getConfig();
 
   if (!config.features.autoDispatchEnabled) {
@@ -709,6 +817,7 @@ export async function dispatchOrder(
       actorUid: options.actorUid ?? null,
       anyProcessing: false,
     });
+    finalized = true;
     return {
       status: finalStatus,
       calls: order.dispatch.calls,
@@ -738,6 +847,7 @@ export async function dispatchOrder(
       actorUid: options.actorUid ?? null,
       anyProcessing: false,
     });
+    finalized = true;
     return { status: finalStatus, calls: order.dispatch.calls, allSucceeded: false, message: reason };
   }
 
@@ -776,23 +886,37 @@ export async function dispatchOrder(
   }
 
   let failure: string | null = null;
+  const targetCall = isSingleCall ? calls.find((c) => c.index === options.callIndex) : undefined;
 
   await addEvent({
     orderId,
     type: options.isRetry ? 'dispatch_retry' : 'dispatch_start',
-    message: options.isRetry
-      ? 'Reintentando el despacho de las recargas pendientes.'
-      : `Enviando ${calls.length} recarga(s) al proveedor.`,
+    message:
+      isSingleCall && targetCall
+        ? `Reintento individual de llamada #${targetCall.index + 1}/${calls.length} enviado por admin.`
+        : options.isRetry
+          ? 'Reintentando el despacho de las recargas pendientes.'
+          : `Enviando ${calls.length} recarga(s) al proveedor.`,
     status: 'dispatching',
     actor: options.actorUid ? 'admin' : 'system',
     actorUid: options.actorUid ?? null,
+    ...(isSingleCall && targetCall
+      ? { data: { callIndex: targetCall.index, packageId: targetCall.packageId } }
+      : {}),
   });
 
-  for (const call of calls) {
+  const callsToRun = isSingleCall ? calls.filter((call) => call.index === options.callIndex) : calls;
+
+  for (const call of callsToRun) {
     // Las llamadas ya exitosas NO se repiten: el jugador ya recibió esos
     // diamantes y repetirlas sería regalar producto. Las aceptadas y en curso
     // tampoco: el pedido ya está puesto y repetirlo lo cobraría dos veces.
     if (call.status === 'success' || call.status === 'processing') continue;
+
+    // Limpia error heredado en llamadas vírgenes antes del despacho individual.
+    if (isSingleCall && call.attempts === 0 && call.status === 'pending' && call.error) {
+      call.error = null;
+    }
 
     const externalOrderId = `${order.code}-${call.index + 1}`;
     const callProvider = call.provider ?? provider;
@@ -1050,6 +1174,9 @@ export async function dispatchOrder(
         call.error = null;
         call.completedAt = now();
         if (callProvider === 'centralone') {
+          const state = call as CentralOneCallState;
+          state.errorCode = null;
+          state.pendingReason = null;
           await clearProductsDispatchPauseOnSuccess(order, call.packageId);
         }
 
@@ -1130,7 +1257,7 @@ export async function dispatchOrder(
 
     // Respiro entre llamadas de un combo: algunos proveedores rechazan dos
     // pedidos idénticos en el mismo segundo tomándolos por duplicados.
-    if (calls.length > 1) {
+    if (!isSingleCall && calls.length > 1) {
       await new Promise((resolve) => setTimeout(resolve, 1200));
     }
   }
@@ -1146,6 +1273,7 @@ export async function dispatchOrder(
     // llamada: el cierre no pisa lo que cambiaron.
     readCalls: order.dispatch.calls,
   });
+  finalized = true;
 
   return {
     status: finalStatus,
@@ -1158,6 +1286,11 @@ export async function dispatchOrder(
           ? 'El proveedor aceptó la recarga y la está procesando.'
           : (failure ?? 'No se pudo completar el despacho.'),
   };
+  } finally {
+    if (isSingleCall && !finalized) {
+      await orderRef.set({ dispatch: { activeCallLock: null } }, { merge: true }).catch(() => undefined);
+    }
+  }
 }
 
 /** Resultado de una llamada al proveedor, con la forma que aplica `dispatchOrder`. */
@@ -1955,6 +2088,7 @@ export async function finalizeDispatch(
         startedAt: current.dispatch?.startedAt ?? order.dispatch?.startedAt ?? timestamp,
         completedAt: allSucceeded ? timestamp : null,
         lastError: allSucceeded ? null : failure,
+        activeCallLock: null,
       },
     }));
     return { kind: 'updated' as const, current, status: nextStatus };

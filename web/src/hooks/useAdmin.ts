@@ -18,6 +18,7 @@ import type {
   BankLedgerQueryResult,
   BcvRateRecord,
   Coupon,
+  DispatchCallResult,
   Game,
   Order,
   OrderEvent,
@@ -345,6 +346,22 @@ export function useRetryDispatch() {
   return useMutation({
     mutationFn: (orderId: string) => api.post<{ order: Order }>(`/admin/orders/${orderId}/retry`),
     onSuccess: (_data, orderId) => invalidate(orderId),
+  });
+}
+
+export interface RetryDispatchCallResponse {
+  order: Order;
+  call: DispatchCallResult | null;
+  message: string;
+}
+
+export function useRetryDispatchCall() {
+  const invalidate = useOrderInvalidator();
+
+  return useMutation({
+    mutationFn: ({ orderId, callIndex }: { orderId: string; callIndex: number }) =>
+      api.post<RetryDispatchCallResponse>(`/admin/orders/${orderId}/retry-call`, { callIndex }),
+    onSuccess: (_data, variables) => invalidate(variables.orderId),
   });
 }
 

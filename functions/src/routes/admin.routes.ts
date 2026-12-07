@@ -585,6 +585,16 @@ adminRouter.post(
 );
 
 adminRouter.post(
+  '/orders/:id/retry-call',
+  asyncHandler(async (req, res) => {
+    const { id } = parseParams(req, idParam);
+    const { callIndex } = parseBody(req, z.object({ callIndex: z.number().int().min(0) }));
+    const result = await ordersService.retryDispatchCall(currentUser(req), id, callIndex);
+    ok(res, result);
+  })
+);
+
+adminRouter.post(
   '/orders/:id/complete',
   asyncHandler(async (req, res) => {
     const { id } = parseParams(req, idParam);

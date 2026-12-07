@@ -620,6 +620,11 @@ export interface Order {
     startedAt: TimestampLike | null;
     completedAt: TimestampLike | null;
     lastError: string | null;
+    activeCallLock?: {
+      callIndex: number;
+      lockedAt: TimestampLike;
+      actorUid: string | null;
+    } | null;
   };
   /** Gift cards / keys listas para mostrar al comprador al completar la orden. */
   deliveredCodes?: string[];
