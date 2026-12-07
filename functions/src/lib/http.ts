@@ -57,16 +57,87 @@ export function parseParams<T extends ZodSchema>(req: Request, schema: T): z.inf
   return result.data;
 }
 
-/** IP real del cliente detrás del proxy de Cloud Functions / Hosting. */
+function normalizeIpToken(raw: string): string {
+  const trimmed = raw.trim();
+  return trimmed.startsWith('::ffff:') ? trimmed.slice(7) : trimmed;
+}
+
+function ipv4ToInt(ip: string): number | null {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  let value = 0;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const n = Number(part);
+    if (n < 0 || n > 255) return null;
+    value = ((value << 8) | n) >>> 0;
+  }
+  return value;
+}
+
+function inCidr(ipInt: number, baseIp: string, prefix: number): boolean {
+  const baseInt = ipv4ToInt(baseIp);
+  if (baseInt === null) return false;
+  const mask = prefix === 0 ? 0 : (~0 << (32 - prefix)) >>> 0;
+  return (ipInt & mask) === (baseInt & mask);
+}
+
+/**
+ * IPs internas/loopback y rangos de proxy de borde de Google / Firebase Hosting
+ * observados entre Hosting y Cloud Run. Se descartan de derecha a izquierda en
+ * `X-Forwarded-For` para no caer en spoofing del primer elemento ni colisionar
+ * clientes reales detrás de `recargasrefillstore.com`.
+ */
+function isTrustedProxyIp(ip: string): boolean {
+  const clean = normalizeIpToken(ip).toLowerCase();
+  if (!clean) return true;
+  if (clean === '::1' || clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('fe80:')) {
+    return true;
+  }
+  const ipInt = ipv4ToInt(clean);
+  if (ipInt === null) return false;
+  return (
+    inCidr(ipInt, '127.0.0.0', 8) ||
+    inCidr(ipInt, '10.0.0.0', 8) ||
+    inCidr(ipInt, '172.16.0.0', 12) ||
+    inCidr(ipInt, '192.168.0.0', 16) ||
+    inCidr(ipInt, '169.254.0.0', 16) ||
+    inCidr(ipInt, '66.102.0.0', 20) ||
+    inCidr(ipInt, '66.249.64.0', 19) ||
+    inCidr(ipInt, '74.125.0.0', 16) ||
+    inCidr(ipInt, '192.178.0.0', 15) ||
+    inCidr(ipInt, '35.191.0.0', 16) ||
+    inCidr(ipInt, '130.211.0.0', 22)
+  );
+}
+
+/**
+ * IP real del cliente detrás de Cloud Run / Firebase Hosting.
+ *
+ * GFE añade la IP real a la DERECHA de `X-Forwarded-For`, por lo que tomar el
+ * índice 0 permite spoofing trivial (`X-Forwarded-For: 1.2.3.4`). Recorrer de
+ * derecha a izquierda saltando únicamente proxies confiables obtiene la IP real
+ * tanto en invocación directa a Cloud Run como detrás de Firebase Hosting.
+ */
 export function clientIp(req: Request): string | null {
   const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.length > 0) {
-    return forwarded.split(',')[0].trim();
+  const rawList =
+    typeof forwarded === 'string'
+      ? forwarded.split(',')
+      : Array.isArray(forwarded)
+        ? forwarded.flatMap((entry) => entry.split(','))
+        : [];
+
+  const ips = rawList.map(normalizeIpToken).filter(Boolean);
+  for (let i = ips.length - 1; i >= 0; i -= 1) {
+    if (!isTrustedProxyIp(ips[i])) {
+      return ips[i];
+    }
   }
-  if (Array.isArray(forwarded) && forwarded.length > 0) {
-    return forwarded[0];
+  if (ips.length > 0) {
+    return ips[ips.length - 1];
   }
-  return req.ip ?? null;
+  return req.ip ? normalizeIpToken(req.ip) : null;
 }
 
 export function userAgent(req: Request): string | null {

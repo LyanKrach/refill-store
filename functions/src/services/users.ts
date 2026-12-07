@@ -7,8 +7,8 @@
  */
 import { FieldValue } from 'firebase-admin/firestore';
 import { auth, db, users, now } from '../config/firebase';
-import { generateReferralCode } from '../lib/ids';
-import { failedPrecondition, notFound } from '../lib/errors';
+import { generateReferralCode, isReservedTestEmail } from '../lib/ids';
+import { failedPrecondition, invalidArgument, notFound } from '../lib/errors';
 import { log } from '../lib/logger';
 import { round } from '../lib/money';
 import * as stats from './stats';
@@ -134,6 +134,10 @@ export async function ensureProfile(authUser: AuthUser): Promise<UserProfile> {
 
     await ref.set(patch, { merge: true });
     return { ...profile, ...(patch as Partial<UserProfile>) };
+  }
+
+  if (isReservedTestEmail(authUser.email)) {
+    throw invalidArgument('No se permiten correos de dominios de prueba reservados.');
   }
 
   const profile = blankProfile({

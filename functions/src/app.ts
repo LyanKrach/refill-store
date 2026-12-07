@@ -22,8 +22,9 @@ import { authRouter } from './routes/auth.routes';
 export function createApp() {
   const app = express();
 
-  // Cloud Functions y Hosting van delante: hace falta para leer la IP real.
-  app.set('trust proxy', true);
+  // Cloud Run añade un salto confiable delante de Express (no confiar en toda
+  // la cadena `X-Forwarded-For` controlada por el cliente).
+  app.set('trust proxy', 1);
   app.disable('x-powered-by');
 
   app.use(

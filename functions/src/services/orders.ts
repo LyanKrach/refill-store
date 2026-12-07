@@ -28,7 +28,7 @@ import {
   notFound,
   paymentRejected,
 } from '../lib/errors';
-import { generateOrderCode, normalizeReference } from '../lib/ids';
+import { generateOrderCode, isReservedTestEmail, normalizeReference } from '../lib/ids';
 import { paginate, type Page } from '../lib/pagination';
 import { describeOrder } from '../lib/orderItem';
 import { checkAmount, round, usdToBs } from '../lib/money';
@@ -355,6 +355,10 @@ export async function createOrder(
   profile: UserProfile,
   input: CreateOrderInput
 ): Promise<Order> {
+  if (isReservedTestEmail(user.email ?? profile.email)) {
+    throw invalidArgument('No se permiten correos de dominios de prueba reservados.');
+  }
+
   const config = await getConfig();
 
   assertStoreNotInMaintenance(config, user);
@@ -782,6 +786,10 @@ export async function createWalletTopupOrder(
     userAgent: string | null;
   }
 ): Promise<Order> {
+  if (isReservedTestEmail(user.email ?? profile.email)) {
+    throw invalidArgument('No se permiten correos de dominios de prueba reservados.');
+  }
+
   usersService.assertNotBanned(profile);
   const config = await getConfig();
   assertStoreNotInMaintenance(config, user);
@@ -1008,6 +1016,78 @@ async function releaseReferenceLock(reference: string): Promise<void> {
       error: error instanceof Error ? error.message : String(error),
     });
   }
+}
+
+export function extractPabiloCanonicalLockId(
+  raw: Record<string, unknown> | null | undefined,
+  allowLetters: boolean
+): string | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const data = (raw.data && typeof raw.data === 'object' ? raw.data : raw) as Record<
+    string,
+    unknown
+  >;
+  const nested = (
+    data.user_bank_payment && typeof data.user_bank_payment === 'object'
+      ? data.user_bank_payment
+      : data.userBankPayment && typeof data.userBankPayment === 'object'
+        ? data.userBankPayment
+        : null
+  ) as Record<string, unknown> | null;
+
+  const rawMovementId =
+    nested?.id ??
+    nested?.payment_id ??
+    nested?.movement_id ??
+    data.id ??
+    data.payment_id ??
+    data.movement_id;
+  if (typeof rawMovementId === 'number' && Number.isFinite(rawMovementId)) {
+    return `pabilo_id_${String(rawMovementId)}`;
+  }
+  if (typeof rawMovementId === 'string' && rawMovementId.trim().length > 0) {
+    return `pabilo_id_${rawMovementId.trim().replace(/[^\w.-]/g, '_')}`;
+  }
+
+  const rawRef =
+    nested?.reference ??
+    nested?.bank_reference ??
+    data.reference ??
+    data.bank_reference;
+  if (typeof rawRef === 'string' || typeof rawRef === 'number') {
+    const canonical = normalizeReference(String(rawRef), allowLetters);
+    if (canonical.length > 0) {
+      return `pabilo_ref_${canonical}`;
+    }
+  }
+  return null;
+}
+
+async function claimPabiloMovementLock(
+  lockId: string,
+  order: Order,
+  reference: string
+): Promise<{ kind: 'claimed' } | { kind: 'conflict'; conflictOrderCode: string }> {
+  const lockRef = paymentRefs().doc(lockId);
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(lockRef);
+    if (snap.exists) {
+      const existing = snap.data() as { orderId?: string; orderCode?: string } | undefined;
+      if (existing?.orderId && existing.orderId !== order.id) {
+        return { kind: 'conflict', conflictOrderCode: existing.orderCode ?? '' };
+      }
+      return { kind: 'claimed' };
+    }
+    tx.create(lockRef, {
+      orderId: order.id,
+      orderCode: order.code,
+      uid: order.uid,
+      reference,
+      kind: 'pabilo_canonical',
+      createdAt: now(),
+    });
+    return { kind: 'claimed' };
+  });
 }
 
 /**
@@ -1399,10 +1479,15 @@ export async function verifyPayment(
     conflictPaidOrder = await findPaidOrderWithReference(reference, orderId);
 
     if (!conflictPaidOrder) {
+      const prevRef = order.payment?.reference
+        ? normalizeReference(order.payment.reference, esBinancePay)
+        : null;
+      const lastAttemptedRef = order.payment?.lastAttemptedReference
+        ? normalizeReference(order.payment.lastAttemptedReference, esBinancePay)
+        : null;
       const isSelfRetry =
-        order.payment?.reference === reference ||
-        order.payment?.lastAttemptedReference === reference ||
-        (order.payment?.attempts ?? 0) > 1 ||
+        prevRef === reference ||
+        lastAttemptedRef === reference ||
         (await hadProviderErrorEvent(orderId, reference));
 
       if (isSelfRetry) {
@@ -1482,6 +1567,30 @@ export async function verifyPayment(
       canRetry: true,
       expiresAt: nuevoVencimiento.toMillis(),
     });
+  }
+
+  // Candado secundario sobre el movimiento/referencia canónica devuelta por Pabilo
+  // antes de acreditar excedente o marcar pagada la orden.
+  const canonicalLockId = extractPabiloCanonicalLockId(result.raw, esBinancePay);
+  if (canonicalLockId) {
+    const canonicalClaim = await claimPabiloMovementLock(canonicalLockId, order, reference);
+    if (canonicalClaim.kind === 'conflict') {
+      await releaseReferenceLock(reference);
+      const reason = canonicalClaim.conflictOrderCode
+        ? `Ese pago ya fue utilizado en la orden ${canonicalClaim.conflictOrderCode}.`
+        : 'Ese pago ya está asociado a otra orden.';
+      await orders().doc(orderId).set(
+        { status: 'payment_rejected', payment: { reference }, updatedAt: now() },
+        { merge: true }
+      );
+      await addEvent({
+        orderId,
+        type: 'payment_duplicate',
+        message: reason,
+        status: 'payment_rejected',
+      });
+      throw paymentRejected(reason, { canRetry: true, expiresAt: nuevoVencimiento.toMillis() });
+    }
   }
 
     // --- Cálculo del excedente de pago (Sobran bolívares / USDT) ---

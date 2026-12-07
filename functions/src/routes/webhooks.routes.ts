@@ -33,6 +33,7 @@ import {
   INEFABLE_WEBHOOK_SECRET,
   INEFABLE_WEBHOOK_TOKEN,
   centralOneWebhookSecret,
+  telegramSupportWebhookSecret,
 } from '../config/env';
 import {
   db,
@@ -42,9 +43,10 @@ import {
   providerWebhookEvents,
   Timestamp,
 } from '../config/firebase';
-import { asyncHandler } from '../lib/http';
+import { asyncHandler, clientIp } from '../lib/http';
 import { log } from '../lib/logger';
 import { applyMarginWithProfitFloor, round } from '../lib/money';
+import { rateLimit } from '../middleware/rateLimit';
 import * as adminAlerts from '../services/adminAlerts';
 import * as catalog from '../services/catalog';
 import * as centralOne from '../services/centralOne';
@@ -61,6 +63,14 @@ import type { Product } from '../types/models';
 
 export const webhooksRouter = Router();
 
+const webhookRateLimit = rateLimit({
+  name: 'webhook_ip',
+  max: 120,
+  windowSeconds: 60,
+  keyResolver: (req) => clientIp(req) ?? 'anon',
+  message: 'Demasiadas peticiones al webhook.',
+});
+
 /** Compara sin filtrar el tiempo de respuesta, que delataría la firma correcta. */
 function equals(a: string, b: string): boolean {
   const bufA = Buffer.from(a, 'utf8');
@@ -71,15 +81,13 @@ function equals(a: string, b: string): boolean {
 /** El secreto del proveedor sólo se ve una vez; hasta entonces hay un marcador. */
 const PLACEHOLDERS = ['', 'PENDIENTE', 'CAMBIAME', 'TODO'];
 
-function signatureIsValid(rawBody: Buffer | undefined, header: string | undefined): boolean {
+export function signatureIsValid(rawBody: Buffer | undefined, header: string | undefined): boolean {
   const secret = INEFABLE_WEBHOOK_SECRET.value().trim();
 
-  // Sin secreto configurado no se puede validar. No se rechaza: el aviso sólo
-  // dispara una consulta autenticada, así que sigue siendo seguro. Queda el
-  // registro para no olvidar que falta configurarlo.
+  // Fail-closed: sin secreto configurado se rechaza cualquier aviso sin firma válida.
   if (PLACEHOLDERS.includes(secret.toUpperCase())) {
-    log.warn('Webhook de Inefable sin secreto de firma configurado');
-    return true;
+    log.warn('Webhook de Inefable sin secreto de firma configurado (rechazado)');
+    return false;
   }
   if (!rawBody || !header) return false;
 
@@ -88,6 +96,14 @@ function signatureIsValid(rawBody: Buffer | undefined, header: string | undefine
   const recibida = header.trim().replace(/^sha256=/i, '').toLowerCase();
 
   return equals(esperada, recibida);
+}
+
+export function verifyTelegramSupportSecret(headerValue: string | string[] | undefined): boolean {
+  const expected = telegramSupportWebhookSecret();
+  if (!expected) return false;
+  const received = Array.isArray(headerValue) ? headerValue[0] : headerValue;
+  if (!received) return false;
+  return equals(expected, received.trim());
 }
 
 function fazerSignatureIsValid(
@@ -138,6 +154,7 @@ interface FazerWebhookBody {
 
 webhooksRouter.post(
   '/fazercards/:token',
+  webhookRateLimit,
   asyncHandler(async (req, res) => {
     const responder = (resultado: string) => res.status(200).json({ ok: true, resultado });
     const token = FAZERCARDS_WEBHOOK_TOKEN.value().trim();
@@ -169,23 +186,29 @@ webhooksRouter.post(
 
 webhooksRouter.post(
   ['/inefable', '/inefable/:token'],
+  webhookRateLimit,
   asyncHandler(async (req, res) => {
-    // Siempre 200, y cuanto antes: si el proveedor recibe un error o tarda,
-    // reintenta, y un aviso repetido no aporta nada. Lo que haya que arreglar
-    // se ve en los registros, no devolviéndole un fallo a él.
+    // Siempre 200 cuando el aviso está autenticado, para evitar reintentos
+    // innecesarios del proveedor; si falla autenticación (fail-closed) devuelve 401.
     const responder = (resultado: string) => res.status(200).json({ ok: true, resultado });
 
-    const token = INEFABLE_WEBHOOK_TOKEN.value();
-    if (req.params.token && token && req.params.token !== token) {
+    const configuredToken = INEFABLE_WEBHOOK_TOKEN.value().trim();
+    const hasConfiguredToken = !PLACEHOLDERS.includes(configuredToken.toUpperCase());
+    if (req.params.token && (!hasConfiguredToken || !equals(req.params.token, configuredToken))) {
       log.warn('Webhook de Inefable con token inválido');
-      return responder('token inválido');
+      return res.status(401).json({ ok: false, resultado: 'token inválido' });
     }
+    const tokenValid = Boolean(
+      req.params.token && hasConfiguredToken && equals(req.params.token, configuredToken)
+    );
 
     const rawBody = (req as unknown as { rawBody?: Buffer }).rawBody;
     const firma = req.header('X-Webhook-Signature') ?? undefined;
-    if (!signatureIsValid(rawBody, firma)) {
-      log.warn('Webhook de Inefable con firma inválida');
-      return responder('firma inválida');
+    const hmacValid = signatureIsValid(rawBody, firma);
+
+    if (!hmacValid && !tokenValid) {
+      log.warn('Webhook de Inefable rechazado por falta de firma o token válido');
+      return res.status(401).json({ ok: false, resultado: 'no autorizado' });
     }
 
     const body = (req.body ?? {}) as InefableWebhookBody;
@@ -860,6 +883,7 @@ export async function processCentralOneWebhook(
  */
 webhooksRouter.post(
   '/centralone',
+  webhookRateLimit,
   asyncHandler(async (req, res) => {
     const { status, resultado } = await processCentralOneWebhook({
       rawBody: (req as unknown as { rawBody?: Buffer }).rawBody,
@@ -878,10 +902,15 @@ webhooksRouter.post(
  * llamadas asíncronas a Firestore / proveedores externos.
  */
 webhooksRouter.post(
-  ['/telegram/support', '/telegram/support/:token'],
+  '/telegram/support',
+  webhookRateLimit,
   asyncHandler(async (req, res) => {
+    if (!verifyTelegramSupportSecret(req.headers['x-telegram-bot-api-secret-token'])) {
+      log.warn('Webhook de Telegram Support rechazado por secreto faltante o inválido');
+      return res.status(401).json({ ok: false, error: 'unauthorized' });
+    }
     try {
-      await handleTelegramSupportWebhook(req.body, req.params.token);
+      await handleTelegramSupportWebhook(req.body);
     } catch (err) {
       log.error('Error procesando webhook de Telegram Support Bot', {
         error: err instanceof Error ? err.message : String(err),

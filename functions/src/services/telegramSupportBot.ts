@@ -480,19 +480,9 @@ function renderAdminOrderView(order: Order): {
 // --- Procesador Principal de Webhook ----------------------------------------
 
 export async function handleTelegramSupportWebhook(
-  body: TelegramUpdate,
-  urlToken?: string
+  body: TelegramUpdate
 ): Promise<void> {
   if (!body) return;
-
-  // Validación opcional si la URL configurada incluye token
-  if (urlToken) {
-    const expectedToken = await resolveSupportBotToken();
-    if (expectedToken && urlToken !== expectedToken) {
-      log.warn('Webhook de Telegram Support recibido con token inválido en URL');
-      return;
-    }
-  }
 
   // 1. Mensajes de texto entrantes
   if (body.message?.text) {

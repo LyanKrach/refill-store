@@ -16,15 +16,28 @@ const resolvePhoneSchema = z.object({
 
 const resolvePhoneIp = rateLimit({
   name: 'resolve_phone_ip',
-  max: 30,
+  max: 6,
   windowSeconds: 900,
   keyResolver: (req) => clientIp(req) ?? 'anon',
   message: 'Demasiadas consultas de teléfono. Espera unos minutos.',
 });
 
+const resolvePhoneTarget = rateLimit({
+  name: 'resolve_phone_target',
+  max: 4,
+  windowSeconds: 900,
+  keyResolver: (req) => {
+    const raw = typeof req.body?.phone === 'string' ? req.body.phone : '';
+    const normalized = normalizePhone(raw) || raw.trim();
+    return createHash('sha256').update(normalized).digest('hex').slice(0, 32);
+  },
+  message: 'Demasiadas consultas para este número. Espera unos minutos.',
+});
+
 authRouter.post(
   '/resolve-phone',
   resolvePhoneIp,
+  resolvePhoneTarget,
   asyncHandler(async (req, res) => {
     const { phone } = parseBody(req, resolvePhoneSchema);
     const normalized = normalizePhone(phone);
@@ -80,13 +93,15 @@ const byEmail = rateLimit({
   max: 3,
   windowSeconds: 3600,
   keyResolver: (req) => {
-    const raw = typeof req.body?.email === 'string'
-      ? req.body.email
-      : typeof req.body?.identifier === 'string'
-        ? req.body.identifier
-        : '';
-    const key = raw.trim().toLowerCase();
-    return createHash('sha256').update(key).digest('hex').slice(0, 32);
+    const raw =
+      typeof req.body?.email === 'string' && req.body.email.trim()
+        ? req.body.email.trim().toLowerCase()
+        : typeof req.body?.identifier === 'string' && req.body.identifier.trim()
+          ? req.body.identifier.trim().toLowerCase()
+          : typeof req.body?.phone === 'string' && req.body.phone.trim()
+            ? (normalizePhone(req.body.phone) || req.body.phone.trim())
+            : '';
+    return createHash('sha256').update(raw).digest('hex').slice(0, 32);
   },
   message: 'Ya se enviaron varios enlaces a ese correo. Revisa tu bandeja o intenta más tarde.',
 });
@@ -130,7 +145,6 @@ authRouter.post(
 
     ok(res, {
       message: 'Si la cuenta existe, recibirás instrucciones para restablecer la contraseña.',
-      maskedEmail: targetEmail ? maskEmail(targetEmail) : null,
     });
   })
 );

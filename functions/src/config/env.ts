@@ -72,6 +72,14 @@ export const TELEGRAM_BOT_TOKEN = defineSecret('TELEGRAM_BOT_TOKEN');
 export const TELEGRAM_SUPPORT_BOT_TOKEN = defineSecret('TELEGRAM_SUPPORT_BOT_TOKEN');
 
 /**
+ * Secreto obligatorio para validar el header `X-Telegram-Bot-Api-Secret-Token`
+ * en `POST /api/webhooks/telegram/support` (configurado al registrar `setWebhook`).
+ *
+ *   firebase functions:secrets:set TELEGRAM_SUPPORT_WEBHOOK_SECRET
+ */
+export const TELEGRAM_SUPPORT_WEBHOOK_SECRET = defineSecret('TELEGRAM_SUPPORT_WEBHOOK_SECRET');
+
+/**
  * API Key de Resend para enviar correos transaccionales vía SMTP (`smtp.resend.com`).
  *
  *   firebase functions:secrets:set RESEND_API_KEY
@@ -129,6 +137,7 @@ export const API_SECRETS = [
   INEFABLE_WEBHOOK_TOKEN,
   SYNC_SECRET_KEY,
   TELEGRAM_SUPPORT_BOT_TOKEN,
+  TELEGRAM_SUPPORT_WEBHOOK_SECRET,
 ];
 
 // --- Configuración no secreta ----------------------------------------------
@@ -166,6 +175,19 @@ export const telegramSupportBotToken = (): string => {
     // Fuera de Cloud Functions el secreto no está enlazado.
   }
   return fromEnv('TELEGRAM_SUPPORT_BOT_TOKEN', '');
+};
+
+/** Secreto del webhook del bot de soporte de Telegram (`X-Telegram-Bot-Api-Secret-Token`). */
+export const telegramSupportWebhookSecret = (): string | null => {
+  let raw = '';
+  try {
+    raw = TELEGRAM_SUPPORT_WEBHOOK_SECRET.value().trim();
+  } catch {
+    // Fuera de Cloud Functions el secreto no está enlazado.
+  }
+  if (!raw) raw = fromEnv('TELEGRAM_SUPPORT_WEBHOOK_SECRET', '');
+  if (SECRET_PLACEHOLDERS.has(raw.toUpperCase())) return null;
+  return raw;
 };
 
 /** Clave compartida para el endpoint `POST /api/orders/sync-whatsapp` desde RefillBot. */
