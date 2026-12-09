@@ -14,10 +14,11 @@ type SupportBot = ReturnType<typeof useSupportChatBot>;
 interface ChatWindowProps {
   refillBot: RefillBot;
   supportBot: SupportBot;
+  initialTab?: 'refill' | 'support';
   onClose: () => void;
 }
 
-export function ChatWindow({ refillBot, supportBot, onClose }: ChatWindowProps) {
+export function ChatWindow({ refillBot, supportBot, initialTab = 'refill', onClose }: ChatWindowProps) {
   const navigate = useNavigate();
   const dualConfig = useDualBotConfig();
   const [draft, setDraft] = useState('');
@@ -58,8 +59,16 @@ export function ChatWindow({ refillBot, supportBot, onClose }: ChatWindowProps) 
   
   const isRefillEnabled = dualConfig.chatbot.enabled;
   const isSupportEnabled = dualConfig.supportBot.enabled;
-  
-  const [activeTab, setActiveTab] = useState<'refill' | 'support'>(isRefillEnabled ? 'refill' : 'support');
+  const resolvedInitialTab =
+    initialTab === 'support'
+      ? (isSupportEnabled ? 'support' : 'refill')
+      : (isRefillEnabled ? 'refill' : 'support');
+
+  const [activeTab, setActiveTab] = useState<'refill' | 'support'>(resolvedInitialTab);
+
+  useEffect(() => {
+    setActiveTab(resolvedInitialTab);
+  }, [resolvedInitialTab]);
 
   const bot = activeTab === 'refill' ? refillBot : supportBot;
   const config = activeTab === 'refill' ? dualConfig.chatbot : dualConfig.supportBot;
@@ -96,7 +105,7 @@ export function ChatWindow({ refillBot, supportBot, onClose }: ChatWindowProps) 
     <>
       <div
         role="dialog"
-        aria-label="Asistente virtual"
+        aria-label="Rex IA - Asistente virtual"
         style={mobileViewport ? { height: `${mobileViewport.height}px`, top: `${mobileViewport.top}px` } : undefined}
         className="fixed inset-x-0 top-0 z-[60] flex h-[100dvh] min-h-0 flex-col overflow-hidden bg-base-900 md:inset-auto md:bottom-6 md:right-6 md:h-[560px] md:max-h-[calc(100dvh-3rem)] md:w-[380px] md:rounded-2xl md:border md:border-base-600 md:shadow-2xl"
       >
@@ -119,7 +128,7 @@ export function ChatWindow({ refillBot, supportBot, onClose }: ChatWindowProps) 
                 activeTab === 'refill' ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-400 hover:bg-base-800'
               }`}
             >
-              <ShoppingCart className="h-4 w-4" /> Recargas
+              <ShoppingCart className="h-4 w-4" /> Rex IA (Recargas)
             </button>
             <button
               onClick={() => setActiveTab('support')}
@@ -127,7 +136,7 @@ export function ChatWindow({ refillBot, supportBot, onClose }: ChatWindowProps) 
                 activeTab === 'support' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-400 hover:bg-base-800'
               }`}
             >
-              <MessageSquare className="h-4 w-4" /> Preguntas
+              <MessageSquare className="h-4 w-4" /> Rex IA (Soporte)
             </button>
           </div>
         )}

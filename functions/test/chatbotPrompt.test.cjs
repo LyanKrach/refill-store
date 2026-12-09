@@ -24,6 +24,8 @@ const context = {
 test('el prompt incorpora los datos actuales y establece límites contra respuestas inventadas', () => {
   const prompt = buildSupportSystemInstruction(context);
 
+  assert.match(prompt, /Eres Rex IA/);
+  assert.doesNotMatch(prompt, /Neo\s*IA/i);
   assert.match(prompt, /875\.25 Bs por USD/);
   assert.match(prompt, /Binance Pay/);
   assert.match(prompt, /Free Fire: 100 diamantes, USD 1, Bs 875\.25/);

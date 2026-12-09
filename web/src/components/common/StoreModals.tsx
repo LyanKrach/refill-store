@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useStoreModals } from '@/hooks/useMisc';
 import { useRechargeTour } from '@/features/tour/useRechargeTour';
+import { useChatbotOpen } from '@/features/chatbot';
 import { Button } from '@/components/ui/Button';
 import { resolveNavigationTarget, useSmartStoreNavigate } from '@/lib/scrollTargets';
 import { cn } from '@/lib/utils';
@@ -303,6 +304,7 @@ export function StoreModals() {
   const { pathname } = useLocation();
   const { data } = useStoreModals();
   const { active: isTutorialActive } = useRechargeTour();
+  const isChatbotOpen = useChatbotOpen();
   const [openId, setOpenId] = useState<string | null>(null);
   const [deckExpanded, setDeckExpanded] = useState(false);
   const [autoDone, setAutoDone] = useState(false);
@@ -341,20 +343,24 @@ export function StoreModals() {
   );
 
   useEffect(() => {
-    if (autoDone || isTutorialActive || forHere.length === 0) return;
+    if (autoDone || isTutorialActive || isChatbotOpen || forHere.length === 0) return;
 
     const candidate = forHere.find(shouldAutoOpen);
     if (candidate) setOpenId(candidate.id);
     setAutoDone(true);
-  }, [forHere, autoDone, isTutorialActive]);
+  }, [forHere, autoDone, isTutorialActive, isChatbotOpen]);
 
   // Si cambia la ruta (ej. sale de inicio), colapsa el stack desplegado.
   useEffect(() => {
     setDeckExpanded(false);
   }, [pathname]);
 
-  // Ocultar temporalmente mientras el Tutorial Interactivo («¿Primera vez?») está activo.
-  if (isTutorialActive) return null;
+  useEffect(() => {
+    if (isChatbotOpen) setDeckExpanded(false);
+  }, [isChatbotOpen]);
+
+  // Ocultar temporalmente mientras el Tutorial Interactivo («¿Primera vez?») o el chat de Rex IA están activos.
+  if (isTutorialActive || isChatbotOpen) return null;
 
   const open = all.find((modal) => modal.id === openId) ?? null;
   const frontModal = reachable[0] ?? null;
