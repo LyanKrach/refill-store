@@ -3,7 +3,6 @@ import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
   ArrowRight,
-  Bot,
   ChevronRight,
   Clock,
   ShieldCheck,
@@ -13,7 +12,6 @@ import {
   Globe,
   KeyRound,
   MapPin,
-  MessageCircle,
   Zap,
 } from 'lucide-react';
 import { useCatalog } from '@/hooks/useCatalog';
@@ -30,8 +28,6 @@ import { formatBs, formatRelative } from '@/lib/format';
 import { shortOrderItem } from '@/lib/orderItem';
 import { hexToRgb } from '@/lib/utils';
 import { resolveRegionInfo, cleanGameTitle, compareCatalogGames } from '@/lib/regions';
-import { openChatbot } from '@/features/chatbot';
-import { useDualBotConfig } from '@/features/chatbot/useChatbotConfig';
 import type { Game } from '@/types/models';
 
 /** Tarjeta grande de juego, con la portada o un degradado del color propio. */
@@ -316,63 +312,6 @@ function ActiveOrdersStrip() {
   );
 }
 
-function RexAssistantSection() {
-  const dualConfig = useDualBotConfig();
-  if (!dualConfig.chatbot.enabled && !dualConfig.supportBot.enabled) return null;
-
-  const avatarUrl = dualConfig.chatbot.avatarUrl || '/brand/emblem-128.png';
-
-  return (
-    <section className="mx-auto max-w-6xl px-4">
-      <div className="rounded-2xl border border-base-600/80 bg-base-900/90 p-4 shadow-xl sm:p-5">
-        <div className="mb-3 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400">
-              <Bot className="h-4 w-4" aria-hidden />
-            </span>
-            <div>
-              <h2 className="text-sm font-extrabold text-white">Asistente Virtual IA</h2>
-              <p className="text-xs text-slate-400">Guía de recargas y soporte 24/7 con IA</p>
-            </div>
-          </div>
-          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-bold text-emerald-300">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden />
-            En línea
-          </span>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => openChatbot(dualConfig.chatbot.enabled ? 'refill' : 'support')}
-          className="group flex w-full items-center justify-between gap-4 rounded-xl border border-emerald-500/35 bg-gradient-to-r from-emerald-950/70 via-base-900 to-base-900 p-3.5 text-left transition hover:border-emerald-400/60 hover:bg-emerald-950/80 active:scale-[0.99]"
-        >
-          <div className="flex min-w-0 items-center gap-3.5">
-            <div className="relative shrink-0">
-              <img
-                src={avatarUrl}
-                alt="Rex IA"
-                className="h-12 w-12 rounded-full border-2 border-emerald-500 bg-base-800 object-cover shadow-md shadow-emerald-500/20"
-              />
-              <span className="absolute right-0 bottom-0 h-3 w-3 rounded-full border-2 border-base-900 bg-emerald-500" aria-hidden />
-            </div>
-            <div className="min-w-0">
-              <p className="truncate text-sm font-black text-white sm:text-base">Rex IA</p>
-              <p className="mt-0.5 text-xs text-emerald-200/90">
-                Recargas paso a paso y soporte 24/7 en tiempo real
-              </p>
-            </div>
-          </div>
-
-          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition group-hover:bg-emerald-500">
-            <MessageCircle className="h-3.5 w-3.5" aria-hidden />
-            Chatear
-          </span>
-        </button>
-      </div>
-    </section>
-  );
-}
-
 /** Muestra marcas variadas en la portada evitando clones repetidos de la misma franquicia */
 function getHomeDisplayGames(games: Game[], limit: number): Game[] {
   const seenBrands = new Set<string>();
@@ -439,7 +378,6 @@ export function HomePage() {
       <ActivityTicker />
       <Hero />
       <ActiveOrdersStrip />
-      <RexAssistantSection />
 
       <span id="catalogo" className="sr-only" aria-hidden />
         <div id="juegos" data-tour="catalog-selector" className="mx-1 scroll-mt-20 space-y-10 rounded-3xl transition-all duration-500">
