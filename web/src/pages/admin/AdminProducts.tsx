@@ -84,9 +84,10 @@ const EMPTY_FORM: ProductFormState = {
 };
 
 const PROVIDER_LABEL: Record<NonNullable<Product['provider']>, string> = {
-  inefable: 'Inefable',
+  inefable: 'Inefable (Legado)',
   fazercards: 'FazerCards',
   centralone: 'Central One',
+  manual: 'Manual',
 };
 
 /**
@@ -580,11 +581,12 @@ export function AdminProducts() {
             }
             options={[
               { value: '', label: 'El del juego' },
-              { value: 'inefable', label: 'Inefable' },
               { value: 'centralone', label: 'Central One' },
+              { value: 'manual', label: 'Manual' },
+              ...(form.provider === 'inefable' ? [{ value: 'inefable', label: 'Inefable (Legado)' }] : []),
               ...(form.provider === 'fazercards' ? [{ value: 'fazercards', label: 'FazerCards (retirado)' }] : []),
             ]}
-            hint="Sólo cámbialo para vender en un juego un paquete de otro proveedor (p. ej. un pase de Central One en un Free Fire de Inefable)."
+            hint="Sólo cámbialo para vender en un juego un paquete de otro proveedor (p. ej. un paquete manual o de Central One)."
           />
 
           <div className="grid gap-4 sm:grid-cols-2">

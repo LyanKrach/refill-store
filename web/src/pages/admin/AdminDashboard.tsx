@@ -139,13 +139,6 @@ export function AdminDashboard() {
         tone: 'danger' as const,
         icon: AlertTriangle,
       },
-    providers.data &&
-      !providers.data.inefable.configured && {
-        to: ROUTES.adminSettings,
-        text: 'Falta configurar la credencial de Inefable (despacho automático)',
-        tone: 'danger' as const,
-        icon: AlertTriangle,
-      },
   ].filter(Boolean) as Array<{
     to: string;
     text: string;

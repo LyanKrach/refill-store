@@ -113,15 +113,6 @@ export interface DispatchOutcome {
   message: string;
 }
 
-/** Inefable mantiene sus identificadores numéricos; FazerCards no. */
-function requireInefableId(value: number | string, field: string): number {
-  const parsed = typeof value === 'number' ? value : Number(value);
-  if (!Number.isInteger(parsed)) {
-    throw new Error(`El ${field} de Inefable debe ser numérico; revisa el proveedor configurado en el juego.`);
-  }
-  return parsed;
-}
-
 /** Un ID externo puede contener `/`; se hashea antes de usarlo como doc ID. */
 function providerOrderIndexId(provider: string, providerOrderId: string): string {
   return createHash('sha256').update(`${provider}:${providerOrderId}`).digest('hex');
@@ -473,7 +464,7 @@ export function buildCallPlan(
     packageId: number | string;
     quantity: number;
     providerGameId?: number | string | null;
-    provider?: 'inefable' | 'fazercards' | 'centralone';
+    provider?: 'inefable' | 'fazercards' | 'centralone' | 'manual';
     targetFields?: string[];
   }>
 ): DispatchCallResult[] {
@@ -731,7 +722,7 @@ export async function dispatchOrder(
         throw failedPrecondition(blockCheck.reason!);
       }
 
-      const initialProvider = order.provider ?? 'inefable';
+      const initialProvider = order.provider ?? 'centralone';
       tx.set(
         orderRef,
         {
@@ -776,7 +767,7 @@ export async function dispatchOrder(
       return { order, claimed: false as const };
     }
 
-    const initialProvider = order.provider ?? 'inefable';
+    const initialProvider = order.provider ?? 'centralone';
     tx.set(
       orderRef,
       {
@@ -830,7 +821,17 @@ export async function dispatchOrder(
   // para esas se cae al catálogo. Sin este dato el proveedor no sabe a qué
   // juego pertenece el paquete y puede emparejarlo con otro.
   let providerGameId = order.providerGameId ?? null;
-  const provider = order.provider ?? 'inefable';
+  const provider = order.provider ?? 'centralone';
+  if (provider === 'inefable') {
+    const reason = 'Proveedor legado Inefable deshabilitado.';
+    const finalStatus = await finalizeDispatch(order, order.dispatch.calls, false, {
+      failure: reason,
+      actorUid: options.actorUid ?? null,
+      anyProcessing: false,
+    });
+    finalized = true;
+    return { status: finalStatus, calls: order.dispatch.calls, allSucceeded: false, message: reason };
+  }
   if (providerGameId === null || providerGameId === undefined) {
     if (provider === 'centralone') {
       providerGameId = order.gameId ?? 'free-fire';
@@ -920,80 +921,6 @@ export async function dispatchOrder(
 
     const externalOrderId = `${order.code}-${call.index + 1}`;
     const callProvider = call.provider ?? provider;
-
-    // Candado anti-doble cobro en reintentos (Inefable):
-    // Si la llamada viene de un reintento (tenía intentos previos o estaba en estado error),
-    // consultamos primero al proveedor para verificar si ya fue completada antes de disparar un nuevo POST.
-    if (callProvider === 'inefable' && (options.isRetry || call.attempts > 0 || call.status === 'error')) {
-      try {
-        const existing = await inefable.getOrderStatus(externalOrderId);
-        if (existing.found && existing.status) {
-          if (inefable.isSuccessStatus(existing.status)) {
-            log.info('Candado anti-doble cobro: la recarga ya figuraba completada en Inefable', {
-              orderId,
-              externalOrderId,
-              providerOrderId: existing.providerOrderId,
-              providerReference: existing.providerReference,
-            });
-
-            call.status = 'success';
-            call.error = null;
-            call.completedAt = now();
-            call.providerOrderId = existing.providerOrderId ?? call.providerOrderId;
-            call.providerReference = existing.providerReference ?? call.providerReference;
-            call.providerStatus = existing.status;
-            call.httpStatus = 200;
-
-            await addEvent({
-              orderId,
-              type: 'dispatch_call_ok',
-              message: `Recarga ${call.index + 1}/${calls.length} ya estaba completada en el proveedor (paquete ${call.packageId}).`,
-              data: {
-                providerOrderId: call.providerOrderId,
-              },
-            });
-
-            // Continúa con la siguiente llamada pendiente del combo
-            continue;
-          }
-
-          if (inefable.isPendingStatus(existing.status)) {
-            log.info('Candado anti-doble cobro: la recarga sigue en proceso en Inefable', {
-              orderId,
-              externalOrderId,
-              providerOrderId: existing.providerOrderId,
-            });
-
-            call.status = 'processing';
-            call.error = null;
-            call.providerOrderId = existing.providerOrderId ?? call.providerOrderId;
-            call.providerReference = existing.providerReference ?? call.providerReference;
-            call.providerStatus = existing.status;
-            call.httpStatus = 202;
-
-            await addEvent({
-              orderId,
-              type: 'dispatch_call_processing',
-              message: `El proveedor sigue procesando la recarga ${call.index + 1}/${calls.length}.`,
-              data: {
-                packageId: call.packageId,
-                providerOrderId: call.providerOrderId,
-                providerStatus: call.providerStatus,
-              },
-            });
-
-            // No reintentar mientras esté en proceso
-            continue;
-          }
-        }
-      } catch (err) {
-        log.warn('No se pudo verificar getOrderStatus previo al reintento en Inefable', {
-          orderId,
-          externalOrderId,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-    }
 
     // Candado anti-doble cobro en reintentos (Central One). Decide si el
     // próximo POST va con la misma llave o con una nueva: sólo se rota cuando
@@ -1102,15 +1029,18 @@ export async function dispatchOrder(
           ? await dispatchCentralOneCall(order, call, options)
           : callProvider === 'fazercards'
             ? await dispatchFazerCall(order, call, providerGameId)
-            : await inefable.createOrder({
-              // Inefable sólo admite IDs enteros. La validación explícita evita
-              // que una oferta de FazerCards se envíe por accidente al API viejo.
-              gameId: requireInefableId(call.providerGameId ?? providerGameId, 'game_id'),
-              packageId: requireInefableId(call.packageId, 'package_id'),
-              playerId: order.playerId,
-              playerId2: order.playerId2 ?? null,
-              externalOrderId,
-            });
+            : {
+                success: false,
+                processing: false,
+                httpStatus: 410,
+                providerOrderId: call.providerOrderId ?? null,
+                providerStatus: 'disabled',
+                playerName: null,
+                providerReference: null,
+                remainingBalance: null,
+                message: 'Proveedor legado Inefable deshabilitado.',
+                raw: { ok: false, error: 'Proveedor legado Inefable deshabilitado.' },
+              };
 
       // Una compra de saldo digital no se puede marcar entregada sin que el
       // proveedor haya devuelto el PIN/clave; se mantiene en seguimiento.
@@ -1959,7 +1889,7 @@ export async function finalizeDispatch(
     const anySucceeded = list.some((c) => c.status === 'success');
     const esEntregaParcial = !succeeded && !anyProcessing && anySucceeded;
     const nextStatus: OrderStatus = succeeded ? 'completed' : anyProcessing ? 'dispatching' : 'in_review';
-    const providerForEstado = list.find((c) => c.provider)?.provider ?? order.provider ?? 'inefable';
+    const providerForEstado = list.find((c) => c.provider)?.provider ?? order.provider ?? 'centralone';
     const nextEstado = succeeded
       ? 'COMPLETADO'
       : anyProcessing
@@ -2843,7 +2773,7 @@ async function resolveOne(order: Order): Promise<boolean> {
   for (const call of calls) {
     if (!canCheckCall(call)) continue;
 
-    const provider = call.provider ?? order.provider ?? 'inefable';
+    const provider = call.provider ?? order.provider ?? 'centralone';
     if (provider === 'centralone') {
       // Central One tiene su propio camino: misma llave, pausa por saldo y
       // códigos de gift cards.
@@ -2991,7 +2921,7 @@ export async function resolveProcessingOrders(): Promise<{
 export interface CallProviderCheck {
   index: number;
   packageId: number | string;
-  provider: 'inefable' | 'fazercards' | 'centralone';
+  provider: 'inefable' | 'fazercards' | 'centralone' | 'manual';
   providerOrderId: string | null;
   found: boolean;
   status: 'completed' | 'processing' | 'failed' | 'not_found' | 'unknown';
@@ -3046,7 +2976,7 @@ export async function checkOrderProviderStatus(
   let callChanged = false;
 
   for (const call of calls) {
-    const provider = call.provider ?? order.provider ?? 'inefable';
+    const provider = call.provider ?? order.provider ?? 'centralone';
     const externalOrderId = `${order.code}-${call.index + 1}`;
 
     if (call.status === 'success') {
@@ -3495,7 +3425,7 @@ export async function checkOrderProviderStatus(
   } else if (anyProcessing) {
     if (order.status !== 'dispatching') {
       const enCurso = calls.find((c) => c.status === 'processing');
-      const proveedorEnCurso = enCurso?.provider ?? order.provider ?? 'inefable';
+      const proveedorEnCurso = enCurso?.provider ?? order.provider ?? 'centralone';
       await orderRef.update({
         status: 'dispatching',
         estado:

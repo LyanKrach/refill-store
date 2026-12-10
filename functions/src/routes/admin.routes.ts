@@ -41,7 +41,6 @@ import * as rateService from '../services/rate';
 import * as audit from '../services/audit';
 import * as notificationsService from '../services/notifications';
 import * as pabilo from '../services/pabilo';
-import * as inefable from '../services/inefable';
 import * as fazercards from '../services/fazercards';
 import * as centralOne from '../services/centralOne';
 import { checkOrderProviderStatus, orderDeliveryDoc } from '../services/dispatch';
@@ -194,15 +193,7 @@ adminRouter.get(
 adminRouter.get(
   '/providers/status',
   asyncHandler(async (_req, res) => {
-    const [balance, fazerBalance, coBalance, pabiloHealth] = await Promise.all([
-      inefable.isInefableConfigured()
-        ? inefable.getBalance()
-        : Promise.resolve({
-            ok: false,
-            balanceUsd: null,
-            accountName: null,
-            message: 'Sin API key.',
-          }),
+    const [fazerBalance, coBalance, pabiloHealth] = await Promise.all([
       fazercards.isFazerCardsConfigured()
         ? fazercards.getBalance()
         : Promise.resolve({
@@ -220,11 +211,11 @@ adminRouter.get(
     ok(res, {
       pabilo: pabiloHealth,
       inefable: {
-        configured: inefable.isInefableConfigured(),
-        reachable: balance.ok,
-        balanceUsd: balance.balanceUsd,
-        accountName: balance.accountName,
-        message: balance.message,
+        configured: false,
+        reachable: false,
+        balanceUsd: null,
+        accountName: null,
+        message: 'Proveedor legado deshabilitado.',
       },
       fazercards: {
         configured: fazercards.isFazerCardsConfigured(),
@@ -750,7 +741,7 @@ const gameSchema = z.object({
   shortName: z.string().trim().min(2).max(120).optional(),
   apiGameId: z.union([z.coerce.number().int(), z.string().trim().min(1).max(100)]),
   apiGameType: z.string().trim().min(1).max(40),
-  provider: z.enum(['inefable', 'fazercards', 'centralone']).optional(),
+  provider: z.enum(['fazercards', 'centralone', 'manual']).optional(),
   providerFamily: z.enum(['topup', 'gift_card', 'game_key']).optional(),
   requiresPlayerData: z.boolean().optional(),
   currencyLabel: z.string().trim().min(1).max(30),
@@ -854,7 +845,7 @@ adminRouter.post(
     assertValidPattern(body.playerIdPattern);
     assertValidPlayerFields(body.playerFields);
 
-    const provider = body.provider ?? 'inefable';
+    const provider = body.provider ?? 'centralone';
     const providerFamily =
       provider === 'fazercards' || provider === 'centralone' ? body.providerFamily ?? 'topup' : undefined;
     // Central One sólo vende recargas y gift cards: no hay keys de juego.
@@ -1050,7 +1041,7 @@ const productSchema = z.object({
   description: z.string().trim().max(2000).optional(),
   fulfillment: z.enum(['auto', 'manual']),
   kind: z.enum(['package', 'combo', 'special', 'level_up']),
-  provider: z.enum(['inefable', 'fazercards', 'centralone']).optional(),
+  provider: z.enum(['fazercards', 'centralone', 'manual']).optional(),
   manualFlow: z.enum(['notify', 'whatsapp', 'phone']).optional(),
   amount: z.coerce.number().int().min(0),
   bonus: z.coerce.number().int().min(0),
@@ -1068,7 +1059,7 @@ const productSchema = z.object({
           .union([z.coerce.number().int(), z.string().trim().min(1).max(100)])
           .nullable()
           .optional(),
-        provider: z.enum(['inefable', 'fazercards', 'centralone']).optional(),
+        provider: z.enum(['fazercards', 'centralone', 'manual']).optional(),
         // Claves de `target_payload` de Central One; `[]` = gift card.
         targetFields: targetFieldsSchema.optional(),
       })

@@ -577,11 +577,14 @@ test('6) Combos: si el paquete #1 falla y el bot solo envía 1 suborden, el paqu
 
   const orderDoc = (await mockDb.collection('orders').doc('wa_99881122').get()).data();
   assert.equal(orderDoc.status, 'in_review');
+  assert.equal(orderDoc.provider, 'centralone');
   assert.equal(orderDoc.dispatch.calls.length, 2, 'Debe preservar las 2 llamadas del combo');
-  assert.equal(orderDoc.dispatch.calls[0].packageId, 5);
+  assert.equal(orderDoc.dispatch.calls[0].packageId, '0cbc02a5-2e65-41d3-899e-917abd1a2dd1');
+  assert.equal(orderDoc.dispatch.calls[0].provider, 'centralone');
   assert.equal(orderDoc.dispatch.calls[0].status, 'error');
   assert.equal(orderDoc.dispatch.calls[0].attempts, 1);
-  assert.equal(orderDoc.dispatch.calls[1].packageId, 3);
+  assert.equal(orderDoc.dispatch.calls[1].packageId, 'bb0a8212-916e-4c9a-ad22-170fa9732734');
+  assert.equal(orderDoc.dispatch.calls[1].provider, 'centralone');
   assert.equal(orderDoc.dispatch.calls[1].status, 'pending', 'El paquete 2 debe quedar como pending');
   assert.equal(orderDoc.dispatch.calls[1].attempts, 0);
 

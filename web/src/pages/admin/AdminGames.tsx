@@ -20,7 +20,7 @@ interface GameFormState {
   shortName: string;
   apiGameId: string;
   apiGameType: string;
-  provider: 'inefable' | 'fazercards' | 'centralone';
+  provider: 'inefable' | 'fazercards' | 'centralone' | 'manual';
   providerFamily: Family;
   requiresPlayerData: boolean;
   currencyLabel: string;
@@ -48,9 +48,10 @@ const FAMILY_LABEL: Record<Family, string> = {
 type Provider = GameFormState['provider'];
 
 const PROVIDER_LABEL: Record<Provider, string> = {
-  inefable: 'Inefable',
+  inefable: 'Inefable (Legado)',
   fazercards: 'FazerCards',
   centralone: 'Central One',
+  manual: 'Manual',
 };
 
 /**
@@ -124,7 +125,7 @@ const EMPTY: GameFormState = {
   shortName: '',
   apiGameId: '0',
   apiGameType: 'dynamic',
-  provider: 'inefable',
+  provider: 'centralone',
   providerFamily: 'topup',
   requiresPlayerData: true,
   currencyLabel: 'Monedas',
@@ -160,7 +161,7 @@ function toForm(game: Game): GameFormState {
     shortName: game.shortName ?? game.name,
     apiGameId: String(game.apiGameId),
     apiGameType: game.apiGameType,
-    provider: game.provider ?? 'inefable',
+    provider: game.provider ?? 'centralone',
     providerFamily: game.providerFamily ?? 'topup',
     requiresPlayerData: game.requiresPlayerData !== false,
     currencyLabel: game.currencyLabel,
@@ -358,7 +359,7 @@ export function AdminGames() {
                     )}
                   </div>
                   <p className="mt-0.5 font-mono text-xs text-slate-500">
-                    {PROVIDER_LABEL[game.provider ?? 'inefable'] ?? game.provider} ·{' '}
+                    {PROVIDER_LABEL[game.provider ?? 'centralone'] ?? game.provider} ·{' '}
                     {game.provider === 'centralone' ? 'familia' : game.provider === 'fazercards' ? 'category_id' : 'game_id'}{' '}
                     {game.apiGameId}
                   </p>
@@ -463,9 +464,10 @@ export function AdminGames() {
                 });
               }}
               options={[
-                { value: 'inefable', label: 'Inefable' },
                 { value: 'centralone', label: 'Central One' },
-                // FazerCards se retiró: sólo aparece para mostrar los juegos viejos.
+                { value: 'manual', label: 'Manual' },
+                // Proveedores retirados: sólo aparecen en lectura/edición si el juego histórico ya los tenía.
+                ...(editing?.provider === 'inefable' ? [{ value: 'inefable', label: 'Inefable (Legado)' }] : []),
                 ...(editing?.provider === 'fazercards' ? [{ value: 'fazercards', label: 'FazerCards (retirado)' }] : []),
               ]}
             />

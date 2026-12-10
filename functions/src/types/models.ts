@@ -91,7 +91,7 @@ export interface Game {
   /** `game_type` del proveedor: `freefire_id`, `dynamic`. */
   apiGameType: string;
   /** Proveedor que entrega este juego. Se congela al crear cada orden. */
-  provider?: 'inefable' | 'fazercards' | 'centralone';
+  provider?: 'inefable' | 'fazercards' | 'centralone' | 'manual';
   /** Familia de FazerCards que define cómo se entrega el producto. */
   providerFamily?: 'topup' | 'gift_card' | 'game_key';
   /** Las gift cards y keys se compran sin ID de jugador. */
@@ -249,7 +249,7 @@ export interface DispatchCall {
    * elegir una sola para todo el juego y pagar de más en algún paquete.
    */
   providerGameId?: number | string | null;
-  provider?: 'inefable' | 'fazercards' | 'centralone';
+  provider?: 'inefable' | 'fazercards' | 'centralone' | 'manual';
   /**
    * Claves de `target_payload` que pide Central One para esta oferta
    * (`target_fields` del catálogo). Con lista se manda exactamente eso; sin
@@ -290,8 +290,8 @@ export interface Product {
   /** `null` = stock ilimitado. */
   stock: number | null;
   deliveryEtaMinutes: number;
-  /** Identificador del catálogo de FazerCards, útil para conciliación. */
-  provider?: 'inefable' | 'fazercards' | 'centralone';
+  /** Identificador del catálogo de FazerCards o proveedor efectivo del producto. */
+  provider?: 'inefable' | 'fazercards' | 'centralone' | 'manual';
   providerOfferId?: string | null;
   providerSku?: string | null;
   inStock?: boolean;
@@ -408,6 +408,9 @@ export type OrderChannel = 'WEB' | 'WHATSAPP';
 
 export type OrderBusinessEstado =
   | 'PAGO_VALIDADO'
+  | 'DESPACHANDO_CENTRALONE'
+  | 'DESPACHANDO_CENTRAL_ONE'
+  | 'DESPACHANDO_FAZERCARDS'
   | 'DESPACHANDO_INEFABLE'
   | 'COMPLETADO'
   | 'ENTREGA_PARCIAL_COMBO'
@@ -434,7 +437,7 @@ export interface DispatchCallResult {
   quantity?: number;
   /** Juego del proveedor con el que se envió. `null` = el del juego. */
   providerGameId?: number | string | null;
-  provider?: 'inefable' | 'fazercards' | 'centralone';
+  provider?: 'inefable' | 'fazercards' | 'centralone' | 'manual';
   /**
    * `targetFields` congelados al crear la orden (del call o del producto), para
    * que una edición posterior del catálogo no cambie lo que se manda.
@@ -575,8 +578,8 @@ export interface Order {
    * altere cómo se entrega una orden que ya se cotizó.
    */
   providerGameId: number | string | null;
-  /** Proveedor congelado al comprar; las órdenes anteriores usan Inefable. */
-  provider?: 'inefable' | 'fazercards' | 'centralone';
+  /** Proveedor congelado al comprar; `'inefable'` se conserva solo en órdenes históricas. */
+  provider?: 'inefable' | 'fazercards' | 'centralone' | 'manual';
   providerFamily?: 'topup' | 'gift_card' | 'game_key';
   productId: string;
   productName: string;

@@ -292,6 +292,36 @@ let inefableStatusHandler = async () => ({
   error: null,
 });
 
+let centralOneCreateHandler = async () => ({
+  success: false,
+  processing: false,
+  httpStatus: 422,
+  providerOrderId: null,
+  providerStatus: 'error',
+  playerName: null,
+  providerReference: null,
+  remainingBalance: 100,
+  message: 'Error en Central One',
+  raw: {},
+});
+
+let centralOneGetOrderHandler = async () => ({
+  found: false,
+  isSuccess: false,
+  isFailed: false,
+  orderStatus: null,
+  lineStatus: null,
+  deliveredCount: 0,
+  raw: {},
+});
+
+const realCentralOne = require('../lib/services/centralOne.js');
+stubModule('../lib/services/centralOne.js', {
+  ...realCentralOne,
+  createOrder: (...args) => centralOneCreateHandler(...args),
+  getOrder: (...args) => centralOneGetOrderHandler(...args),
+});
+
 stubModule('../lib/services/inefable.js', {
   createOrder: (...args) => inefableCreateHandler(...args),
   getOrderStatus: (...args) => inefableStatusHandler(...args),
@@ -805,13 +835,16 @@ test('j) checkOrderProviderStatus (Combos a medias): llamada #1 completada y lla
     status: 'in_review',
   });
 
-  // Configurar la orden como un combo con 2 llamadas
+  // Configurar la orden como un combo con 2 llamadas (llamada #1 histórica, llamada #2 Central One)
   await mockDb.collection('orders').doc('ord-chk-3').update({
+    provider: 'centralone',
+    providerGameId: 'freefire',
     dispatch: {
       calls: [
         {
           index: 0,
           packageId: 3,
+          provider: 'inefable',
           status: 'error',
           attempts: 1,
           providerOrderId: null,
@@ -820,7 +853,9 @@ test('j) checkOrderProviderStatus (Combos a medias): llamada #1 completada y lla
         },
         {
           index: 1,
-          packageId: 2,
+          packageId: 'afad588d-54f9-4227-9c0b-9889a9135370',
+          provider: 'centralone',
+          providerGameId: 'freefire',
           status: 'pending',
           attempts: 0,
           providerOrderId: null,
@@ -834,7 +869,8 @@ test('j) checkOrderProviderStatus (Combos a medias): llamada #1 completada y lla
   });
 
   const origStatusHandler = inefableStatusHandler;
-  const origCreateHandler = inefableCreateHandler;
+  const origCentralOneCreateHandler = centralOneCreateHandler;
+  const origCentralOneGetOrderHandler = centralOneGetOrderHandler;
 
   // Inefable confirma que la llamada #1 sí se completó
   inefableStatusHandler = async (extId) => {
@@ -850,17 +886,28 @@ test('j) checkOrderProviderStatus (Combos a medias): llamada #1 completada y lla
     return { found: false, status: null, providerOrderId: null, providerReference: null, error: null };
   };
 
-  // Para la llamada #2 createOrder tiene éxito
-  inefableCreateHandler = async () => ({
+  // Para la llamada #2 Central One tiene éxito
+  centralOneCreateHandler = async () => ({
     success: true,
     processing: false,
-    httpStatus: 200,
-    providerOrderId: '71041',
-    providerStatus: 'completada',
+    httpStatus: 201,
+    orderId: 'co-71041',
+    referenceCode: 'CO-REF-CALL2',
+    providerOrderId: 'co-71041',
+    providerStatus: 'completed',
     playerName: 'PlayerTest',
-    providerReference: 'WL-REF-CALL2',
+    providerReference: 'CO-REF-CALL2',
     remainingBalance: 90,
     message: 'Recarga enviada.',
+    raw: {},
+  });
+  centralOneGetOrderHandler = async () => ({
+    found: true,
+    isSuccess: true,
+    isFailed: false,
+    orderStatus: 'completed',
+    lineStatus: 'completed',
+    deliveredCount: 1,
     raw: {},
   });
 
@@ -876,7 +923,8 @@ test('j) checkOrderProviderStatus (Combos a medias): llamada #1 completada y lla
     assert.equal(updatedOrder.dispatch.calls[1].status, 'success');
   } finally {
     inefableStatusHandler = origStatusHandler;
-    inefableCreateHandler = origCreateHandler;
+    centralOneCreateHandler = origCentralOneCreateHandler;
+    centralOneGetOrderHandler = origCentralOneGetOrderHandler;
   }
 });
 

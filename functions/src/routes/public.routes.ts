@@ -17,9 +17,6 @@ import {
   assertStorefrontGame,
   belongsToStorefront,
   resolveStorefront,
-  FAZER_FREE_FIRE_ID,
-  INEFABLE_FREE_FIRE_ID,
-  INEFABLE_FREE_FIRE_ID_NEW,
 } from '../lib/storefront';
 import { PAGE_LIMIT } from '../lib/pagination';
 import { getCachedPublicCatalog } from '../lib/publicCatalogCache';
@@ -140,19 +137,6 @@ publicRouter.get(
                   })),
               family ? Promise.resolve(undefined) : catalog.countStorefrontGamesByFamily(currentFamily),
             ]);
-            if (currentFamily === 'topup' && family && !cursor && (!search || 'free-fire'.includes(search.toLowerCase()) || 'freefire'.includes(search.toLowerCase()) || search.toLowerCase().includes('free'))) {
-              const inefableGames = await Promise.all([
-                catalog.getGame('freefire-id').catch(() => null),
-                catalog.getGame(INEFABLE_FREE_FIRE_ID).catch(() => null),
-              ]);
-              for (const freeFire of inefableGames) {
-                if (freeFire?.active && freeFire.provider === 'inefable' && !page.items.some((g) => g.id === freeFire.id)) {
-                  const fazerIndex = page.items.findIndex((item) => item.id === FAZER_FREE_FIRE_ID);
-                  page.items.splice(fazerIndex >= 0 ? fazerIndex + 1 : 0, 0, freeFire);
-                  if (page.total !== undefined) page.total += 1;
-                }
-              }
-            }
             let extraCount = 0;
             if (currentFamily === 'topup' && !cursor) {
               const term = search?.toLowerCase();
@@ -239,14 +223,8 @@ publicRouter.get(
         rate: config.rate.value,
         games: visibleResults.flatMap((result) => result.items.map(catalog.toPublicGame)),
         products: [],
-        // En portada los dos Free Fire de Inefable llegan fijados (no por el
-        // conteo ni como «extras»), así que se suman aquí, cada uno una vez.
-        // Antes sólo contaba `free-fire` y `freefire-id` quedaba fuera del total.
         familyCounts: Object.fromEntries(visibleResults.flatMap((result) =>
-          result.categoryTotal === undefined ? [] : [[result.family, result.categoryTotal +
-            (result.family === 'topup'
-              ? result.items.filter((game) => game.id === INEFABLE_FREE_FIRE_ID || game.id === INEFABLE_FREE_FIRE_ID_NEW).length
-              : 0)]]
+          result.categoryTotal === undefined ? [] : [[result.family, result.categoryTotal]]
         )),
         nextCursor: family ? visibleResults[0]?.nextCursor ?? null : null,
         total: family ? visibleResults[0]?.total : undefined,

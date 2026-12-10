@@ -494,7 +494,7 @@ export async function createOrder(
   // call si los trae, si no del producto. El PATCH del panel reemplaza `calls`
   // entero y podía dejarlos fuera; la copia del producto es la que sobrevive.
   const callsToPlan = product.calls.map((call) => {
-    const callProvider = call.provider ?? product.provider ?? game.provider ?? 'inefable';
+    const callProvider = call.provider ?? product.provider ?? game.provider ?? 'centralone';
     if (callProvider !== 'centralone' || Array.isArray(call.targetFields)) return call;
     return Array.isArray(product.targetFields)
       ? { ...call, targetFields: [...product.targetFields] }
@@ -593,7 +593,7 @@ export async function createOrder(
       gameName: game.name,
       providerGameId: game.apiGameId,
       // Queda congelado: cambiar de proveedor mañana no altera una compra ya pagada.
-      provider: product.provider ?? game.provider ?? 'inefable',
+      provider: product.provider ?? game.provider ?? (product.fulfillment === 'manual' ? 'manual' : 'centralone'),
       providerFamily: game.providerFamily ?? 'topup',
       productId: product.id,
       productName: product.name,

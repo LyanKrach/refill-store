@@ -105,11 +105,13 @@ function callHasDoNotRetryWarning(call: DispatchCallResult): boolean {
   });
 }
 
-/** Nombre del proveedor para el equipo; sin proveedor la orden es de Inefable. */
+/** Nombre del proveedor para el equipo; `'inefable'` sólo se muestra en órdenes históricas. */
 function providerLabel(provider: Order['provider'] | null | undefined): string {
   if (provider === 'centralone') return 'Central One';
+  if (provider === 'manual') return 'Manual';
   if (provider === 'fazercards') return 'FazerCards';
-  return 'Inefable';
+  if (provider === 'inefable') return 'Inefable (Legado)';
+  return 'Sin especificar';
 }
 
 export function AdminOrderDetail() {
