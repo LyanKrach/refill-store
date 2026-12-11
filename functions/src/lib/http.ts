@@ -57,12 +57,12 @@ export function parseParams<T extends ZodSchema>(req: Request, schema: T): z.inf
   return result.data;
 }
 
-function normalizeIpToken(raw: string): string {
+export function normalizeIpToken(raw: string): string {
   const trimmed = raw.trim();
   return trimmed.startsWith('::ffff:') ? trimmed.slice(7) : trimmed;
 }
 
-function ipv4ToInt(ip: string): number | null {
+export function ipv4ToInt(ip: string): number | null {
   const parts = ip.split('.');
   if (parts.length !== 4) return null;
   let value = 0;
@@ -75,7 +75,7 @@ function ipv4ToInt(ip: string): number | null {
   return value;
 }
 
-function inCidr(ipInt: number, baseIp: string, prefix: number): boolean {
+export function inCidr(ipInt: number, baseIp: string, prefix: number): boolean {
   const baseInt = ipv4ToInt(baseIp);
   if (baseInt === null) return false;
   const mask = prefix === 0 ? 0 : (~0 << (32 - prefix)) >>> 0;
@@ -102,12 +102,29 @@ function isTrustedProxyIp(ip: string): boolean {
     inCidr(ipInt, '172.16.0.0', 12) ||
     inCidr(ipInt, '192.168.0.0', 16) ||
     inCidr(ipInt, '169.254.0.0', 16) ||
+    inCidr(ipInt, '64.233.160.0', 19) ||
     inCidr(ipInt, '66.102.0.0', 20) ||
     inCidr(ipInt, '66.249.64.0', 19) ||
     inCidr(ipInt, '74.125.0.0', 16) ||
     inCidr(ipInt, '192.178.0.0', 15) ||
     inCidr(ipInt, '35.191.0.0', 16) ||
-    inCidr(ipInt, '130.211.0.0', 22)
+    inCidr(ipInt, '130.211.0.0', 22) ||
+    // Rangos de Cloudflare proxy (el dominio está detrás de Cloudflare + Hosting)
+    inCidr(ipInt, '173.245.48.0', 20) ||
+    inCidr(ipInt, '103.21.244.0', 22) ||
+    inCidr(ipInt, '103.22.200.0', 22) ||
+    inCidr(ipInt, '103.31.4.0', 22) ||
+    inCidr(ipInt, '141.101.64.0', 18) ||
+    inCidr(ipInt, '108.162.192.0', 18) ||
+    inCidr(ipInt, '190.93.240.0', 20) ||
+    inCidr(ipInt, '188.114.96.0', 20) ||
+    inCidr(ipInt, '197.234.240.0', 22) ||
+    inCidr(ipInt, '198.41.128.0', 17) ||
+    inCidr(ipInt, '162.158.0.0', 15) ||
+    inCidr(ipInt, '104.16.0.0', 13) ||
+    inCidr(ipInt, '104.24.0.0', 14) ||
+    inCidr(ipInt, '172.64.0.0', 13) ||
+    inCidr(ipInt, '131.0.72.0', 22)
   );
 }
 

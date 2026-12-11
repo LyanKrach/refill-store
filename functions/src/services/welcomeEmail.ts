@@ -1,4 +1,4 @@
-import { isReservedTestEmail } from '../lib/ids';
+import { isBlockedEmailDomain } from '../lib/ids';
 import { log } from '../lib/logger';
 import type { AppConfig } from '../types/models';
 import { getConfig } from './settings';
@@ -93,7 +93,7 @@ function render(email: string, name: string | null | undefined, config: AppConfi
  * Nunca lanza excepciones para no interrumpir el flujo de autenticación o creación de perfil.
  */
 export async function sendWelcomeEmail(email: string, name?: string | null): Promise<void> {
-  if (isReservedTestEmail(email)) return;
+  if (isBlockedEmailDomain(email)) return;
   try {
     const config = await getConfig();
     if (config.email?.enabled === false) return;

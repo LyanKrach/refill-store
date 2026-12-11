@@ -26,6 +26,7 @@ import type {
   Product,
   ProvidersStatus,
   ProviderSync,
+  RegistrationRequest,
   Ticket,
   TopProductsResponse,
   UserProfile,
@@ -591,6 +592,48 @@ export function useNotifyUser() {
       body: string;
       link?: string;
     }) => api.post<{ sent: boolean }>(`/admin/users/${uid}/notify`, { title, body, link }),
+  });
+}
+
+export function useRegistrationRequests(status: 'pending' | 'approved' | 'rejected' | 'all' = 'pending') {
+  return useQuery({
+    queryKey: QUERY_KEYS.adminRegistrationRequests(status),
+    queryFn: () =>
+      api.get<{ requests: RegistrationRequest[]; pendingCount: number }>(
+        `/admin/registration-requests?status=${status}`
+      ),
+    staleTime: 15_000,
+  });
+}
+
+export function useApproveRegistrationRequest() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (requestId: string) =>
+      api.post<{ request: RegistrationRequest; uid: string }>(
+        `/admin/registration-requests/${requestId}/approve`
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'registration-requests'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
+    },
+  });
+}
+
+export function useRejectRegistrationRequest() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ requestId, blockIp }: { requestId: string; blockIp?: boolean }) =>
+      api.post<{ request: RegistrationRequest; blockedIp: string | null }>(
+        `/admin/registration-requests/${requestId}/reject`,
+        { blockIp: Boolean(blockIp) }
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'registration-requests'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
+    },
   });
 }
 

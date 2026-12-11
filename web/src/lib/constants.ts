@@ -65,6 +65,8 @@ export const QUERY_KEYS = {
   adminGames: ['admin', 'games'] as const,
   adminUsers: (filters: string) => ['admin', 'users', filters] as const,
   adminUser: (id: string) => ['admin', 'user', id] as const,
+  adminRegistrationRequests: (status = 'pending') =>
+    ['admin', 'registration-requests', status] as const,
   adminCoupons: ['admin', 'coupons'] as const,
   adminTiers: ['admin', 'tiers'] as const,
   modals: ['modals'] as const,

@@ -61,6 +61,27 @@ export function normalizeReference(raw: string, allowLetters = false): string {
 
 const RESERVED_TEST_DOMAINS = new Set(['example.com', 'example.org', 'example.net', 'localhost']);
 const RESERVED_TEST_TLDS = ['.example', '.invalid', '.test', '.localhost'];
+export const DISPOSABLE_EMAIL_DOMAINS = new Set([
+  'mailinator.com',
+  '9k3r.com',
+  'guerrillamail.com',
+  'yopmail.com',
+  'tempmail.com',
+  '10minutemail.com',
+  'sharklasers.com',
+  'trashmail.com',
+  'dispostable.com',
+  'temp-mail.org',
+]);
+
+export function extractEmailDomain(email: string | null | undefined): string | null {
+  if (!email) return null;
+  const trimmed = email.trim().toLowerCase();
+  const atIndex = trimmed.lastIndexOf('@');
+  if (atIndex <= 0 || atIndex === trimmed.length - 1) return null;
+  const domain = trimmed.slice(atIndex + 1).replace(/\.+$/, '');
+  return domain || null;
+}
 
 /**
  * Detecta correos de dominios reservados RFC 2606 / pruebas (`@example.com`,
@@ -68,17 +89,34 @@ const RESERVED_TEST_TLDS = ['.example', '.invalid', '.test', '.localhost'];
  * basura y evitar rebotes SMTP.
  */
 export function isReservedTestEmail(email: string | null | undefined): boolean {
-  if (!email) return false;
-  const trimmed = email.trim().toLowerCase();
-  const atIndex = trimmed.lastIndexOf('@');
-  if (atIndex <= 0 || atIndex === trimmed.length - 1) return false;
-  const domain = trimmed.slice(atIndex + 1).replace(/\.+$/, '');
+  const domain = extractEmailDomain(email);
   if (!domain) return false;
   if (RESERVED_TEST_DOMAINS.has(domain)) return true;
   for (const reserved of RESERVED_TEST_DOMAINS) {
     if (domain.endsWith(`.${reserved}`)) return true;
   }
   return RESERVED_TEST_TLDS.some((tld) => domain.endsWith(tld));
+}
+
+/** Detecta dominios de correo desechable/temporal conocidos. */
+export function isDisposableEmail(email: string | null | undefined): boolean {
+  const domain = extractEmailDomain(email);
+  if (!domain) return false;
+  if (DISPOSABLE_EMAIL_DOMAINS.has(domain)) return true;
+  for (const disposable of DISPOSABLE_EMAIL_DOMAINS) {
+    if (domain.endsWith(`.${disposable}`)) return true;
+  }
+  return false;
+}
+
+/** Bloqueo directo de dominios de prueba RFC 2606 o correos desechables. */
+export function isBlockedEmailDomain(email: string | null | undefined): boolean {
+  return isReservedTestEmail(email) || isDisposableEmail(email);
+}
+
+/** Verifica si el correo pertenece exactamente a `@gmail.com`. */
+export function isGmailEmail(email: string | null | undefined): boolean {
+  return extractEmailDomain(email) === 'gmail.com';
 }
 
 /** Slug apto para ID de documento. */

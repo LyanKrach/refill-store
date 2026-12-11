@@ -10,6 +10,7 @@ import cors from 'cors';
 import { parseAllowedOrigins } from './config/env';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 import { optionalAuth } from './middleware/auth';
+import { ipBlocklistMiddleware } from './middleware/ipBlocklist';
 import { publicRouter } from './routes/public.routes';
 import { whatsappSyncRouter } from './routes/whatsappSync.routes';
 import { ordersRouter } from './routes/orders.routes';
@@ -61,6 +62,9 @@ export function createApp() {
       },
     })
   );
+
+  // Bloqueo dinámico por IP real (tras resolver proxies confiables, antes de Auth y rutas).
+  app.use(ipBlocklistMiddleware);
 
   // Adjunta el usuario si viene token; las rutas privadas lo exigen aparte.
   app.use(optionalAuth);

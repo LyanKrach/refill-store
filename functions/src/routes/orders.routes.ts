@@ -99,7 +99,10 @@ ordersRouter.post(
       throw maintenance(currentConfig.features.maintenanceMessage);
     }
     const body = parseBody(req, createOrderSchema);
-    const profile = await usersService.ensureProfile(user);
+    const profile = await usersService.ensureProfile(user, {
+      ip: clientIp(req),
+      userAgent: userAgent(req),
+    });
     const [game, product] = await Promise.all([
       catalog.getGame(body.gameId),
       catalog.getProduct(body.productId),
@@ -156,7 +159,10 @@ ordersRouter.post(
   asyncHandler(async (req, res) => {
     const user = currentUser(req);
     const body = parseBody(req, topupSchema);
-    const profile = await usersService.ensureProfile(user);
+    const profile = await usersService.ensureProfile(user, {
+      ip: clientIp(req),
+      userAgent: userAgent(req),
+    });
 
     const order = await ordersService.createWalletTopupOrder(user, profile, {
       amountUsd: body.amountUsd,
@@ -354,7 +360,10 @@ ordersRouter.post(
     const body = parseBody(req, previewSchema);
     const [config, profile, product] = await Promise.all([
       getConfig(),
-      usersService.ensureProfile(user),
+      usersService.ensureProfile(user, {
+        ip: clientIp(req),
+        userAgent: userAgent(req),
+      }),
       catalog.getProduct(body.productId),
     ]);
     if (isEffectiveMaintenanceActive(config) && !user.isStaff) {

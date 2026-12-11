@@ -6,9 +6,9 @@
  * flujo de compra necesita el perfil ya listo en ese mismo instante.
  */
 import { FieldValue } from 'firebase-admin/firestore';
-import { auth, db, users, now } from '../config/firebase';
-import { generateReferralCode, isReservedTestEmail } from '../lib/ids';
-import { failedPrecondition, invalidArgument, notFound } from '../lib/errors';
+import { auth, db, users, registrationRequests, now } from '../config/firebase';
+import { generateReferralCode, isBlockedEmailDomain, isGmailEmail } from '../lib/ids';
+import { failedPrecondition, forbidden, invalidArgument, notFound } from '../lib/errors';
 import { log } from '../lib/logger';
 import { round } from '../lib/money';
 import * as stats from './stats';
@@ -53,17 +53,20 @@ function blankProfile(input: {
   email: string | null;
   displayName: string | null;
   photoURL: string | null;
+  phone?: string | null;
   role: UserRole;
+  approvalStatus?: UserProfile['approvalStatus'];
   timestamp: FirebaseFirestore.Timestamp;
 }): Omit<UserProfile, 'uid'> {
   return {
     email: input.email,
     displayName: input.displayName,
     photoURL: input.photoURL,
-    phone: null,
+    phone: input.phone ?? null,
     role: input.role,
     banned: false,
     bannedReason: null,
+    ...(input.approvalStatus ? { approvalStatus: input.approvalStatus } : {}),
     walletBalanceUsd: 0,
     points: 0,
     tier: tiers.BASE_TIER,
@@ -86,14 +89,29 @@ function blankProfile(input: {
   };
 }
 
+export const NON_GMAIL_APPROVAL_MESSAGE =
+  'Tu cuenta requiere aprobación de un administrador por no usar correo @gmail.com.';
+
+export interface EnsureProfileMeta {
+  ip?: string | null;
+  userAgent?: string | null;
+}
+
 /** Devuelve el perfil, creándolo si es la primera vez que entra el usuario. */
-export async function ensureProfile(authUser: AuthUser): Promise<UserProfile> {
+export async function ensureProfile(
+  authUser: AuthUser,
+  meta?: EnsureProfileMeta
+): Promise<UserProfile> {
   const ref = users().doc(authUser.uid);
   const snap = await ref.get();
   const timestamp = now();
 
   if (snap.exists) {
     const profile = { uid: snap.id, ...snap.data() } as UserProfile;
+
+    if (profile.approvalStatus === 'pending' || profile.approvalStatus === 'rejected') {
+      throw forbidden(NON_GMAIL_APPROVAL_MESSAGE);
+    }
 
     // Mantiene sincronizados los datos que Google puede haber cambiado.
     const patch: Record<string, unknown> = { lastLoginAt: timestamp };
@@ -136,8 +154,70 @@ export async function ensureProfile(authUser: AuthUser): Promise<UserProfile> {
     return { ...profile, ...(patch as Partial<UserProfile>) };
   }
 
-  if (isReservedTestEmail(authUser.email)) {
-    throw invalidArgument('No se permiten correos de dominios de prueba reservados.');
+  if (isBlockedEmailDomain(authUser.email)) {
+    throw invalidArgument('No se permiten correos de dominios de prueba o desechables.');
+  }
+
+  // Candado anti-bypass: cualquier cuenta nueva fuera de @gmail.com creada
+  // directamente en Firebase Auth (app móvil o scripts) queda pendiente de
+  // aprobación administrativa y no puede operar.
+  if (!authUser.isAdmin && !authUser.isStaff && !isGmailEmail(authUser.email)) {
+    const cleanEmail = authUser.email?.trim().toLowerCase() ?? '';
+    const pendingProfile = blankProfile({
+      email: cleanEmail || authUser.email,
+      displayName: authUser.displayName,
+      photoURL: authUser.photoURL,
+      role: authUser.role,
+      approvalStatus: 'pending',
+      timestamp,
+    });
+    await ref.set(pendingProfile);
+
+    if (cleanEmail) {
+      const existingReq = await registrationRequests()
+        .where('email', '==', cleanEmail)
+        .where('status', '==', 'pending')
+        .limit(1)
+        .get();
+      if (!existingReq.empty) {
+        await existingReq.docs[0].ref.set(
+          {
+            uid: authUser.uid,
+            source: 'auth_bypass',
+            displayName: authUser.displayName ?? existingReq.docs[0].data().displayName ?? null,
+            ip: meta?.ip ?? existingReq.docs[0].data().ip ?? null,
+            userAgent: meta?.userAgent ?? existingReq.docs[0].data().userAgent ?? null,
+            updatedAt: timestamp,
+          },
+          { merge: true }
+        );
+      } else {
+        await registrationRequests().add({
+          email: cleanEmail,
+          displayName: authUser.displayName ?? null,
+          phone: null,
+          uid: authUser.uid,
+          source: 'auth_bypass',
+          ip: meta?.ip ?? null,
+          userAgent: meta?.userAgent ?? null,
+          status: 'pending',
+          reviewedBy: null,
+          reviewedAt: null,
+          blockedIp: null,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        });
+      }
+    }
+
+    await auth.updateUser(authUser.uid, { disabled: true }).catch(() => undefined);
+    await auth.revokeRefreshTokens(authUser.uid).catch(() => undefined);
+    log.warn('Registro no-Gmail bloqueado en espera de aprobación', {
+      uid: authUser.uid,
+      email: cleanEmail || authUser.email,
+      ip: meta?.ip ?? null,
+    });
+    throw forbidden(NON_GMAIL_APPROVAL_MESSAGE);
   }
 
   const profile = blankProfile({
@@ -145,6 +225,7 @@ export async function ensureProfile(authUser: AuthUser): Promise<UserProfile> {
     displayName: authUser.displayName,
     photoURL: authUser.photoURL,
     role: authUser.role,
+    approvalStatus: 'approved',
     timestamp,
   });
 
@@ -159,6 +240,43 @@ export async function ensureProfile(authUser: AuthUser): Promise<UserProfile> {
   return { uid: authUser.uid, ...profile };
 }
 
+/** Crea o aprueba el perfil de un usuario tras la autorización de un administrador. */
+export async function approveProfile(input: {
+  uid: string;
+  email: string;
+  displayName?: string | null;
+  phone?: string | null;
+}): Promise<UserProfile> {
+  const ref = users().doc(input.uid);
+  const snap = await ref.get();
+  const timestamp = now();
+
+  if (snap.exists) {
+    const current = { uid: snap.id, ...snap.data() } as UserProfile;
+    const patch: Record<string, unknown> = {
+      approvalStatus: 'approved',
+      updatedAt: timestamp,
+    };
+    if (input.displayName && !current.displayName) patch.displayName = input.displayName;
+    if (input.phone && !current.phone) patch.phone = input.phone;
+    await ref.set(patch, { merge: true });
+    return { ...current, ...(patch as Partial<UserProfile>) };
+  }
+
+  const profile = blankProfile({
+    email: input.email,
+    displayName: input.displayName ?? null,
+    photoURL: null,
+    phone: input.phone ?? null,
+    role: 'user',
+    approvalStatus: 'approved',
+    timestamp,
+  });
+  await ref.set(profile);
+  await stats.trackEvent({ type: 'user_created' });
+  return { uid: input.uid, ...profile };
+}
+
 export async function getProfile(uid: string): Promise<UserProfile> {
   const snap = await users().doc(uid).get();
   if (!snap.exists) throw notFound('Usuario no encontrado.');
@@ -170,8 +288,11 @@ export async function getProfileOrNull(uid: string): Promise<UserProfile | null>
   return snap.exists ? ({ uid: snap.id, ...snap.data() } as UserProfile) : null;
 }
 
-/** Rechaza la operación si la cuenta está bloqueada. */
+/** Rechaza la operación si la cuenta está bloqueada o pendiente de aprobación. */
 export function assertNotBanned(profile: UserProfile): void {
+  if (profile.approvalStatus === 'pending' || profile.approvalStatus === 'rejected') {
+    throw forbidden(NON_GMAIL_APPROVAL_MESSAGE);
+  }
   if (profile.banned) {
     throw failedPrecondition(
       profile.bannedReason

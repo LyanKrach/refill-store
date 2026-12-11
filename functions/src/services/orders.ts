@@ -28,7 +28,7 @@ import {
   notFound,
   paymentRejected,
 } from '../lib/errors';
-import { generateOrderCode, isReservedTestEmail, normalizeReference } from '../lib/ids';
+import { generateOrderCode, isBlockedEmailDomain, normalizeReference } from '../lib/ids';
 import { paginate, type Page } from '../lib/pagination';
 import { describeOrder } from '../lib/orderItem';
 import { checkAmount, round, usdToBs } from '../lib/money';
@@ -355,8 +355,8 @@ export async function createOrder(
   profile: UserProfile,
   input: CreateOrderInput
 ): Promise<Order> {
-  if (isReservedTestEmail(user.email ?? profile.email)) {
-    throw invalidArgument('No se permiten correos de dominios de prueba reservados.');
+  if (isBlockedEmailDomain(user.email ?? profile.email)) {
+    throw invalidArgument('No se permiten correos de dominios de prueba o desechables.');
   }
 
   const config = await getConfig();
@@ -786,8 +786,8 @@ export async function createWalletTopupOrder(
     userAgent: string | null;
   }
 ): Promise<Order> {
-  if (isReservedTestEmail(user.email ?? profile.email)) {
-    throw invalidArgument('No se permiten correos de dominios de prueba reservados.');
+  if (isBlockedEmailDomain(user.email ?? profile.email)) {
+    throw invalidArgument('No se permiten correos de dominios de prueba o desechables.');
   }
 
   usersService.assertNotBanned(profile);

@@ -205,6 +205,51 @@ const mockDb = {
   },
 };
 
+const authUsersMock = new Map();
+let authTokenResolver = async (token) => {
+  throw new Error('Invalid token: ' + token);
+};
+let authUidSeq = 1;
+
+const mockAuth = {
+  verifyIdToken: async (token) => authTokenResolver(token),
+  getUserByEmail: async (email) => {
+    const clean = email.trim().toLowerCase();
+    for (const u of authUsersMock.values()) {
+      if ((u.email || '').toLowerCase() === clean) return { ...u };
+    }
+    const err = new Error('User not found');
+    err.code = 'auth/user-not-found';
+    throw err;
+  },
+  updateUser: async (uid, patch) => {
+    const current = authUsersMock.get(uid) || { uid, email: null, disabled: false };
+    const next = { ...current, ...patch };
+    authUsersMock.set(uid, next);
+    return next;
+  },
+  createUser: async (input) => {
+    const uid = `created-uid-${authUidSeq++}`;
+    const user = {
+      uid,
+      email: input.email,
+      displayName: input.displayName || null,
+      disabled: Boolean(input.disabled),
+    };
+    authUsersMock.set(uid, user);
+    return user;
+  },
+  deleteUser: async (uid) => {
+    if (!authUsersMock.has(uid)) {
+      const err = new Error('User not found');
+      err.code = 'auth/user-not-found';
+      throw err;
+    }
+    authUsersMock.delete(uid);
+  },
+  revokeRefreshTokens: async () => {},
+};
+
 const firebaseModulePath = path.resolve(__dirname, '../lib/config/firebase.js');
 require.cache[firebaseModulePath] = {
   id: firebaseModulePath,
@@ -212,7 +257,7 @@ require.cache[firebaseModulePath] = {
   loaded: true,
   exports: {
     db: mockDb,
-    auth: {},
+    auth: mockAuth,
     storage: {},
     COLLECTIONS: {
       games: 'games',
@@ -233,6 +278,7 @@ require.cache[firebaseModulePath] = {
       modals: 'modals',
       providerOrders: 'providerOrders',
       playerIdCache: 'playerIdCache',
+      registrationRequests: 'registrationRequests',
     },
     CONFIG_DOC_ID: 'app',
     games: () => mockDb.collection('games'),
@@ -251,6 +297,12 @@ require.cache[firebaseModulePath] = {
     modals: () => mockDb.collection('modals'),
     providerOrders: () => mockDb.collection('providerOrders'),
     playerIdCache: () => mockDb.collection('playerIdCache'),
+    registrationRequests: () => mockDb.collection('registrationRequests'),
+    privateSecurityConfigDoc: () => mockDb.collection('privateConfig').doc('security'),
+    privateChatbotConfigDoc: () => mockDb.collection('privateConfig').doc('chatbot'),
+    privateWhatsappSyncConfigDoc: () => mockDb.collection('privateConfig').doc('whatsappSync'),
+    privateCentralOneConfigDoc: () => mockDb.collection('privateConfig').doc('centralOne'),
+    privateCentralOneSyncLockDoc: () => mockDb.collection('privateConfig').doc('centralOneSyncLock'),
     dailyStats: () => mockDb.collection('stats').doc('daily').collection('days'),
     configDoc: () => mockDb.collection('config').doc('app'),
     now: () => Timestamp.now(),
@@ -343,10 +395,12 @@ require.cache[passwordResetPath] = {
 
 const { createApp } = require('../lib/app.js');
 const { clientIp } = require('../lib/lib/http.js');
-const { isReservedTestEmail, normalizeReference } = require('../lib/lib/ids.js');
+const { isReservedTestEmail, isDisposableEmail, isBlockedEmailDomain, normalizeReference } = require('../lib/lib/ids.js');
+const { createIpBlocklistMiddleware, invalidateIpBlocklistCache, matchesBlockedEntry } = require('../lib/middleware/ipBlocklist.js');
 const { signatureIsValid } = require('../lib/routes/webhooks.routes.js');
 const ordersService = require('../lib/services/orders.js');
 const usersService = require('../lib/services/users.js');
+const registrationRequestsService = require('../lib/services/registrationRequests.js');
 
 async function withServer(fn) {
   const app = createApp();
@@ -363,6 +417,10 @@ async function withServer(fn) {
 test('Security hardening suite', async (t) => {
   t.afterEach(() => {
     store.clear();
+    authUsersMock.clear();
+    invalidateIpBlocklistCache();
+    passwordResetCalls = [];
+    dispatchCalls = 0;
     telegramWebhookCalls = 0;
     dispatchCalls = 0;
     passwordResetCalls = [];
@@ -664,5 +722,268 @@ test('Security hardening suite', async (t) => {
       });
       assert.equal(fourth.status, 429);
     });
+  });
+
+  await t.test('6. IP blocklist: bloquea IP exacta y ::ffff: con 403 antes de Auth/rutas y respeta caché de 60s', async () => {
+    assert.equal(matchesBlockedEntry('::ffff:112.121.184.34', '112.121.184.34'), true);
+    assert.equal(matchesBlockedEntry('192.0.2.50', '192.0.2.0/24'), true);
+
+    store.set('privateConfig/security', {
+      blockedIps: ['112.121.184.34'],
+    });
+    invalidateIpBlocklistCache();
+
+    let authCalled = false;
+    authTokenResolver = async () => {
+      authCalled = true;
+      return { uid: 'x', email: 'x@gmail.com', email_verified: true, auth_time: 1 };
+    };
+
+    await withServer(async (baseUrl) => {
+      const blockedDirect = await fetch(`${baseUrl}/api/me`, {
+        headers: {
+          authorization: 'Bearer fake',
+          'x-forwarded-for': '112.121.184.34',
+        },
+      });
+      assert.equal(blockedDirect.status, 403);
+      const b1 = await blockedDirect.json();
+      assert.equal(b1.ok, false);
+      assert.equal(authCalled, false);
+
+      const blockedMapped = await fetch(`${baseUrl}/api/health`, {
+        headers: { 'x-forwarded-for': '::ffff:112.121.184.34' },
+      });
+      assert.equal(blockedMapped.status, 403);
+
+      const allowed = await fetch(`${baseUrl}/api/health`, {
+        headers: { 'x-forwarded-for': '198.51.100.12' },
+      });
+      assert.equal(allowed.status, 200);
+    });
+
+    // Verifica caché de 60s
+    let loads = 0;
+    let fakeNow = 1_000_000;
+    const mw = createIpBlocklistMiddleware({
+      ttlMs: 60_000,
+      nowMs: () => fakeNow,
+      loadBlockedIps: async () => {
+        loads += 1;
+        return ['203.0.113.5'];
+      },
+    });
+    const runMw = (ip) =>
+      new Promise((resolve) => {
+        const res = {
+          statusCode: 200,
+          status(c) { this.statusCode = c; return this; },
+          json(p) { resolve({ status: this.statusCode, body: p, nextCalled: false }); },
+        };
+        mw({ headers: { 'x-forwarded-for': ip }, ip }, res, () => resolve({ status: 200, nextCalled: true }));
+      });
+
+    assert.equal((await runMw('198.51.100.7')).nextCalled, true);
+    assert.equal(loads, 1);
+    fakeNow += 30_000;
+    assert.equal((await runMw('203.0.113.5')).status, 403);
+    assert.equal(loads, 1);
+    fakeNow += 31_000;
+    assert.equal((await runMw('198.51.100.7')).nextCalled, true);
+    assert.equal(loads, 2);
+  });
+
+  await t.test('7. Dominios desechables devuelven 400 directo sin crear solicitud pendiente', async () => {
+    assert.equal(isDisposableEmail('probe@mailinator.com'), true);
+    assert.equal(isDisposableEmail('user@9k3r.com'), true);
+    assert.equal(isBlockedEmailDomain('x@yopmail.com'), true);
+    assert.equal(isBlockedEmailDomain('real@hotmail.com'), false);
+
+    await withServer(async (baseUrl) => {
+      for (const badEmail of ['probe@mailinator.com', 'test@9k3r.com', 'qa@example.com']) {
+        const res = await fetch(`${baseUrl}/api/auth/request-registration`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-forwarded-for': '198.51.100.44',
+          },
+          body: JSON.stringify({ email: badEmail, displayName: 'Probe' }),
+        });
+        assert.equal(res.status, 400);
+      }
+    });
+
+    const reqSnap = await mockDb.collection('registrationRequests').get();
+    assert.equal(reqSnap.size, 0);
+  });
+
+  await t.test('8. Nueva cuenta @gmail.com entra normal; nueva @hotmail.com queda pendiente y devuelve 403 hasta aprobación', async () => {
+    const gmailProfile = await usersService.ensureProfile({
+      uid: 'gmail-new-1',
+      email: 'cliente.nuevo@gmail.com',
+      emailVerified: true,
+      displayName: 'Cliente Gmail',
+      photoURL: null,
+      role: 'user',
+      isAdmin: false,
+      isStaff: false,
+      authTime: 1,
+    });
+    assert.equal(gmailProfile.approvalStatus, 'approved');
+
+    authUsersMock.set('hotmail-new-1', {
+      uid: 'hotmail-new-1',
+      email: 'nuevo@hotmail.com',
+      displayName: 'Nuevo Hotmail',
+      disabled: false,
+    });
+
+    await assert.rejects(
+      () =>
+        usersService.ensureProfile(
+          {
+            uid: 'hotmail-new-1',
+            email: 'nuevo@hotmail.com',
+            emailVerified: false,
+            displayName: 'Nuevo Hotmail',
+            photoURL: null,
+            role: 'user',
+            isAdmin: false,
+            isStaff: false,
+            authTime: 1,
+          },
+          { ip: '198.51.100.55', userAgent: 'TestAgent/1.0' }
+        ),
+      (err) => err && err.status === 403 && err.code === 'forbidden'
+    );
+
+    assert.equal(authUsersMock.get('hotmail-new-1').disabled, true);
+    const pendingDoc = store.get('users/hotmail-new-1');
+    assert.equal(pendingDoc.approvalStatus, 'pending');
+
+    await assert.rejects(
+      () =>
+        ordersService.createOrder(
+          { uid: 'hotmail-new-1', email: 'nuevo@hotmail.com', isStaff: false, isAdmin: false },
+          { uid: 'hotmail-new-1', ...pendingDoc },
+          { gameId: 'g', productId: 'p', playerId: '1', quantity: 1, paymentMethod: 'pagomovil_bdv' }
+        ),
+      (err) => err && err.status === 403 && err.code === 'forbidden'
+    );
+  });
+
+  await t.test('9. Cuenta existente legacy @hotmail.com sin approvalStatus sigue operando normal', async () => {
+    store.set('users/legacy-hotmail', {
+      uid: 'legacy-hotmail',
+      email: 'antiguo@hotmail.com',
+      displayName: 'Cliente Antiguo',
+      photoURL: null,
+      phone: null,
+      role: 'user',
+      banned: false,
+      bannedReason: null,
+      walletBalanceUsd: 5,
+      points: 0,
+      tier: 'bronce',
+      referralCode: 'REF-LEGACY',
+      referredBy: null,
+      referralCount: 0,
+      stats: { totalOrders: 2, completedOrders: 2, totalSpentUsd: 20, lastOrderAt: null },
+      preferences: { notifyEmail: true, notifyOrderUpdates: true },
+      createdAt: Timestamp.now(),
+      updatedAt: Timestamp.now(),
+      lastLoginAt: null,
+    });
+
+    const profile = await usersService.ensureProfile({
+      uid: 'legacy-hotmail',
+      email: 'antiguo@hotmail.com',
+      emailVerified: true,
+      displayName: 'Cliente Antiguo',
+      photoURL: null,
+      role: 'user',
+      isAdmin: false,
+      isStaff: false,
+      authTime: 1,
+    });
+    assert.equal(profile.uid, 'legacy-hotmail');
+    assert.equal(profile.approvalStatus, undefined);
+    usersService.assertNotBanned(profile);
+  });
+
+  await t.test('10. Admin Aprobar habilita cuenta y Rechazar + Bloquear IP añade IP a blockedIps', async () => {
+    const adminUser = {
+      uid: 'admin-1',
+      email: 'admin@gmail.com',
+      emailVerified: true,
+      displayName: 'Admin',
+      photoURL: null,
+      role: 'admin',
+      isAdmin: true,
+      isStaff: true,
+      authTime: 1,
+    };
+
+    // Caso A: solicitud web aprobada por admin
+    const reqA = await registrationRequestsService.submitRegistrationRequest({
+      email: 'corporativo@outlook.com',
+      displayName: 'Usuario Outlook',
+      phone: '04121234567',
+      ip: '198.51.100.70',
+      userAgent: 'Mozilla/5.0',
+    });
+    assert.equal(reqA.status, 'pending');
+
+    const approved = await registrationRequestsService.approveRegistrationRequest(
+      reqA.id,
+      adminUser,
+      '198.51.100.1'
+    );
+    assert.equal(approved.request.status, 'approved');
+    assert.equal(authUsersMock.get(approved.uid).disabled, false);
+    assert.equal(store.get(`users/${approved.uid}`).approvalStatus, 'approved');
+    assert.ok(passwordResetCalls.includes('corporativo@outlook.com'));
+
+    // Caso B: bypass rechazado con blockIp=true
+    authUsersMock.set('bypass-uid', {
+      uid: 'bypass-uid',
+      email: 'sospechoso@yahoo.com',
+      displayName: 'Sospechoso',
+      disabled: false,
+    });
+    await assert.rejects(
+      () =>
+        usersService.ensureProfile(
+          {
+            uid: 'bypass-uid',
+            email: 'sospechoso@yahoo.com',
+            emailVerified: false,
+            displayName: 'Sospechoso',
+            photoURL: null,
+            role: 'user',
+            isAdmin: false,
+            isStaff: false,
+            authTime: 1,
+          },
+          { ip: '203.0.113.88', userAgent: 'curl/8.5.0' }
+        ),
+      (err) => err && err.status === 403
+    );
+
+    const pendingList = await registrationRequestsService.listRegistrationRequests({ status: 'pending' });
+    const reqB = pendingList.requests.find((r) => r.email === 'sospechoso@yahoo.com');
+    assert.ok(reqB);
+
+    const rejected = await registrationRequestsService.rejectRegistrationRequest(
+      reqB.id,
+      adminUser,
+      { blockIp: true },
+      '198.51.100.1'
+    );
+    assert.equal(rejected.request.status, 'rejected');
+    assert.equal(rejected.blockedIp, '203.0.113.88');
+    assert.equal(authUsersMock.has('bypass-uid'), false);
+    const secDoc = store.get('privateConfig/security');
+    assert.ok(secDoc.blockedIps.includes('203.0.113.88'));
   });
 });

@@ -728,6 +728,8 @@ export type UserTier =
   | 'rubi'
   | 'diamante';
 
+export type ApprovalStatus = 'approved' | 'pending' | 'rejected';
+
 export interface UserProfile {
   uid: string;
   email: string | null;
@@ -737,6 +739,11 @@ export interface UserProfile {
   role: UserRole;
   banned: boolean;
   bannedReason: string | null;
+  /**
+   * Estado de aprobación para cuentas nuevas cuyo correo no es `@gmail.com`.
+   * Si está ausente en cuentas existentes/legacy se considera aprobado.
+   */
+  approvalStatus?: ApprovalStatus;
   /** Saldo a favor en USD (reembolsos, promociones). */
   walletBalanceUsd: number;
   points: number;
@@ -757,6 +764,23 @@ export interface UserProfile {
   createdAt: TimestampLike;
   updatedAt: TimestampLike;
   lastLoginAt: TimestampLike | null;
+}
+
+export interface RegistrationRequest {
+  id: string;
+  email: string;
+  displayName: string | null;
+  phone: string | null;
+  uid: string | null;
+  source: 'web_form' | 'auth_bypass';
+  ip: string | null;
+  userAgent: string | null;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewedBy: string | null;
+  reviewedAt: TimestampLike | null;
+  blockedIp: string | null;
+  createdAt: TimestampLike;
+  updatedAt: TimestampLike;
 }
 
 /** ID de jugador guardado por el usuario (`users/{uid}/playerIds/{id}`). */

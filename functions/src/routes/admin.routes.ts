@@ -33,6 +33,7 @@ import { requireAuth, requireStaff, requireAdmin, currentUser } from '../middlew
 import { rateLimit } from '../middleware/rateLimit';
 import * as ordersService from '../services/orders';
 import * as usersService from '../services/users';
+import * as registrationRequestsService from '../services/registrationRequests';
 import * as catalog from '../services/catalog';
 import * as couponsService from '../services/coupons';
 import * as creatorsService from '../services/creators';
@@ -1670,6 +1671,64 @@ adminRouter.post(
     });
 
     ok(res, { sent: true });
+  })
+);
+
+// ===========================================================================
+// Solicitudes de registro (cuentas no @gmail.com)
+// ===========================================================================
+
+adminRouter.get(
+  '/registration-requests',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const query = parseQuery(
+      req,
+      z.object({
+        status: z.enum(['pending', 'approved', 'rejected', 'all']).default('pending'),
+      })
+    );
+    const result = await registrationRequestsService.listRegistrationRequests({
+      status: query.status,
+    });
+    ok(res, result);
+  })
+);
+
+adminRouter.post(
+  '/registration-requests/:id/approve',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const { id } = parseParams(req, idParam);
+    const admin = currentUser(req);
+    const result = await registrationRequestsService.approveRegistrationRequest(
+      id,
+      admin,
+      clientIp(req)
+    );
+    ok(res, result);
+  })
+);
+
+adminRouter.post(
+  '/registration-requests/:id/reject',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const { id } = parseParams(req, idParam);
+    const body = parseBody(
+      req,
+      z.object({
+        blockIp: z.boolean().default(false),
+      })
+    );
+    const admin = currentUser(req);
+    const result = await registrationRequestsService.rejectRegistrationRequest(
+      id,
+      admin,
+      { blockIp: body.blockIp },
+      clientIp(req)
+    );
+    ok(res, result);
   })
 );
 

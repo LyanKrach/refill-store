@@ -105,4 +105,6 @@ export const ACTIONS = {
   BANK_LEDGER_WITHDRAWAL_CREATED: 'bank_ledger.withdrawal.created',
   BANK_LEDGER_WITHDRAWAL_DELETED: 'bank_ledger.withdrawal.deleted',
   BANK_LEDGER_BCV_RATE_UPDATED: 'bank_ledger.bcv_rate.updated',
+  REGISTRATION_APPROVED: 'registration.approved',
+  REGISTRATION_REJECTED: 'registration.rejected',
 } as const;

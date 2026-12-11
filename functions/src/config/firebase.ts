@@ -61,6 +61,8 @@ export const COLLECTIONS = {
   bankLedger: 'bankLedger',
   /** Histórico diario de tasa oficial pura del BCV (clave YYYY-MM-DD en America/Caracas). */
   bcvRates: 'bcvRates',
+  /** Solicitudes de registro de cuentas con correo distinto a @gmail.com. */
+  registrationRequests: 'registrationRequests',
 } as const;
 
 export const CONFIG_DOC_ID = 'app';
@@ -86,7 +88,10 @@ export const providerWebhookEvents = () => db.collection(COLLECTIONS.providerWeb
 export const providerSync = () => db.collection(COLLECTIONS.providerSync);
 export const bankLedger = () => db.collection(COLLECTIONS.bankLedger);
 export const bcvRates = () => db.collection(COLLECTIONS.bcvRates);
+export const registrationRequests = () => db.collection(COLLECTIONS.registrationRequests);
 export const configDoc = () => db.collection(COLLECTIONS.config).doc(CONFIG_DOC_ID);
+/** Configuración privada que no se expone por las reglas públicas de Firestore. */
+export const privateSecurityConfigDoc = () => db.collection('privateConfig').doc('security');
 /** Configuración privada que no se expone por las reglas públicas de Firestore. */
 export const privateChatbotConfigDoc = () => db.collection('privateConfig').doc('chatbot');
 export const privateWhatsappSyncConfigDoc = () => db.collection('privateConfig').doc('whatsappSync');

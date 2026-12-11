@@ -2,11 +2,12 @@ import { createHash } from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { users } from '../config/firebase';
-import { asyncHandler, clientIp, ok, parseBody } from '../lib/http';
+import { asyncHandler, clientIp, ok, parseBody, userAgent } from '../lib/http';
 import { log } from '../lib/logger';
 import { maskEmail, normalizePhone } from '../lib/phone';
 import { rateLimit } from '../middleware/rateLimit';
 import { sendPasswordReset } from '../services/passwordReset';
+import { submitRegistrationRequest } from '../services/registrationRequests';
 
 export const authRouter = Router();
 
@@ -146,5 +147,45 @@ authRouter.post(
     ok(res, {
       message: 'Si la cuenta existe, recibirás instrucciones para restablecer la contraseña.',
     });
+  })
+);
+
+const requestRegistrationSchema = z.object({
+  email: z.string().trim().email('Correo electrónico inválido.').max(254),
+  displayName: z.string().trim().min(2, 'Nombre demasiado corto.').max(60).optional(),
+  phone: z.string().trim().max(30).optional().nullable(),
+});
+
+const registrationRequestByIp = rateLimit({
+  name: 'registration_request_ip',
+  max: 3,
+  windowSeconds: 3600,
+  keyResolver: (req) => clientIp(req) ?? 'anon',
+  message: 'Demasiadas solicitudes de registro desde esta conexión. Intenta más tarde.',
+});
+
+authRouter.post(
+  '/request-registration',
+  registrationRequestByIp,
+  asyncHandler(async (req, res) => {
+    const body = parseBody(req, requestRegistrationSchema);
+    const request = await submitRegistrationRequest({
+      email: body.email,
+      displayName: body.displayName ?? null,
+      phone: body.phone ?? null,
+      ip: clientIp(req),
+      userAgent: userAgent(req),
+    });
+
+    ok(
+      res,
+      {
+        requestId: request.id,
+        status: request.status,
+        message:
+          'Las cuentas que no son @gmail.com requieren aprobación del administrador. Te avisaremos por correo cuando sea aprobada.',
+      },
+      201
+    );
   })
 );

@@ -58,6 +58,10 @@ export function AuthCard({ onSuccess, isModal = false }: AuthCardProps) {
   const [name, setName] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [pendingNotice, setPendingNotice] = useState<string | null>(null);
+
+  const isGmailRegister =
+    mode === 'register' && email.trim().toLowerCase().endsWith('@gmail.com');
 
   const isLoginValid =
     mode === 'login' &&
@@ -66,9 +70,9 @@ export function AuthCard({ onSuccess, isModal = false }: AuthCardProps) {
 
   const isRegisterValid =
     mode === 'register' &&
-    password.length >= 6 &&
     email.includes('@') &&
-    name.trim().length >= 2;
+    name.trim().length >= 2 &&
+    (!isGmailRegister || password.length >= 6);
 
   const canSubmit = isLoginValid || isRegisterValid;
 
@@ -114,6 +118,21 @@ export function AuthCard({ onSuccess, isModal = false }: AuthCardProps) {
             toast.error('Este número de teléfono ya está registrado en otra cuenta.');
             return;
           }
+        }
+
+        if (!cleanEmail.toLowerCase().endsWith('@gmail.com')) {
+          const res = await api.post<{ requestId: string; status: string; message: string }>(
+            '/auth/request-registration',
+            {
+              email: cleanEmail,
+              displayName: name.trim(),
+              phone: normalizedRegisterPhone ?? null,
+            },
+            { anonymous: true }
+          );
+          setPendingNotice(res.message);
+          toast.success('Solicitud enviada para aprobación del administrador.');
+          return;
         }
 
         await registerWithEmail(cleanEmail, password, name, normalizedRegisterPhone);
@@ -267,33 +286,47 @@ export function AuthCard({ onSuccess, isModal = false }: AuthCardProps) {
               autoComplete="tel"
               hint="Para acceder o recuperar tu cuenta sin usar SMS."
             />
+
+            {email.trim().includes('@') && !isGmailRegister && (
+              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                Las cuentas que no son <span className="font-semibold">@gmail.com</span> requieren aprobación del administrador. Te avisaremos por correo cuando sea aprobada.
+              </div>
+            )}
           </>
         )}
 
-        <Input
-          label="Contraseña"
-          type={showPassword ? 'text' : 'password'}
-          value={password}
-          onChange={(event) => setPassword(event.target.value)}
-          placeholder="••••••••"
-          leftIcon={<Lock className="h-4 w-4" aria-hidden />}
-          autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-          hint={mode === 'register' ? 'Mínimo 6 caracteres.' : undefined}
-          rightSlot={
-            <button
-              type="button"
-              onClick={() => setShowPassword((current) => !current)}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition hover:text-white"
-              aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
-            >
-              {showPassword ? (
-                <EyeOff className="h-4 w-4" aria-hidden />
-              ) : (
-                <Eye className="h-4 w-4" aria-hidden />
-              )}
-            </button>
-          }
-        />
+        {(mode === 'login' || isGmailRegister) && (
+          <Input
+            label="Contraseña"
+            type={showPassword ? 'text' : 'password'}
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+            placeholder="••••••••"
+            leftIcon={<Lock className="h-4 w-4" aria-hidden />}
+            autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+            hint={mode === 'register' ? 'Mínimo 6 caracteres.' : undefined}
+            rightSlot={
+              <button
+                type="button"
+                onClick={() => setShowPassword((current) => !current)}
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition hover:text-white"
+                aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+              >
+                {showPassword ? (
+                  <EyeOff className="h-4 w-4" aria-hidden />
+                ) : (
+                  <Eye className="h-4 w-4" aria-hidden />
+                )}
+              </button>
+            }
+          />
+        )}
+
+        {pendingNotice && mode === 'register' && (
+          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2.5 text-xs text-emerald-200">
+            {pendingNotice}
+          </div>
+        )}
 
         <Button
           type="submit"
@@ -302,7 +335,11 @@ export function AuthCard({ onSuccess, isModal = false }: AuthCardProps) {
           loading={busy}
           disabled={!canSubmit}
         >
-          {mode === 'login' ? 'Entrar' : 'Crear cuenta'}
+          {mode === 'login'
+            ? 'Entrar'
+            : isGmailRegister
+              ? 'Crear cuenta'
+              : 'Solicitar aprobación'}
         </Button>
       </form>
 
@@ -310,6 +347,7 @@ export function AuthCard({ onSuccess, isModal = false }: AuthCardProps) {
         <button
           type="button"
           onClick={() => {
+            setPendingNotice(null);
             if (mode === 'login') {
               if (identifier.includes('@')) setEmail(identifier);
               else if (identifier.trim()) setPhone(identifier);

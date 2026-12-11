@@ -470,6 +470,8 @@ export type UserTier =
   | 'rubi'
   | 'diamante';
 
+export type ApprovalStatus = 'approved' | 'pending' | 'rejected';
+
 export interface UserProfile {
   uid: string;
   email: string | null;
@@ -479,6 +481,7 @@ export interface UserProfile {
   role: UserRole;
   banned: boolean;
   bannedReason: string | null;
+  approvalStatus?: ApprovalStatus;
   walletBalanceUsd: number;
   points: number;
   tier: UserTier;
@@ -498,6 +501,23 @@ export interface UserProfile {
   createdAt: TimestampLike;
   updatedAt: TimestampLike;
   lastLoginAt: TimestampLike;
+}
+
+export interface RegistrationRequest {
+  id: string;
+  email: string;
+  displayName: string | null;
+  phone: string | null;
+  uid: string | null;
+  source: 'web_form' | 'auth_bypass';
+  ip: string | null;
+  userAgent: string | null;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewedBy: string | null;
+  reviewedAt: TimestampLike;
+  blockedIp: string | null;
+  createdAt: TimestampLike;
+  updatedAt: TimestampLike;
 }
 
 export interface SavedPlayerId {
