@@ -716,7 +716,7 @@ function EmailVerificationBanner() {
       await resendVerificationEmail();
       toast.success('Correo de verificación reenviado. Revisa tu bandeja o spam.');
     } catch (error) {
-      toast.error(authErrorMessage(error));
+      toast.error(error instanceof Error ? error.message : authErrorMessage(error));
     } finally {
       setResending(false);
     }

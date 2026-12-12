@@ -26,7 +26,6 @@ import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   updateProfile,
-  sendEmailVerification,
   signOut as firebaseSignOut,
   type User,
 } from 'firebase/auth';
@@ -53,7 +52,12 @@ interface AuthContextValue {
   profileLoading: boolean;
   signInWithGoogle: () => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
-  registerWithEmail: (email: string, password: string, name: string, phone?: string) => Promise<void>;
+  registerWithEmail: (
+    email: string,
+    password: string,
+    name: string,
+    phone?: string
+  ) => Promise<{ verificationSent: boolean; verificationError?: string }>;
   resetPassword: (identifier: string) => Promise<{ message: string; maskedEmail: string | null }>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
@@ -201,19 +205,35 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const registerWithEmail = useCallback(
-    async (email: string, password: string, name: string, phone?: string) => {
+    async (
+      email: string,
+      password: string,
+      name: string,
+      phone?: string
+    ): Promise<{ verificationSent: boolean; verificationError?: string }> => {
       setSigningIn(true);
       try {
         const credential = await createUserWithEmailAndPassword(auth, email.trim(), password);
         if (name.trim()) {
           await updateProfile(credential.user, { displayName: name.trim() });
         }
-        await sendEmailVerification(credential.user).catch(() => undefined);
         if (phone && phone.trim()) {
           const normalized = normalizePhone(phone);
           if (normalized) {
             await api.patch('/me', { phone: normalized }).catch(() => undefined);
           }
+        }
+        try {
+          await api.post('/auth/send-verification-email', {});
+          return { verificationSent: true };
+        } catch (error) {
+          return {
+            verificationSent: false,
+            verificationError:
+              error instanceof Error
+                ? error.message
+                : 'No pudimos enviar el correo de verificación. Usa el botón de reenviar.',
+          };
         }
       } finally {
         setSigningIn(false);
@@ -253,7 +273,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const resendVerificationEmail = useCallback(async () => {
     if (!auth.currentUser) return;
-    await sendEmailVerification(auth.currentUser);
+    await api.post('/auth/send-verification-email', {});
   }, []);
 
   const checkEmailVerification = useCallback(async (): Promise<boolean> => {

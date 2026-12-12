@@ -7,7 +7,7 @@
  */
 import { FieldValue } from 'firebase-admin/firestore';
 import { auth, db, users, registrationRequests, now } from '../config/firebase';
-import { generateReferralCode, isBlockedEmailDomain, isGmailEmail } from '../lib/ids';
+import { generateReferralCode, isBlockedEmailDomain, isGmailEmail, isOwnReservedEmail } from '../lib/ids';
 import { emailNotVerified, failedPrecondition, forbidden, invalidArgument, notFound } from '../lib/errors';
 import { log } from '../lib/logger';
 import { round } from '../lib/money';
@@ -159,8 +159,11 @@ export async function ensureProfile(
     return { ...profile, ...(patch as Partial<UserProfile>) };
   }
 
-  if (isBlockedEmailDomain(authUser.email)) {
-    throw invalidArgument('No se permiten correos de dominios de prueba o desechables.');
+  if (
+    isBlockedEmailDomain(authUser.email) ||
+    (!authUser.isAdmin && !authUser.isStaff && isOwnReservedEmail(authUser.email))
+  ) {
+    throw invalidArgument('No se permiten correos de dominios de prueba, desechables o reservados.');
   }
 
   const needsEmailVerification =

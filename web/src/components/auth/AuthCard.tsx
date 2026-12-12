@@ -135,8 +135,15 @@ export function AuthCard({ onSuccess, isModal = false }: AuthCardProps) {
           return;
         }
 
-        await registerWithEmail(cleanEmail, password, name, normalizedRegisterPhone);
-        toast.success('Cuenta creada. Revisa tu correo y haz clic en el enlace de verificación para poder comprar.');
+        const reg = await registerWithEmail(cleanEmail, password, name, normalizedRegisterPhone);
+        if (reg.verificationSent) {
+          toast.success('Cuenta creada. Te enviamos un correo de verificación a tu bandeja.');
+        } else {
+          toast.error(
+            reg.verificationError ||
+              'Cuenta creada, pero no pudimos enviar el correo de verificación. Usa el botón de reenviar en la barra superior.'
+          );
+        }
         onSuccess?.();
       }
     } catch (error) {

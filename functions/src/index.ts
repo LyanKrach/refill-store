@@ -19,6 +19,7 @@ import {
   FAZERCARDS_API_KEY,
   GMAIL_APP_PASSWORD,
   INEFABLE_API_KEY,
+  MAILTRAP_SMTP_PASS,
   PABILO_API_KEY,
   REGION,
   RESEND_API_KEY,
@@ -84,6 +85,7 @@ export const expireOrders = onSchedule(
       CENTRAL_ONE_API_KEY,
       TELEGRAM_BOT_TOKEN,
       RESEND_API_KEY,
+      MAILTRAP_SMTP_PASS,
       GMAIL_APP_PASSWORD,
     ],
   },
@@ -107,7 +109,7 @@ export const sendWinbackEmails = onSchedule(
     schedule: 'every day 11:00',
     timeZone: STORE_TIMEZONE,
     timeoutSeconds: 300,
-    secrets: [RESEND_API_KEY, GMAIL_APP_PASSWORD],
+    secrets: [RESEND_API_KEY, MAILTRAP_SMTP_PASS, GMAIL_APP_PASSWORD],
   },
   async () => {
     await runWinbackEmails();
@@ -134,6 +136,7 @@ export const resolveDispatches = onSchedule(
       CENTRAL_ONE_API_KEY,
       TELEGRAM_BOT_TOKEN,
       RESEND_API_KEY,
+      MAILTRAP_SMTP_PASS,
       GMAIL_APP_PASSWORD,
     ],
   },

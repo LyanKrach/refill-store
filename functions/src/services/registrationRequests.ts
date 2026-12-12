@@ -7,7 +7,7 @@
  */
 import { auth, now, registrationRequests, users } from '../config/firebase';
 import { AppError, failedPrecondition, invalidArgument, notFound } from '../lib/errors';
-import { isBlockedEmailDomain, isGmailEmail } from '../lib/ids';
+import { isBlockedEmailDomain, isGmailEmail, isOwnReservedEmail } from '../lib/ids';
 import { log } from '../lib/logger';
 import { normalizePhone } from '../lib/phone';
 import type { AuthUser } from '../middleware/auth';
@@ -42,8 +42,8 @@ export async function submitRegistrationRequest(
   if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
     throw invalidArgument('El correo electrónico no tiene un formato válido.');
   }
-  if (isBlockedEmailDomain(cleanEmail)) {
-    throw invalidArgument('No se permiten correos de dominios de prueba o desechables.');
+  if (isBlockedEmailDomain(cleanEmail) || isOwnReservedEmail(cleanEmail)) {
+    throw invalidArgument('No se permiten correos de dominios de prueba, desechables o reservados.');
   }
   if (isGmailEmail(cleanEmail)) {
     throw invalidArgument('Las cuentas @gmail.com se registran directamente sin aprobación.');

@@ -1,13 +1,17 @@
 import { createHash } from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
-import { users } from '../config/firebase';
+import { auth, users } from '../config/firebase';
+import { failedPrecondition, invalidArgument, providerError } from '../lib/errors';
 import { asyncHandler, clientIp, ok, parseBody, userAgent } from '../lib/http';
 import { log } from '../lib/logger';
 import { maskEmail, normalizePhone } from '../lib/phone';
+import { currentUser, requireAuth } from '../middleware/auth';
 import { rateLimit } from '../middleware/rateLimit';
+import { sendVerificationEmail } from '../services/emailVerification';
 import { sendPasswordReset } from '../services/passwordReset';
 import { submitRegistrationRequest } from '../services/registrationRequests';
+import * as usersService from '../services/users';
 
 export const authRouter = Router();
 
@@ -187,5 +191,64 @@ authRouter.post(
       },
       201
     );
+  })
+);
+
+const verificationEmailByUid = rateLimit({
+  name: 'verify_email_uid',
+  max: 3,
+  windowSeconds: 1800,
+  keyResolver: (req) => req.user?.uid ?? clientIp(req) ?? 'anon',
+  message: 'Ya enviamos varios correos de verificación. Revisa tu bandeja o espera unos minutos.',
+});
+
+const verificationEmailByIp = rateLimit({
+  name: 'verify_email_ip',
+  max: 3,
+  windowSeconds: 1800,
+  keyResolver: (req) => clientIp(req) ?? 'anon',
+  message: 'Demasiados envíos de verificación desde esta conexión. Espera unos minutos.',
+});
+
+authRouter.post(
+  '/send-verification-email',
+  requireAuth,
+  verificationEmailByUid,
+  verificationEmailByIp,
+  asyncHandler(async (req, res) => {
+    const user = currentUser(req);
+    if (!user.email) {
+      throw invalidArgument('Tu cuenta no tiene un correo electrónico asociado.');
+    }
+
+    const profile = await usersService.ensureProfile(user, {
+      ip: clientIp(req),
+      userAgent: userAgent(req),
+    });
+
+    if (user.emailVerified === true || profile.requireEmailVerification !== true) {
+      throw failedPrecondition('Tu correo electrónico ya está verificado.');
+    }
+
+    const authRecord = await auth.getUser(user.uid).catch(() => null);
+    if (authRecord?.emailVerified === true) {
+      await users()
+        .doc(user.uid)
+        .set({ requireEmailVerification: false }, { merge: true })
+        .catch(() => undefined);
+      throw failedPrecondition('Tu correo electrónico ya está verificado.');
+    }
+
+    const result = await sendVerificationEmail(user.email, req.get('origin'));
+    if (!result.sent) {
+      throw providerError(
+        'No pudimos enviar el correo de verificación en este momento. Intenta de nuevo en unos minutos.'
+      );
+    }
+
+    ok(res, {
+      sent: true,
+      message: 'Correo de verificación enviado. Revisa tu bandeja o carpeta de spam.',
+    });
   })
 );

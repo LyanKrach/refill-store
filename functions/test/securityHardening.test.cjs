@@ -254,6 +254,8 @@ const mockAuth = {
     }
     authUsersMock.delete(uid);
   },
+  generateEmailVerificationLink: async (email) =>
+    `https://refill-e254f.firebaseapp.com/__/auth/action?mode=verifyEmail&oobCode=test-oob-code&apiKey=test-api-key&email=${encodeURIComponent(email)}`,
   revokeRefreshTokens: async () => {},
 };
 
@@ -387,6 +389,28 @@ require.cache[bankLedgerPath] = {
   exports: { recordInflow: async () => {} },
 };
 
+let emailSendCalls = [];
+const emailServicePath = path.resolve(__dirname, '../lib/services/email.js');
+require.cache[emailServicePath] = {
+  id: emailServicePath,
+  filename: emailServicePath,
+  loaded: true,
+  exports: {
+    SALES_FROM: 'Refill Store <ventas@recargasrefillstore.com>',
+    SUPPORT_FROM: 'Refill Store <soporte@recargasrefillstore.com>',
+    ADMIN_EMAIL: 'soporterefillstore@gmail.com',
+    DEFAULT_REPLY_TO: 'soporte@recargasrefillstore.com',
+    resolveVerifiedFrom: (from) => (String(from || '').includes('soporte@') ? 'Refill Store <soporte@recargasrefillstore.com>' : 'Refill Store <ventas@recargasrefillstore.com>'),
+    isEmailConfigured: () => true,
+    verifyConnection: async () => ({ ok: true, message: null }),
+    resetEmailTransportCache: () => {},
+    send: async (message) => {
+      emailSendCalls.push(message);
+      return { sent: true, reason: null, messageId: `msg-test-${emailSendCalls.length}`, provider: 'resend', fallbackUsed: false };
+    },
+  },
+};
+
 let passwordResetCalls = [];
 const passwordResetPath = path.resolve(__dirname, '../lib/services/passwordReset.js');
 require.cache[passwordResetPath] = {
@@ -402,7 +426,7 @@ require.cache[passwordResetPath] = {
 
 const { createApp } = require('../lib/app.js');
 const { clientIp } = require('../lib/lib/http.js');
-const { isReservedTestEmail, isDisposableEmail, isBlockedEmailDomain, normalizeReference } = require('../lib/lib/ids.js');
+const { isReservedTestEmail, isDisposableEmail, isBlockedEmailDomain, isOwnReservedEmail, normalizeReference } = require('../lib/lib/ids.js');
 const { createIpBlocklistMiddleware, invalidateIpBlocklistCache, matchesBlockedEntry } = require('../lib/middleware/ipBlocklist.js');
 const { signatureIsValid } = require('../lib/routes/webhooks.routes.js');
 const ordersService = require('../lib/services/orders.js');
@@ -427,6 +451,7 @@ test('Security hardening suite', async (t) => {
     authUsersMock.clear();
     invalidateIpBlocklistCache();
     passwordResetCalls = [];
+    emailSendCalls = [];
     dispatchCalls = 0;
     telegramWebhookCalls = 0;
     dispatchCalls = 0;
@@ -1180,5 +1205,121 @@ test('Security hardening suite', async (t) => {
       if (prevSecret === undefined) delete process.env.SYNC_SECRET_KEY;
       else process.env.SYNC_SECRET_KEY = prevSecret;
     }
+  });
+
+  await t.test('14. Bloquea @recargasrefillstore.com (incluyendo +admin y subdominios) con 400 en registro público y ensureProfile', async () => {
+    assert.equal(isOwnReservedEmail('soporte+admin@recargasrefillstore.com'), true);
+    assert.equal(isOwnReservedEmail('test@sub.recargasrefillstore.com'), true);
+    assert.equal(isOwnReservedEmail('cliente@gmail.com'), false);
+
+    await withServer(async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/auth/request-registration`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-forwarded-for': '198.51.100.77',
+        },
+        body: JSON.stringify({
+          email: 'soporte+admin@recargasrefillstore.com',
+          displayName: 'Impostor',
+        }),
+      });
+      assert.equal(res.status, 400);
+    });
+
+    await assert.rejects(
+      () =>
+        usersService.ensureProfile({
+          uid: 'own-domain-bypass',
+          email: 'soporte+admin@recargasrefillstore.com',
+          emailVerified: false,
+          displayName: 'Impostor',
+          photoURL: null,
+          role: 'user',
+          isAdmin: false,
+          isStaff: false,
+          authTime: 1,
+        }),
+      (err) => err && err.status === 400 && err.code === 'invalid_argument'
+    );
+  });
+
+  await t.test('15. POST /api/auth/send-verification-email usa mailer propio, aplica rate-limit (3/30m -> 429) y rechaza cuentas verificadas (409)', async () => {
+    authUsersMock.set('verif-uid-1', {
+      uid: 'verif-uid-1',
+      email: 'verif.nuevo@gmail.com',
+      emailVerified: false,
+      disabled: false,
+    });
+    authUsersMock.set('verif-uid-2', {
+      uid: 'verif-uid-2',
+      email: 'ya.verificado@gmail.com',
+      emailVerified: true,
+      disabled: false,
+    });
+
+    let currentUid = 'verif-uid-1';
+    authTokenResolver = async () => {
+      const rec = authUsersMock.get(currentUid);
+      return {
+        uid: rec.uid,
+        email: rec.email,
+        email_verified: rec.emailVerified,
+        auth_time: 1,
+      };
+    };
+
+    await withServer(async (baseUrl) => {
+      // users/verif-uid-1 aún NO existe antes del primer POST /send-verification-email
+      assert.equal(store.has('users/verif-uid-1'), false);
+
+      // 3 envíos permitidos en ventana de 30m
+      for (let i = 0; i < 3; i += 1) {
+        const res = await fetch(`${baseUrl}/api/auth/send-verification-email`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: 'Bearer tok',
+            'x-forwarded-for': '198.51.100.88',
+          },
+          body: JSON.stringify({}),
+        });
+        assert.equal(res.status, 200);
+      }
+
+      assert.equal(store.has('users/verif-uid-1'), true);
+      assert.equal(store.get('users/verif-uid-1').requireEmailVerification, true);
+
+      const verifEmails = emailSendCalls.filter((m) => m.subject === 'Verifica tu correo en Refill Store');
+      assert.equal(verifEmails.length, 3);
+      assert.equal(verifEmails[0].to, 'verif.nuevo@gmail.com');
+      assert.equal(verifEmails[0].subject, 'Verifica tu correo en Refill Store');
+      assert.ok(verifEmails[0].html.includes('https://recargasrefillstore.com/auth/action?mode=verifyEmail'));
+
+      // 4to intento excede rate-limit (429)
+      const fourth = await fetch(`${baseUrl}/api/auth/send-verification-email`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: 'Bearer tok',
+          'x-forwarded-for': '198.51.100.88',
+        },
+        body: JSON.stringify({}),
+      });
+      assert.equal(fourth.status, 429);
+
+      // Cuenta ya verificada recibe 409 desde otra IP
+      currentUid = 'verif-uid-2';
+      const verifiedRes = await fetch(`${baseUrl}/api/auth/send-verification-email`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: 'Bearer tok',
+          'x-forwarded-for': '198.51.100.89',
+        },
+        body: JSON.stringify({}),
+      });
+      assert.equal(verifiedRes.status, 409);
+    });
   });
 });

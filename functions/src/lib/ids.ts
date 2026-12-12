@@ -114,6 +114,22 @@ export function isBlockedEmailDomain(email: string | null | undefined): boolean 
   return isReservedTestEmail(email) || isDisposableEmail(email);
 }
 
+const OWN_RESERVED_DOMAINS = new Set(['recargasrefillstore.com']);
+
+/**
+ * Detecta intentos de registro público usando el dominio oficial de Refill Store
+ * (o sus subdominios) para evitar suplantación (`soporte+admin@...`).
+ */
+export function isOwnReservedEmail(email: string | null | undefined): boolean {
+  const domain = extractEmailDomain(email);
+  if (!domain) return false;
+  if (OWN_RESERVED_DOMAINS.has(domain)) return true;
+  for (const own of OWN_RESERVED_DOMAINS) {
+    if (domain.endsWith(`.${own}`)) return true;
+  }
+  return false;
+}
+
 /** Verifica si el correo pertenece exactamente a `@gmail.com`. */
 export function isGmailEmail(email: string | null | undefined): boolean {
   return extractEmailDomain(email) === 'gmail.com';

@@ -87,6 +87,14 @@ export const TELEGRAM_SUPPORT_WEBHOOK_SECRET = defineSecret('TELEGRAM_SUPPORT_WE
 export const RESEND_API_KEY = defineSecret('RESEND_API_KEY');
 
 /**
+ * Token/Password SMTP de Mailtrap (`live.smtp.mailtrap.io`) para envíos masivos
+ * y failover automático junto a Resend.
+ *
+ *   firebase functions:secrets:set MAILTRAP_SMTP_PASS
+ */
+export const MAILTRAP_SMTP_PASS = defineSecret('MAILTRAP_SMTP_PASS');
+
+/**
  * Contraseña de aplicación de Gmail (legado).
  *
  *   firebase functions:secrets:set GMAIL_APP_PASSWORD
@@ -132,6 +140,7 @@ export const API_SECRETS = [
   SETUP_TOKEN,
   TELEGRAM_BOT_TOKEN,
   RESEND_API_KEY,
+  MAILTRAP_SMTP_PASS,
   GMAIL_APP_PASSWORD,
   INEFABLE_WEBHOOK_SECRET,
   INEFABLE_WEBHOOK_TOKEN,

@@ -99,7 +99,10 @@ export async function sendWelcomeEmail(email: string, name?: string | null): Pro
     if (config.email?.enabled === false) return;
 
     const rendered = render(email, name, config);
-    const result = await send({ to: email, from: SUPPORT_FROM, replyTo: SUPPORT_EMAIL, ...rendered });
+    const result = await send(
+      { to: email, from: SUPPORT_FROM, replyTo: SUPPORT_EMAIL, ...rendered },
+      { channel: 'bulk' }
+    );
     if (!result.sent) {
       log.warn('No se pudo entregar correo de bienvenida', { email, reason: result.reason });
     } else {
