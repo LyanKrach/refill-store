@@ -128,13 +128,24 @@ function isTrustedProxyIp(ip: string): boolean {
   );
 }
 
+function readHeaderIp(req: Request, headerName: string): string | null {
+  const raw = req.headers[headerName];
+  const value = typeof raw === 'string' ? raw : Array.isArray(raw) ? raw[0] : '';
+  if (!value) return null;
+  const first = value.split(',')[0] ?? '';
+  const clean = normalizeIpToken(first);
+  return clean || null;
+}
+
 /**
- * IP real del cliente detrás de Cloud Run / Firebase Hosting.
+ * IP real del cliente detrás de Cloud Run / Firebase Hosting / Cloudflare.
  *
  * GFE añade la IP real a la DERECHA de `X-Forwarded-For`, por lo que tomar el
  * índice 0 permite spoofing trivial (`X-Forwarded-For: 1.2.3.4`). Recorrer de
  * derecha a izquierda saltando únicamente proxies confiables obtiene la IP real
- * tanto en invocación directa a Cloud Run como detrás de Firebase Hosting.
+ * en invocación directa a Cloud Run (ignorando headers falsificados) y, si
+ * toda la cadena `X-Forwarded-For` consta de proxies confiables (Cloudflare +
+ * Firebase Hosting), recurre a los headers de borde del proxy confiable.
  */
 export function clientIp(req: Request): string | null {
   const forwarded = req.headers['x-forwarded-for'];
@@ -151,6 +162,24 @@ export function clientIp(req: Request): string | null {
       return ips[i];
     }
   }
+
+  const immediateHop = ips.length > 0 ? ips[ips.length - 1] : req.ip ? normalizeIpToken(req.ip) : null;
+  if (immediateHop && isTrustedProxyIp(immediateHop)) {
+    const trustedEdgeHeaders = [
+      'cf-connecting-ip',
+      'true-client-ip',
+      'fastly-client-ip',
+      'x-appengine-user-ip',
+      'x-real-ip',
+    ];
+    for (const headerName of trustedEdgeHeaders) {
+      const candidate = readHeaderIp(req, headerName);
+      if (candidate && !isTrustedProxyIp(candidate)) {
+        return candidate;
+      }
+    }
+  }
+
   if (ips.length > 0) {
     return ips[ips.length - 1];
   }

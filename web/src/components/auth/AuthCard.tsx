@@ -136,7 +136,7 @@ export function AuthCard({ onSuccess, isModal = false }: AuthCardProps) {
         }
 
         await registerWithEmail(cleanEmail, password, name, normalizedRegisterPhone);
-        toast.success('Cuenta creada. ¡A recargar!');
+        toast.success('Cuenta creada. Revisa tu correo y haz clic en el enlace de verificación para poder comprar.');
         onSuccess?.();
       }
     } catch (error) {

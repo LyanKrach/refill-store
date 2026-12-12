@@ -364,6 +364,7 @@ export async function createOrder(
   assertStoreNotInMaintenance(config, user);
 
   usersService.assertNotBanned(profile);
+  await usersService.assertEmailVerified(user, profile);
 
   const [game, product] = await Promise.all([
     catalog.getGame(input.gameId),
@@ -791,6 +792,7 @@ export async function createWalletTopupOrder(
   }
 
   usersService.assertNotBanned(profile);
+  await usersService.assertEmailVerified(user, profile);
   const config = await getConfig();
   assertStoreNotInMaintenance(config, user);
 
@@ -1212,6 +1214,12 @@ export async function verifyPayment(
   }
 
   assertStoreNotInMaintenance(config, user);
+
+  const profile = await usersService.getProfile(user.uid).catch(() => null);
+  if (profile) {
+    usersService.assertNotBanned(profile);
+    await usersService.assertEmailVerified(user, profile);
+  }
 
   if (order.expiresAt.toMillis() < Date.now()) {
     await expireOrder(order);
@@ -2137,6 +2145,9 @@ export async function payWithWallet(user: AuthUser, orderId: string): Promise<Or
   }
 
   const profile = await usersService.ensureProfile(user);
+  usersService.assertNotBanned(profile);
+  await usersService.assertEmailVerified(user, profile);
+
   if (round(profile.walletBalanceUsd ?? 0, 2) < dueUsd) {
     throw failedPrecondition(
       `Saldo insuficiente: necesitas $${dueUsd.toFixed(2)} RefillCoins y tienes $${round(profile.walletBalanceUsd ?? 0, 2).toFixed(2)}.`,

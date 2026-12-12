@@ -8,7 +8,7 @@
 import { FieldValue } from 'firebase-admin/firestore';
 import { auth, db, users, registrationRequests, now } from '../config/firebase';
 import { generateReferralCode, isBlockedEmailDomain, isGmailEmail } from '../lib/ids';
-import { failedPrecondition, forbidden, invalidArgument, notFound } from '../lib/errors';
+import { emailNotVerified, failedPrecondition, forbidden, invalidArgument, notFound } from '../lib/errors';
 import { log } from '../lib/logger';
 import { round } from '../lib/money';
 import * as stats from './stats';
@@ -56,6 +56,7 @@ function blankProfile(input: {
   phone?: string | null;
   role: UserRole;
   approvalStatus?: UserProfile['approvalStatus'];
+  requireEmailVerification?: boolean;
   timestamp: FirebaseFirestore.Timestamp;
 }): Omit<UserProfile, 'uid'> {
   return {
@@ -67,6 +68,7 @@ function blankProfile(input: {
     banned: false,
     bannedReason: null,
     ...(input.approvalStatus ? { approvalStatus: input.approvalStatus } : {}),
+    ...(input.requireEmailVerification ? { requireEmailVerification: true } : {}),
     walletBalanceUsd: 0,
     points: 0,
     tier: tiers.BASE_TIER,
@@ -125,6 +127,9 @@ export async function ensureProfile(
     }
     if (!profile.displayName && authUser.displayName) patch.displayName = authUser.displayName;
     if (profile.role !== authUser.role) patch.role = authUser.role;
+    if (profile.requireEmailVerification === true && authUser.emailVerified === true) {
+      patch.requireEmailVerification = false;
+    }
 
     // Completa lo que falte en perfiles a medio crear.
     //
@@ -158,6 +163,9 @@ export async function ensureProfile(
     throw invalidArgument('No se permiten correos de dominios de prueba o desechables.');
   }
 
+  const needsEmailVerification =
+    !authUser.isAdmin && !authUser.isStaff && authUser.emailVerified !== true;
+
   // Candado anti-bypass: cualquier cuenta nueva fuera de @gmail.com creada
   // directamente en Firebase Auth (app móvil o scripts) queda pendiente de
   // aprobación administrativa y no puede operar.
@@ -169,6 +177,7 @@ export async function ensureProfile(
       photoURL: authUser.photoURL,
       role: authUser.role,
       approvalStatus: 'pending',
+      requireEmailVerification: needsEmailVerification,
       timestamp,
     });
     await ref.set(pendingProfile);
@@ -226,6 +235,7 @@ export async function ensureProfile(
     photoURL: authUser.photoURL,
     role: authUser.role,
     approvalStatus: 'approved',
+    requireEmailVerification: needsEmailVerification,
     timestamp,
   });
 
@@ -300,6 +310,33 @@ export function assertNotBanned(profile: UserProfile): void {
         : 'Tu cuenta está suspendida. Contacta al soporte.'
     );
   }
+}
+
+/**
+ * Exige correo verificado únicamente para cuentas nuevas marcadas con
+ * `requireEmailVerification: true`. Las cuentas existentes/legacy (sin ese campo
+ * en `users/{uid}`) quedan exentas para no afectar a ningún cliente actual.
+ */
+export async function assertEmailVerified(user: AuthUser, profile: UserProfile): Promise<void> {
+  if (user.isAdmin || user.isStaff || profile.requireEmailVerification !== true) {
+    return;
+  }
+  if (user.emailVerified === true) {
+    await users()
+      .doc(user.uid)
+      .set({ requireEmailVerification: false, updatedAt: now() }, { merge: true })
+      .catch(() => undefined);
+    return;
+  }
+  const authRecord = await auth.getUser(user.uid).catch(() => null);
+  if (authRecord?.emailVerified === true) {
+    await users()
+      .doc(user.uid)
+      .set({ requireEmailVerification: false, updatedAt: now() }, { merge: true })
+      .catch(() => undefined);
+    return;
+  }
+  throw emailNotVerified();
 }
 
 /** Recompensa en saldo que recibe quien refirió, en la primera compra del referido. */

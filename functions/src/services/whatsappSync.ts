@@ -25,7 +25,7 @@ import {
   users,
 } from '../config/firebase';
 import { syncSecretKey } from '../config/env';
-import { failedPrecondition, invalidArgument, unauthenticated } from '../lib/errors';
+import { invalidArgument, unauthenticated } from '../lib/errors';
 import { normalizeReference, slugify } from '../lib/ids';
 import { log } from '../lib/logger';
 import { round } from '../lib/money';
@@ -180,7 +180,7 @@ async function resolveExpectedSyncSecret(): Promise<string> {
 export async function verifySyncSecret(headerSecret: string | undefined): Promise<void> {
   const expected = await resolveExpectedSyncSecret();
   if (!expected) {
-    throw failedPrecondition('SYNC_SECRET_KEY no está configurada en el servidor.');
+    throw unauthenticated('Credencial de sincronización inválida (x-api-secret).');
   }
   const received = (headerSecret ?? '').trim();
   if (!received || !safeSecretEquals(received, expected)) {

@@ -354,7 +354,13 @@ const previewSchema = z.object({
 
 ordersRouter.post(
   '/preview',
-  rateLimit({ name: 'order_preview', max: 40, windowSeconds: 60 }),
+  rateLimit({
+    name: 'order_preview',
+    max: 20,
+    windowSeconds: 60,
+    keyResolver: (req) => clientIp(req) ?? req.user?.uid ?? 'anon',
+    message: 'Demasiadas previsualizaciones seguidas. Espera un momento.',
+  }),
   asyncHandler(async (req, res) => {
     const user = currentUser(req);
     const body = parseBody(req, previewSchema);

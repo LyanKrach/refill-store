@@ -744,6 +744,11 @@ export interface UserProfile {
    * Si está ausente en cuentas existentes/legacy se considera aprobado.
    */
   approvalStatus?: ApprovalStatus;
+  /**
+   * Presente en cuentas nuevas creadas sin verificación de correo (`email_verified === false`).
+   * Si está ausente en cuentas existentes/legacy, no se exige verificación.
+   */
+  requireEmailVerification?: boolean;
   /** Saldo a favor en USD (reembolsos, promociones). */
   walletBalanceUsd: number;
   points: number;

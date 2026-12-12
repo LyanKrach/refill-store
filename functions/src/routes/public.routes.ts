@@ -6,7 +6,7 @@ import { centralOneApiKey, centralOneBaseUrl } from '../config/env';
 import { fetchJson } from '../lib/fetchJson';
 import { log } from '../lib/logger';
 import type { Game, Order, Product } from '../types/models';
-import { asyncHandler, ok, parseBody, parseParams, parseQuery } from '../lib/http';
+import { asyncHandler, clientIp, ok, parseBody, parseParams, parseQuery } from '../lib/http';
 import { usdToBs } from '../lib/money';
 import { normalizeLadder } from '../lib/tiers';
 import * as catalog from '../services/catalog';
@@ -67,8 +67,9 @@ publicRouter.post(
   '/chatbot/answer',
   rateLimit({
     name: 'support_chatbot',
-    max: 20,
+    max: 10,
     windowSeconds: 300,
+    keyResolver: (req) => clientIp(req) ?? req.user?.uid ?? 'anon',
     message: 'Enviaste varias preguntas seguidas. Espera un momento e inténtalo de nuevo.',
   }),
   asyncHandler(async (req, res) => {
@@ -447,8 +448,9 @@ publicRouter.post(
   ['/public/validate-player', '/validate-player'],
   rateLimit({
     name: 'validate_player_public',
-    max: 30,
+    max: 12,
     windowSeconds: 60,
+    keyResolver: (req) => clientIp(req) ?? req.user?.uid ?? 'anon',
     message: 'Has realizado varias consultas seguidas. Espera un momento antes de intentar de nuevo.',
   }),
   asyncHandler(async (req, res) => {

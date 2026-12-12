@@ -213,6 +213,13 @@ let authUidSeq = 1;
 
 const mockAuth = {
   verifyIdToken: async (token) => authTokenResolver(token),
+  getUser: async (uid) => {
+    const u = authUsersMock.get(uid);
+    if (u) return { ...u };
+    const err = new Error('User not found');
+    err.code = 'auth/user-not-found';
+    throw err;
+  },
   getUserByEmail: async (email) => {
     const clean = email.trim().toLowerCase();
     for (const u of authUsersMock.values()) {
@@ -985,5 +992,193 @@ test('Security hardening suite', async (t) => {
     assert.equal(authUsersMock.has('bypass-uid'), false);
     const secDoc = store.get('privateConfig/security');
     assert.ok(secDoc.blockedIps.includes('203.0.113.88'));
+  });
+
+  await t.test('11. clientIp detrás de Cloudflare + Google Hosting extrae IP real e ignora spoofing directo', async () => {
+    // Caso 1: Detrás de Cloudflare + Hosting (XFF solo contiene IPs de proxies confiables)
+    const cfHostingReq = {
+      headers: {
+        'x-forwarded-for': '172.70.1.5, 74.125.209.36',
+        'cf-connecting-ip': '45.197.2.61',
+      },
+      ip: '74.125.209.36',
+    };
+    assert.equal(clientIp(cfHostingReq), '45.197.2.61');
+
+    // Caso 2: Detrás de Firebase Hosting / Fastly con fastly-client-ip
+    const fastlyReq = {
+      headers: {
+        'x-forwarded-for': '66.249.84.139',
+        'fastly-client-ip': '198.51.100.44',
+      },
+      ip: '66.249.84.139',
+    };
+    assert.equal(clientIp(fastlyReq), '198.51.100.44');
+
+    // Caso 3: Llamada directa a Cloud Run desde IP no confiable falsificando XFF y CF-Connecting-IP
+    const spoofedDirectReq = {
+      headers: {
+        'x-forwarded-for': '1.2.3.4, 45.197.2.61',
+        'cf-connecting-ip': '5.6.7.8',
+      },
+      ip: '45.197.2.61',
+    };
+    assert.equal(clientIp(spoofedDirectReq), '45.197.2.61');
+  });
+
+  await t.test('12. emailVerified gate: bloquea cuenta nueva no verificada (403 EMAIL_NOT_VERIFIED), habilita al verificar y respeta legacy', async () => {
+    store.set('games/g-verif', {
+      id: 'g-verif',
+      name: 'Juego Test',
+      slug: 'juego-test',
+      active: true,
+      storefront: 'refill',
+      fields: [{ key: 'playerId', label: 'ID', required: true }],
+    });
+    store.set('products/p-verif', {
+      id: 'p-verif',
+      gameId: 'g-verif',
+      name: 'Paquete Test',
+      priceUsd: 2,
+      costUsd: 1.5,
+      active: true,
+      stock: 10,
+      fulfillment: 'manual',
+      calls: [],
+    });
+
+    const newUnverifiedUser = {
+      uid: 'new-unverified-1',
+      email: 'nuevo.cliente@gmail.com',
+      emailVerified: false,
+      displayName: 'Nuevo',
+      photoURL: null,
+      role: 'user',
+      isAdmin: false,
+      isStaff: false,
+      authTime: 1,
+    };
+    authUsersMock.set('new-unverified-1', {
+      uid: 'new-unverified-1',
+      email: 'nuevo.cliente@gmail.com',
+      emailVerified: false,
+      disabled: false,
+    });
+
+    const newProfile = await usersService.ensureProfile(newUnverifiedUser);
+    assert.equal(newProfile.requireEmailVerification, true);
+
+    await assert.rejects(
+      () =>
+        ordersService.createOrder(newUnverifiedUser, newProfile, {
+          gameId: 'g-verif',
+          productId: 'p-verif',
+          playerFields: { playerId: '123456789' },
+          quantity: 1,
+          paymentMethod: 'pagomovil_bdv',
+          clientPlatform: 'web',
+          ip: '198.51.100.20',
+          userAgent: 'Mozilla/5.0',
+        }),
+      (err) => err && err.status === 403 && err.code === 'EMAIL_NOT_VERIFIED'
+    );
+
+    // Al verificar su correo (token con emailVerified: true), limpia requireEmailVerification y crea la orden
+    const verifiedUser = { ...newUnverifiedUser, emailVerified: true };
+    const refreshedProfile = await usersService.ensureProfile(verifiedUser);
+    assert.equal(refreshedProfile.requireEmailVerification, false);
+
+    const createdOrder = await ordersService.createOrder(verifiedUser, refreshedProfile, {
+      gameId: 'g-verif',
+      productId: 'p-verif',
+      playerFields: { playerId: '123456789' },
+      quantity: 1,
+      paymentMethod: 'pagomovil_bdv',
+      clientPlatform: 'web',
+      ip: '198.51.100.20',
+      userAgent: 'Mozilla/5.0',
+    });
+    assert.ok(createdOrder.id);
+
+    // Cuenta legacy pre-existente (sin requireEmailVerification) opera normal aunque emailVerified === false
+    store.set('users/legacy-user-1', {
+      email: 'legacy@gmail.com',
+      displayName: 'Legacy',
+      photoURL: null,
+      phone: null,
+      role: 'user',
+      banned: false,
+      bannedReason: null,
+      walletBalanceUsd: 0,
+      points: 0,
+      tier: 'hierro',
+      referralCode: 'REF-LEG001',
+      referredBy: null,
+      referralCount: 0,
+      stats: { totalOrders: 2, completedOrders: 2, totalSpentUsd: 10, lastOrderAt: null },
+      preferences: { notifyEmail: true, notifyOrderUpdates: true },
+      createdAt: Timestamp.now(),
+      updatedAt: Timestamp.now(),
+      lastLoginAt: Timestamp.now(),
+    });
+    const legacyAuth = {
+      uid: 'legacy-user-1',
+      email: 'legacy@gmail.com',
+      emailVerified: false,
+      displayName: 'Legacy',
+      photoURL: null,
+      role: 'user',
+      isAdmin: false,
+      isStaff: false,
+      authTime: 1,
+    };
+    const legacyProfile = await usersService.ensureProfile(legacyAuth);
+    assert.equal(legacyProfile.requireEmailVerification, undefined);
+
+    const legacyOrder = await ordersService.createOrder(legacyAuth, legacyProfile, {
+      gameId: 'g-verif',
+      productId: 'p-verif',
+      playerFields: { playerId: '987654321' },
+      quantity: 1,
+      paymentMethod: 'pagomovil_bdv',
+      clientPlatform: 'web',
+      ip: '198.51.100.21',
+      userAgent: 'Mozilla/5.0',
+    });
+    assert.ok(legacyOrder.id);
+  });
+
+  await t.test('13. POST /api/orders/sync-whatsapp rechaza 401 sin x-api-secret válido o sin secreto configurado', async () => {
+    const prevSecret = process.env.SYNC_SECRET_KEY;
+    try {
+      await withServer(async (baseUrl) => {
+        delete process.env.SYNC_SECRET_KEY;
+        store.delete('privateConfig/whatsappSync');
+        const noServerSecretRes = await fetch(`${baseUrl}/api/orders/sync-whatsapp`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-api-secret': 'anything' },
+          body: JSON.stringify({}),
+        });
+        assert.equal(noServerSecretRes.status, 401);
+
+        process.env.SYNC_SECRET_KEY = 'expected-sync-secret-test';
+        const missingHeaderRes = await fetch(`${baseUrl}/api/orders/sync-whatsapp`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({}),
+        });
+        assert.equal(missingHeaderRes.status, 401);
+
+        const wrongHeaderRes = await fetch(`${baseUrl}/api/orders/sync-whatsapp`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-api-secret': 'wrong-secret' },
+          body: JSON.stringify({}),
+        });
+        assert.equal(wrongHeaderRes.status, 401);
+      });
+    } finally {
+      if (prevSecret === undefined) delete process.env.SYNC_SECRET_KEY;
+      else process.env.SYNC_SECRET_KEY = prevSecret;
+    }
   });
 });

@@ -482,6 +482,7 @@ export interface UserProfile {
   banned: boolean;
   bannedReason: string | null;
   approvalStatus?: ApprovalStatus;
+  requireEmailVerification?: boolean;
   walletBalanceUsd: number;
   points: number;
   tier: UserTier;

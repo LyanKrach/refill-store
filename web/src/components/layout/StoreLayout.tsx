@@ -8,6 +8,7 @@ import {
   Home,
   LayoutDashboard,
   LogOut,
+  Mail,
   Receipt,
   ShieldCheck,
   User as UserIcon,
@@ -21,7 +22,8 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { useAuth } from '@/providers/AuthProvider';
+import toast from 'react-hot-toast';
+import { authErrorMessage, useAuth } from '@/providers/AuthProvider';
 import { useConfig } from '@/providers/ConfigProvider';
 import { BrandMark, BrandLockup } from '@/components/common/Brand';
 import { ROUTES } from '@/lib/constants';
@@ -699,6 +701,79 @@ function StaffMaintenanceBanner() {
   );
 }
 
+function EmailVerificationBanner() {
+  const { user, me, emailVerified, resendVerificationEmail, checkEmailVerification } = useAuth();
+  const [resending, setResending] = useState(false);
+  const [checking, setChecking] = useState(false);
+
+  if (!user || emailVerified || me?.profile?.requireEmailVerification !== true) {
+    return null;
+  }
+
+  const handleResend = async () => {
+    setResending(true);
+    try {
+      await resendVerificationEmail();
+      toast.success('Correo de verificación reenviado. Revisa tu bandeja o spam.');
+    } catch (error) {
+      toast.error(authErrorMessage(error));
+    } finally {
+      setResending(false);
+    }
+  };
+
+  const handleCheck = async () => {
+    setChecking(true);
+    try {
+      const ok = await checkEmailVerification();
+      if (ok) {
+        toast.success('¡Correo verificado! Ya puedes crear órdenes.');
+      } else {
+        toast.error('Aún no aparece verificado. Abre el enlace en tu correo y vuelve a intentar.');
+      }
+    } catch (error) {
+      toast.error(authErrorMessage(error));
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  return (
+    <div
+      role="status"
+      className="border-b border-amber-500/30 bg-amber-500/15 px-4 py-2.5 text-xs text-amber-100"
+    >
+      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-2 font-medium">
+          <Mail className="h-4 w-4 shrink-0 text-amber-300" aria-hidden />
+          <span>
+            Verifica tu correo (<strong className="font-semibold text-white">{user.email}</strong>) desde el enlace
+            que enviamos a tu bandeja para poder crear órdenes.
+          </span>
+        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleResend}
+            disabled={resending || checking}
+            className="rounded-lg border border-amber-400/40 bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-100 transition hover:bg-amber-500/30 disabled:opacity-50"
+          >
+            {resending ? 'Enviando...' : 'Reenviar correo de verificación'}
+          </button>
+          <button
+            type="button"
+            onClick={handleCheck}
+            disabled={resending || checking}
+            className="rounded-lg bg-amber-400 px-2.5 py-1 text-[11px] font-bold text-base-900 transition hover:bg-amber-300 disabled:opacity-50"
+          >
+            {checking ? 'Verificando...' : 'Ya verifiqué, actualizar'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function StoreLayout() {
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -713,6 +788,7 @@ export function StoreLayout() {
     <div className="flex min-h-dvh w-full max-w-full flex-col overflow-x-hidden">
       <StaffMaintenanceBanner />
       <Header onOpenMenu={() => setMenuOpen(true)} />
+      <EmailVerificationBanner />
       <CategoryNav />
       <AnnouncementBar />
 
