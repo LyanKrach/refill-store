@@ -6,8 +6,15 @@
  * flujo de compra necesita el perfil ya listo en ese mismo instante.
  */
 import { FieldValue } from 'firebase-admin/firestore';
-import { auth, db, users, registrationRequests, now } from '../config/firebase';
-import { generateReferralCode, isBlockedEmailDomain, isGmailEmail, isOwnReservedEmail } from '../lib/ids';
+import { auth, db, users, registrationRequests, privateSecurityConfigDoc, now } from '../config/firebase';
+import {
+  canonicalizeEmail,
+  generateReferralCode,
+  hasEmailPlusAlias,
+  isBlockedEmailDomain,
+  isGmailEmail,
+  isOwnReservedEmail,
+} from '../lib/ids';
 import { emailNotVerified, failedPrecondition, forbidden, invalidArgument, notFound } from '../lib/errors';
 import { log } from '../lib/logger';
 import { round } from '../lib/money';
@@ -59,8 +66,10 @@ function blankProfile(input: {
   requireEmailVerification?: boolean;
   timestamp: FirebaseFirestore.Timestamp;
 }): Omit<UserProfile, 'uid'> {
+  const canonicalEmail = canonicalizeEmail(input.email);
   return {
     email: input.email,
+    ...(canonicalEmail ? { canonicalEmail } : {}),
     displayName: input.displayName,
     photoURL: input.photoURL,
     phone: input.phone ?? null,
@@ -93,6 +102,44 @@ function blankProfile(input: {
 
 export const NON_GMAIL_APPROVAL_MESSAGE =
   'Tu cuenta requiere aprobación de un administrador por no usar correo @gmail.com.';
+
+export const BLOCKED_CANONICAL_EMAIL_MESSAGE =
+  'Este correo electrónico no está autorizado para registrarse.';
+
+/**
+ * Valida que el correo canonizado (sin puntos ni `+tag` en Gmail) no esté en
+ * `privateConfig/security.blockedEmails` ni pertenezca a un usuario bloqueado o rechazado.
+ */
+export async function assertCanonicalEmailNotBlocked(
+  email: string | null | undefined
+): Promise<void> {
+  const canonical = canonicalizeEmail(email);
+  if (!canonical) return;
+
+  const secSnap = await privateSecurityConfigDoc().get();
+  if (secSnap.exists) {
+    const data = secSnap.data() as { blockedEmails?: unknown } | undefined;
+    if (Array.isArray(data?.blockedEmails)) {
+      const blockedSet = new Set(
+        data.blockedEmails
+          .filter((item): item is string => typeof item === 'string')
+          .map((item) => canonicalizeEmail(item))
+          .filter((item): item is string => Boolean(item))
+      );
+      if (blockedSet.has(canonical)) {
+        throw forbidden(BLOCKED_CANONICAL_EMAIL_MESSAGE);
+      }
+    }
+  }
+
+  const existingSnap = await users().where('canonicalEmail', '==', canonical).limit(10).get();
+  for (const doc of existingSnap.docs) {
+    const existing = doc.data() as Partial<UserProfile>;
+    if (existing.banned === true || existing.approvalStatus === 'rejected') {
+      throw forbidden(BLOCKED_CANONICAL_EMAIL_MESSAGE);
+    }
+  }
+}
 
 export interface EnsureProfileMeta {
   ip?: string | null;
@@ -161,9 +208,23 @@ export async function ensureProfile(
 
   if (
     isBlockedEmailDomain(authUser.email) ||
-    (!authUser.isAdmin && !authUser.isStaff && isOwnReservedEmail(authUser.email))
+    (!authUser.isAdmin &&
+      !authUser.isStaff &&
+      (isOwnReservedEmail(authUser.email) || hasEmailPlusAlias(authUser.email)))
   ) {
-    throw invalidArgument('No se permiten correos de dominios de prueba, desechables o reservados.');
+    throw invalidArgument(
+      'No se permiten alias con "+" ni correos de dominios de prueba, desechables o reservados.'
+    );
+  }
+
+  if (!authUser.isAdmin && !authUser.isStaff) {
+    try {
+      await assertCanonicalEmailNotBlocked(authUser.email);
+    } catch (error) {
+      await auth.updateUser(authUser.uid, { disabled: true }).catch(() => undefined);
+      await auth.revokeRefreshTokens(authUser.uid).catch(() => undefined);
+      throw error;
+    }
   }
 
   const needsEmailVerification =

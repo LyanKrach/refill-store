@@ -72,6 +72,7 @@ export const DISPOSABLE_EMAIL_DOMAINS = new Set([
   'trashmail.com',
   'dispostable.com',
   'temp-mail.org',
+  'euploading.com',
 ]);
 
 export function extractEmailDomain(email: string | null | undefined): string | null {
@@ -81,6 +82,51 @@ export function extractEmailDomain(email: string | null | undefined): string | n
   if (atIndex <= 0 || atIndex === trimmed.length - 1) return null;
   const domain = trimmed.slice(atIndex + 1).replace(/\.+$/, '');
   return domain || null;
+}
+
+/**
+ * Detecta correos de cuentas de servicio GCP/Firebase (`*.gserviceaccount.com`)
+ * usados para automatización o bypass de registro.
+ */
+export function isServiceAccountEmail(email: string | null | undefined): boolean {
+  const domain = extractEmailDomain(email);
+  if (!domain) return false;
+  return domain === 'gserviceaccount.com' || domain.endsWith('.gserviceaccount.com');
+}
+
+/**
+ * Detecta subdireccionamiento con `+` en la parte local (`user+tag@dominio.com`).
+ */
+export function hasEmailPlusAlias(email: string | null | undefined): boolean {
+  if (!email) return false;
+  const trimmed = email.trim().toLowerCase();
+  const atIndex = trimmed.lastIndexOf('@');
+  if (atIndex <= 0) return false;
+  return trimmed.slice(0, atIndex).includes('+');
+}
+
+/**
+ * Normaliza un correo para detectar alias duplicados de Gmail/Googlemail
+ * (ignorando puntos y `+tag` en la parte local).
+ */
+export function canonicalizeEmail(email: string | null | undefined): string | null {
+  if (!email) return null;
+  const trimmed = email.trim().toLowerCase();
+  const atIndex = trimmed.lastIndexOf('@');
+  if (atIndex <= 0 || atIndex === trimmed.length - 1) return null;
+  let local = trimmed.slice(0, atIndex);
+  let domain = trimmed.slice(atIndex + 1).replace(/\.+$/, '');
+  if (!local || !domain) return null;
+
+  if (domain === 'gmail.com' || domain === 'googlemail.com') {
+    domain = 'gmail.com';
+    const plusIdx = local.indexOf('+');
+    if (plusIdx !== -1) local = local.slice(0, plusIdx);
+    local = local.replace(/\./g, '');
+    if (!local) return null;
+  }
+
+  return `${local}@${domain}`;
 }
 
 /**
@@ -109,9 +155,9 @@ export function isDisposableEmail(email: string | null | undefined): boolean {
   return false;
 }
 
-/** Bloqueo directo de dominios de prueba RFC 2606 o correos desechables. */
+/** Bloqueo directo de dominios de prueba RFC 2606, correos desechables o cuentas de servicio. */
 export function isBlockedEmailDomain(email: string | null | undefined): boolean {
-  return isReservedTestEmail(email) || isDisposableEmail(email);
+  return isReservedTestEmail(email) || isDisposableEmail(email) || isServiceAccountEmail(email);
 }
 
 const OWN_RESERVED_DOMAINS = new Set(['recargasrefillstore.com']);

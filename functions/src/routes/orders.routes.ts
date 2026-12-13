@@ -84,14 +84,26 @@ const createOrderSchema = z.object({
   customerNote: z.string().trim().max(300).optional().nullable(),
 });
 
+const orderCreateUidLimit = rateLimit({
+  name: 'order_create_uid',
+  max: 5,
+  windowSeconds: 900,
+  keyResolver: (req) => req.user?.uid ?? clientIp(req) ?? 'anon',
+  message: 'Creaste muchas órdenes seguidas. Espera 15 minutos.',
+});
+
+const orderCreateIpLimit = rateLimit({
+  name: 'order_create_ip',
+  max: 10,
+  windowSeconds: 900,
+  keyResolver: (req) => clientIp(req) ?? 'anon',
+  message: 'Demasiadas órdenes desde esta conexión. Espera unos minutos.',
+});
+
 ordersRouter.post(
   '/',
-  rateLimit({
-    name: 'order_create',
-    max: 10,
-    windowSeconds: 300,
-    message: 'Creaste muchas órdenes seguidas. Espera unos minutos.',
-  }),
+  orderCreateUidLimit,
+  orderCreateIpLimit,
   asyncHandler(async (req, res) => {
     const user = currentUser(req);
     const currentConfig = await getConfig();
@@ -150,12 +162,8 @@ const topupSchema = z.object({
 
 ordersRouter.post(
   '/topup',
-  rateLimit({
-    name: 'order_topup',
-    max: 10,
-    windowSeconds: 300,
-    message: 'Creaste muchas recargas seguidas. Espera unos minutos.',
-  }),
+  orderCreateUidLimit,
+  orderCreateIpLimit,
   asyncHandler(async (req, res) => {
     const user = currentUser(req);
     const body = parseBody(req, topupSchema);

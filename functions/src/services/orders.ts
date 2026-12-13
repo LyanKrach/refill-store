@@ -27,6 +27,7 @@ import {
   maintenance,
   notFound,
   paymentRejected,
+  rateLimited,
 } from '../lib/errors';
 import { generateOrderCode, isBlockedEmailDomain, normalizeReference } from '../lib/ids';
 import { paginate, type Page } from '../lib/pagination';
@@ -350,6 +351,43 @@ async function expireOwnStaleOrders(uid: string): Promise<number> {
   return stale.length;
 }
 
+const UNPAID_CANCEL_COOLDOWN_WINDOW_MS = 60 * 60_000;
+const UNPAID_CANCEL_COOLDOWN_THRESHOLD = 4;
+
+/**
+ * Frena el bucle de crear y cancelar/caducar órdenes sin pagar ($0): si un
+ * cliente acumula >= 4 órdenes `cancelled` o `expired` con `paidBs === 0` en los
+ * últimos 60 minutos, bloquea nuevas órdenes con HTTP 429.
+ */
+async function assertNotInUnpaidCancelCooldown(user: AuthUser): Promise<void> {
+  if (user.isAdmin || user.isStaff) return;
+
+  const cutoffMs = Date.now() - UNPAID_CANCEL_COOLDOWN_WINDOW_MS;
+  const snap = await orders()
+    .where('uid', '==', user.uid)
+    .orderBy('createdAt', 'desc')
+    .limit(30)
+    .get();
+
+  let unpaidAbortedCount = 0;
+  for (const doc of snap.docs) {
+    const data = doc.data() as Partial<Order>;
+    if (data.status !== 'cancelled' && data.status !== 'expired') continue;
+    if (Number(data.payment?.paidBs ?? 0) !== 0) continue;
+    const eventTs = data.updatedAt ?? data.createdAt;
+    if (!eventTs || typeof eventTs.toMillis !== 'function') continue;
+    if (eventTs.toMillis() >= cutoffMs) {
+      unpaidAbortedCount += 1;
+    }
+  }
+
+  if (unpaidAbortedCount >= UNPAID_CANCEL_COOLDOWN_THRESHOLD) {
+    throw rateLimited(
+      'Has acumulado demasiadas órdenes canceladas o vencidas sin pagar en los últimos 60 minutos. Espera una hora antes de crear otra.'
+    );
+  }
+}
+
 export async function createOrder(
   user: AuthUser,
   profile: UserProfile,
@@ -423,6 +461,8 @@ export async function createOrder(
       { code: 'too_many_open_orders', openOrders: openOrders.data().count }
     );
   }
+
+  await assertNotInUnpaidCancelCooldown(user);
 
   // --- Precios ---
   const quantity = Math.max(1, Math.min(10, Math.trunc(input.quantity)));
@@ -810,6 +850,8 @@ export async function createWalletTopupOrder(
       { code: 'too_many_open_orders', openOrders: openOrders.data().count }
     );
   }
+
+  await assertNotInUnpaidCancelCooldown(user);
 
   const wantsTransfer = input.paymentMethod === 'transfer' && config.transfer.enabled;
   const wantsBinancePay = input.paymentMethod === 'binance_pay' && config.binancePay.enabled;

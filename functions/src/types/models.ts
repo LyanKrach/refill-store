@@ -733,6 +733,7 @@ export type ApprovalStatus = 'approved' | 'pending' | 'rejected';
 export interface UserProfile {
   uid: string;
   email: string | null;
+  canonicalEmail?: string | null;
   displayName: string | null;
   photoURL: string | null;
   phone: string | null;

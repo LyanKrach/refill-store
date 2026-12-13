@@ -7,7 +7,7 @@
  */
 import { auth, now, registrationRequests, users } from '../config/firebase';
 import { AppError, failedPrecondition, invalidArgument, notFound } from '../lib/errors';
-import { isBlockedEmailDomain, isGmailEmail, isOwnReservedEmail } from '../lib/ids';
+import { hasEmailPlusAlias, isBlockedEmailDomain, isGmailEmail, isOwnReservedEmail } from '../lib/ids';
 import { log } from '../lib/logger';
 import { normalizePhone } from '../lib/phone';
 import type { AuthUser } from '../middleware/auth';
@@ -42,12 +42,19 @@ export async function submitRegistrationRequest(
   if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
     throw invalidArgument('El correo electrónico no tiene un formato válido.');
   }
-  if (isBlockedEmailDomain(cleanEmail) || isOwnReservedEmail(cleanEmail)) {
-    throw invalidArgument('No se permiten correos de dominios de prueba, desechables o reservados.');
+  if (
+    isBlockedEmailDomain(cleanEmail) ||
+    isOwnReservedEmail(cleanEmail) ||
+    hasEmailPlusAlias(cleanEmail)
+  ) {
+    throw invalidArgument(
+      'No se permiten alias con "+" ni correos de dominios de prueba, desechables o reservados.'
+    );
   }
   if (isGmailEmail(cleanEmail)) {
     throw invalidArgument('Las cuentas @gmail.com se registran directamente sin aprobación.');
   }
+  await usersService.assertCanonicalEmailNotBlocked(cleanEmail);
 
   let normalizedPhone: string | null = null;
   if (input.phone && input.phone.trim()) {

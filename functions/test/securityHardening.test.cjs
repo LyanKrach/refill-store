@@ -426,7 +426,16 @@ require.cache[passwordResetPath] = {
 
 const { createApp } = require('../lib/app.js');
 const { clientIp } = require('../lib/lib/http.js');
-const { isReservedTestEmail, isDisposableEmail, isBlockedEmailDomain, isOwnReservedEmail, normalizeReference } = require('../lib/lib/ids.js');
+const {
+  isReservedTestEmail,
+  isDisposableEmail,
+  isBlockedEmailDomain,
+  isOwnReservedEmail,
+  isServiceAccountEmail,
+  hasEmailPlusAlias,
+  canonicalizeEmail,
+  normalizeReference,
+} = require('../lib/lib/ids.js');
 const { createIpBlocklistMiddleware, invalidateIpBlocklistCache, matchesBlockedEntry } = require('../lib/middleware/ipBlocklist.js');
 const { signatureIsValid } = require('../lib/routes/webhooks.routes.js');
 const ordersService = require('../lib/services/orders.js');
@@ -1320,6 +1329,243 @@ test('Security hardening suite', async (t) => {
         body: JSON.stringify({}),
       });
       assert.equal(verifiedRes.status, 409);
+    });
+  });
+
+  await t.test('16. Rechaza alias +, *.iam.gserviceaccount.com y euploading.com con 400 en registros nuevos sin romper cuentas legacy', async () => {
+    assert.equal(hasEmailPlusAlias('user+tag@gmail.com'), true);
+    assert.equal(hasEmailPlusAlias('normal.user@gmail.com'), false);
+    assert.equal(isServiceAccountEmail('firebase-adminsdk-3aphb@myan-ticket.iam.gserviceaccount.com'), true);
+    assert.equal(isDisposableEmail('probe@euploading.com'), true);
+
+    await withServer(async (baseUrl) => {
+      for (const badEmail of [
+        'user+tag@outlook.com',
+        'firebase-adminsdk-3aphb@myan-ticket.iam.gserviceaccount.com',
+        'i113338kmrw8lz2@euploading.com',
+      ]) {
+        const res = await fetch(`${baseUrl}/api/auth/request-registration`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-forwarded-for': '198.51.100.91',
+          },
+          body: JSON.stringify({ email: badEmail, displayName: 'Probe' }),
+        });
+        assert.equal(res.status, 400);
+      }
+    });
+
+    for (const [idx, badEmail] of [
+      'myantickets7+rf1797170395@gmail.com',
+      'firebase-adminsdk-fbsvc@pride-of-myanmar.iam.gserviceaccount.com',
+      'i113338kmrw8lz2@euploading.com',
+    ].entries()) {
+      await assert.rejects(
+        () =>
+          usersService.ensureProfile({
+            uid: `bad-new-${idx}`,
+            email: badEmail,
+            emailVerified: true,
+            displayName: 'Attacker',
+            photoURL: null,
+            role: 'user',
+            isAdmin: false,
+            isStaff: false,
+            authTime: 1,
+          }),
+        (err) => err && err.status === 400 && err.code === 'invalid_argument'
+      );
+    }
+
+    // Cuenta legacy ya existente en users/* con alias + sigue operando normal
+    store.set('users/legacy-plus', {
+      uid: 'legacy-plus',
+      email: 'cliente+legacy@gmail.com',
+      displayName: 'Cliente Legacy',
+      photoURL: null,
+      phone: null,
+      role: 'user',
+      banned: false,
+      bannedReason: null,
+      walletBalanceUsd: 0,
+      points: 0,
+      tier: 'bronce',
+      referralCode: 'REF-LEGPLUS',
+      referredBy: null,
+      referralCount: 0,
+      stats: { totalOrders: 1, completedOrders: 1, totalSpentUsd: 5, lastOrderAt: null },
+      preferences: { notifyEmail: true, notifyOrderUpdates: true },
+      createdAt: Timestamp.now(),
+      updatedAt: Timestamp.now(),
+      lastLoginAt: null,
+    });
+    const legacy = await usersService.ensureProfile({
+      uid: 'legacy-plus',
+      email: 'cliente+legacy@gmail.com',
+      emailVerified: true,
+      displayName: 'Cliente Legacy',
+      photoURL: null,
+      role: 'user',
+      isAdmin: false,
+      isStaff: false,
+      authTime: 1,
+    });
+    assert.equal(legacy.uid, 'legacy-plus');
+  });
+
+  await t.test('17. Rechaza con 403 un nuevo Gmail cuyo canonicalEmail coincide con un correo bloqueado', async () => {
+    assert.equal(canonicalizeEmail('m.y.a.n.t.i.c.k.e.t.s.7+foo@googlemail.com'), 'myantickets7@gmail.com');
+
+    store.set('privateConfig/security', {
+      blockedEmails: ['myantickets7@gmail.com'],
+    });
+    authUsersMock.set('dot-bypass-1', {
+      uid: 'dot-bypass-1',
+      email: 'm.y.a.n.t.i.c.k.e.t.s.7@gmail.com',
+      emailVerified: true,
+      disabled: false,
+    });
+
+    await assert.rejects(
+      () =>
+        usersService.ensureProfile({
+          uid: 'dot-bypass-1',
+          email: 'm.y.a.n.t.i.c.k.e.t.s.7@gmail.com',
+          emailVerified: true,
+          displayName: 'Dot Bypass',
+          photoURL: null,
+          role: 'user',
+          isAdmin: false,
+          isStaff: false,
+          authTime: 1,
+        }),
+      (err) => err && err.status === 403 && err.code === 'forbidden'
+    );
+    assert.equal(authUsersMock.get('dot-bypass-1').disabled, true);
+    assert.equal(store.has('users/dot-bypass-1'), false);
+  });
+
+  await t.test('18. Preserva tope de 3 órdenes pendientes y aplica cooldown 429 ante >= 4 canceladas/expiradas sin pago en 60 min y rate-limit 5/15m', async () => {
+    const uid = 'order-loop-user';
+    const userObj = {
+      uid,
+      email: 'comprador@gmail.com',
+      emailVerified: true,
+      displayName: 'Comprador',
+      photoURL: null,
+      role: 'user',
+      isAdmin: false,
+      isStaff: false,
+      authTime: 1,
+    };
+    store.set(`users/${uid}`, {
+      uid,
+      email: 'comprador@gmail.com',
+      displayName: 'Comprador',
+      photoURL: null,
+      phone: null,
+      role: 'user',
+      banned: false,
+      bannedReason: null,
+      approvalStatus: 'approved',
+      walletBalanceUsd: 0,
+      points: 0,
+      tier: 'bronce',
+      referralCode: 'REF-LOOP1',
+      referredBy: null,
+      referralCount: 0,
+      stats: { totalOrders: 0, completedOrders: 0, totalSpentUsd: 0, lastOrderAt: null },
+      preferences: { notifyEmail: true, notifyOrderUpdates: true },
+      createdAt: Timestamp.now(),
+      updatedAt: Timestamp.now(),
+      lastLoginAt: Timestamp.now(),
+    });
+    const profile = { uid, ...store.get(`users/${uid}`) };
+
+    // A) Tope intacto de 3 órdenes activas pendientes -> la 4ta falla con 409 too_many_open_orders
+    const futureExpiry = Timestamp.fromMillis(Date.now() + 20 * 60_000);
+    for (let i = 0; i < 3; i += 1) {
+      store.set(`orders/open-${i}`, {
+        code: `RF-OPEN${i}`,
+        uid,
+        status: 'awaiting_payment',
+        payment: { paidBs: 0 },
+        expiresAt: futureExpiry,
+        createdAt: Timestamp.now(),
+        updatedAt: Timestamp.now(),
+      });
+    }
+    await assert.rejects(
+      () =>
+        ordersService.createWalletTopupOrder(userObj, profile, {
+          amountUsd: 2,
+          paymentMethod: 'pagomovil_bdv',
+          ip: '198.51.100.120',
+          userAgent: 'TestAgent',
+        }),
+      (err) => err && err.status === 409 && err.details?.code === 'too_many_open_orders'
+    );
+
+    // B) Limpia órdenes abiertas, siembra 4 órdenes cancelled/expired sin pago en últimos 60 min -> 429
+    for (let i = 0; i < 3; i += 1) store.delete(`orders/open-${i}`);
+    for (let i = 0; i < 4; i += 1) {
+      store.set(`orders/aborted-${i}`, {
+        code: `RF-ABRT${i}`,
+        uid,
+        status: i % 2 === 0 ? 'cancelled' : 'expired',
+        payment: { paidBs: 0 },
+        createdAt: Timestamp.fromMillis(Date.now() - 10 * 60_000),
+        updatedAt: Timestamp.fromMillis(Date.now() - 5 * 60_000),
+      });
+    }
+    await assert.rejects(
+      () =>
+        ordersService.createWalletTopupOrder(userObj, profile, {
+          amountUsd: 2,
+          paymentMethod: 'pagomovil_bdv',
+          ip: '198.51.100.120',
+          userAgent: 'TestAgent',
+        }),
+      (err) => err && err.status === 429 && err.code === 'rate_limited'
+    );
+
+    // C) Rate-limit HTTP de creación: 5 permitidas cada 15 min por uid, la 6ta devuelve 429
+    for (let i = 0; i < 4; i += 1) store.delete(`orders/aborted-${i}`);
+    authTokenResolver = async () => ({
+      uid,
+      email: 'comprador@gmail.com',
+      email_verified: true,
+      auth_time: 1,
+    });
+    await withServer(async (baseUrl) => {
+      for (let i = 0; i < 5; i += 1) {
+        // Limpiar orden creada para no chocar con el tope de 3 abiertas y probar específicamente el rate-limit 5/15m
+        for (const [k] of [...store.entries()]) {
+          if (k.startsWith('orders/')) store.delete(k);
+        }
+        const res = await fetch(`${baseUrl}/api/orders/topup`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: 'Bearer tok',
+            'x-forwarded-for': `198.51.100.${130 + i}`,
+          },
+          body: JSON.stringify({ amountUsd: 2, paymentMethod: 'pagomovil_bdv' }),
+        });
+        assert.equal(res.status, 201);
+      }
+
+      const sixth = await fetch(`${baseUrl}/api/orders/topup`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: 'Bearer tok',
+          'x-forwarded-for': '198.51.100.139',
+        },
+        body: JSON.stringify({ amountUsd: 2, paymentMethod: 'pagomovil_bdv' }),
+      });
+      assert.equal(sixth.status, 429);
     });
   });
 });
