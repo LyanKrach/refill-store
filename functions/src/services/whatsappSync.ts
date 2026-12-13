@@ -396,6 +396,158 @@ export interface SyncWhatsappResult {
   newTier: string | null;
 }
 
+interface ExistingWhatsappOrderResolution {
+  orderId: string;
+  existingRef: string | null;
+}
+
+function isWhatsappOrderData(data: Partial<Order> | undefined, docId: string): boolean {
+  return (
+    docId.startsWith('wa_') ||
+    data?.canal === 'WHATSAPP' ||
+    data?.origen === 'WHATSAPP' ||
+    Boolean(data?.uid && data.uid.startsWith('whatsapp:'))
+  );
+}
+
+function extractOrderReference(data: Partial<Order> | undefined): string | null {
+  const candidates = [data?.referencia, data?.payment?.reference];
+  for (const cand of candidates) {
+    if (typeof cand === 'string' && cand.trim()) {
+      return cand.trim();
+    }
+  }
+  return null;
+}
+
+/**
+ * Resuelve una orden de WhatsApp preexistente evitando duplicados por ceros a la izquierda
+ * en la referencia (p. ej. `wa_008356539220` vs `wa_8356539220`) o por código `WA-...`.
+ */
+async function resolveExistingWhatsappOrder(params: {
+  explicitOrderId: string | null;
+  rawDigits: string;
+  cleanRef: string;
+  lookupCode: string;
+  explicitCode: string | null;
+}): Promise<ExistingWhatsappOrderResolution | null> {
+  const { explicitOrderId, rawDigits, cleanRef, lookupCode, explicitCode } = params;
+  const candidateRefs = Array.from(
+    new Set([rawDigits, cleanRef].filter((r) => r.length >= 4))
+  );
+
+  // 1) Búsqueda directa por docId en `orders` (explícito, sin ceros y con ceros iniciales)
+  const candidateOrderIds = Array.from(
+    new Set(
+      [
+        explicitOrderId,
+        `wa_${cleanRef}`,
+        rawDigits.length >= 4 ? `wa_${rawDigits}` : null,
+      ].filter((id): id is string => Boolean(id))
+    )
+  );
+  for (const id of candidateOrderIds) {
+    const snap = await orders().doc(id).get();
+    if (snap.exists) {
+      const data = snap.data() as Partial<Order> | undefined;
+      return { orderId: snap.id, existingRef: extractOrderReference(data) };
+    }
+  }
+
+  // 2) Búsqueda directa por docId en `paymentRefs` (con y sin ceros iniciales)
+  for (const ref of candidateRefs) {
+    const prefSnap = await paymentRefs().doc(ref).get();
+    if (!prefSnap.exists) continue;
+    const prefData = prefSnap.data() as { orderId?: string } | undefined;
+    if (typeof prefData?.orderId === 'string' && prefData.orderId.trim()) {
+      const ordSnap = await orders().doc(prefData.orderId.trim()).get();
+      if (ordSnap.exists) {
+        const ordData = ordSnap.data() as Partial<Order> | undefined;
+        return {
+          orderId: ordSnap.id,
+          existingRef: extractOrderReference(ordData) ?? ref,
+        };
+      }
+    }
+  }
+
+  // 3) Consulta en `orders` por `referencia` o `payment.reference`
+  if (candidateRefs.length > 0) {
+    try {
+      const [byRefSnap, byPayRefSnap] = await Promise.all([
+        orders().where('referencia', 'in', candidateRefs).limit(5).get(),
+        orders().where('payment.reference', 'in', candidateRefs).limit(5).get(),
+      ]);
+      const docs = [...byRefSnap.docs, ...byPayRefSnap.docs];
+      const waDoc = docs.find((d) => isWhatsappOrderData(d.data() as Partial<Order>, d.id));
+      const matched =
+        waDoc ??
+        docs.find((d) => {
+          const r = extractOrderReference(d.data() as Partial<Order>);
+          return Boolean(r && normalizeReference(r) === cleanRef);
+        });
+      if (matched) {
+        const data = matched.data() as Partial<Order> | undefined;
+        return { orderId: matched.id, existingRef: extractOrderReference(data) };
+      }
+    } catch (err) {
+      log.warn('Búsqueda por referencia en orders omitida en sync WhatsApp', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  // 4) Consulta en `orders` por `code` (`WA-...`) validando coincidencia de referencia normalizada
+  if (lookupCode) {
+    try {
+      const byCodeSnap = await orders().where('code', '==', lookupCode).limit(10).get();
+      for (const doc of byCodeSnap.docs) {
+        const data = doc.data() as Partial<Order>;
+        if (!isWhatsappOrderData(data, doc.id)) continue;
+        const docRef = extractOrderReference(data);
+        if (docRef) {
+          if (normalizeReference(docRef) === cleanRef) {
+            return { orderId: doc.id, existingRef: docRef };
+          }
+        } else if (explicitCode && data.code === explicitCode) {
+          return { orderId: doc.id, existingRef: null };
+        }
+      }
+    } catch (err) {
+      log.warn('Búsqueda por code en orders omitida en sync WhatsApp', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+
+    // 5) Consulta en `paymentRefs` por `orderCode`
+    try {
+      const prefByCodeSnap = await paymentRefs().where('orderCode', '==', lookupCode).limit(10).get();
+      for (const prefDoc of prefByCodeSnap.docs) {
+        const prefData = prefDoc.data() as { orderId?: string; reference?: string };
+        const prefRef =
+          (typeof prefData.reference === 'string' && prefData.reference.trim()) || prefDoc.id;
+        if (normalizeReference(prefRef) !== cleanRef) continue;
+        if (typeof prefData.orderId === 'string' && prefData.orderId.trim()) {
+          const ordSnap = await orders().doc(prefData.orderId.trim()).get();
+          if (ordSnap.exists) {
+            const ordData = ordSnap.data() as Partial<Order> | undefined;
+            return {
+              orderId: ordSnap.id,
+              existingRef: extractOrderReference(ordData) ?? prefRef,
+            };
+          }
+        }
+      }
+    } catch (err) {
+      log.warn('Búsqueda por orderCode en paymentRefs omitida en sync WhatsApp', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  return null;
+}
+
 /**
  * Registra o actualiza en Firestore una orden originada en RefillBot (WhatsApp)
  * y sincroniza gasto acumulado + membresía + estadísticas del panel Web.
@@ -409,12 +561,23 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
   }
 
   const input = parsed.data;
+  const rawDigits = input.referencia.replace(/\D/g, '');
   const cleanRef = normalizeReference(input.referencia);
   if (cleanRef.length < 4) {
     throw invalidArgument('La referencia bancaria debe tener al menos 4 dígitos.');
   }
 
-  const orderId = input.orderId?.trim() || `wa_${cleanRef}`;
+  const explicitOrderId = input.orderId?.trim() || null;
+  const explicitCode = input.code?.trim() || null;
+  const lookupCode = explicitCode || `WA-${cleanRef.slice(-6)}`;
+  const existingResolution = await resolveExistingWhatsappOrder({
+    explicitOrderId,
+    rawDigits,
+    cleanRef,
+    lookupCode,
+    explicitCode,
+  });
+  const orderId = existingResolution?.orderId || explicitOrderId || `wa_${cleanRef}`;
   const phone = normalizeWhatsappPhone(input.clienteContacto);
   const clienteContacto = phone.e164 || input.clienteContacto.trim();
 
@@ -485,17 +648,19 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
         };
 
   const orderRef = orders().doc(orderId);
-  const paymentRefDoc = paymentRefs().doc(cleanRef);
 
   const txOutcome = await db.runTransaction(async (tx) => {
     const existingSnap = await tx.get(orderRef);
     const existing = existingSnap.exists ? (existingSnap.data() as Partial<Order>) : null;
+    const effectiveRef =
+      extractOrderReference(existing ?? undefined) ?? existingResolution?.existingRef ?? cleanRef;
+    const paymentRefDoc = paymentRefs().doc(effectiveRef);
 
     const effectiveUid =
       matchedUser?.uid ??
       (existing?.uid && !existing.uid.startsWith('whatsapp:')
         ? existing.uid
-        : `whatsapp:${clienteContacto || cleanRef}`);
+        : `whatsapp:${clienteContacto || effectiveRef}`);
     const isRegisteredUser = !effectiveUid.startsWith('whatsapp:');
     const userRef = isRegisteredUser ? users().doc(effectiveUid) : null;
     const userSnap = userRef ? await tx.get(userRef) : null;
@@ -713,7 +878,7 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
       code,
       uid: effectiveUid,
       userId: isRegisteredUser ? effectiveUid : null,
-      referencia: cleanRef,
+      referencia: effectiveRef,
       canal: 'WHATSAPP',
       origen: 'WHATSAPP',
       clienteContacto,
@@ -764,15 +929,18 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
       emailsSent: existing?.emailsSent ?? [],
       payment: {
         method: 'pagomovil_bdv',
-        reference: cleanRef,
+        reference: effectiveRef,
         reportedAmountBs: montoBs,
-        partials: [
-          {
-            reference: cleanRef,
-            amountBs: montoBs,
-            verifiedAt: createdAt,
-          },
-        ],
+        partials:
+          existing?.payment?.partials && existing.payment.partials.length > 0
+            ? existing.payment.partials
+            : [
+                {
+                  reference: effectiveRef,
+                  amountBs: montoBs,
+                  verifiedAt: createdAt,
+                },
+              ],
         paidBs: montoBs,
         verifiedAt: createdAt,
         attempts: 1,
@@ -849,11 +1017,12 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
       shouldAccountNow,
       computedTier,
       createdAt,
+      effectiveRef,
       bankSnapshot: orderDoc.payment.bankSnapshot,
     };
   });
 
-  if (montoBs > 0 && cleanRef) {
+  if (montoBs > 0 && txOutcome.effectiveRef) {
     try {
       await bankLedgerService.recordInflow({
         bankSnapshot: txOutcome.bankSnapshot,
@@ -863,7 +1032,7 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
         source: 'whatsapp',
         orderId,
         orderCode: txOutcome.savedOrder.code,
-        reference: cleanRef,
+        reference: txOutcome.effectiveRef,
         createdAt: txOutcome.createdAt,
         createdBy: 'system:whatsapp',
       });
