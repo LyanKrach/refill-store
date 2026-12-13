@@ -59,6 +59,30 @@ export function normalizeReference(raw: string, allowLetters = false): string {
   return digits.replace(/^0+(?=\d)/, '');
 }
 
+/**
+ * Variantes con las que una referencia puede aparecer en Firestore.
+ *
+ * Los clientes y el bot de WhatsApp escriben la misma referencia con ceros a
+ * la izquierda distintos (`8359388903`, `08359388903`, `008359388903`). Los
+ * candados y las búsquedas deben cubrir todas para que dos órdenes no puedan
+ * consumir el mismo pago usando una variante diferente.
+ */
+export function buildReferenceLookupVariants(rawRef: string, allowLetters = false): string[] {
+  const cleanRef = normalizeReference(rawRef, allowLetters);
+  if (!cleanRef) return [];
+  const rawDigits = allowLetters
+    ? rawRef.toUpperCase().replace(/[^A-Z0-9]/g, '')
+    : rawRef.replace(/\D/g, '');
+  const variants = new Set<string>([cleanRef]);
+  if (rawDigits) variants.add(rawDigits);
+  if (cleanRef.length < 12) {
+    for (const length of [10, 11, 12]) {
+      variants.add(cleanRef.padStart(length, '0'));
+    }
+  }
+  return [...variants];
+}
+
 const RESERVED_TEST_DOMAINS = new Set(['example.com', 'example.org', 'example.net', 'localhost']);
 const RESERVED_TEST_TLDS = ['.example', '.invalid', '.test', '.localhost'];
 export const DISPOSABLE_EMAIL_DOMAINS = new Set([

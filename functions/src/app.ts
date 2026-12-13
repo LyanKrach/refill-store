@@ -28,6 +28,37 @@ export function createApp() {
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
 
+  // Los scripts directos (python-requests, curl) y el User-Agent genérico
+  // "Mozilla/5.0" se usaron para automatizar consultas de referencias. Los
+  // webhooks, la sincronización del bot y el health check quedan excluidos.
+  app.use((req, res, next) => {
+    const rawPath = req.path;
+    const path = rawPath.startsWith('/api/') ? rawPath.slice(4) : rawPath;
+    const excluded =
+      path === '/health' ||
+      path.startsWith('/health/') ||
+      path === '/orders/sync-whatsapp' ||
+      path.startsWith('/orders/sync-whatsapp/') ||
+      path === '/webhooks' ||
+      path.startsWith('/webhooks/');
+    if (excluded) return next();
+
+    const userAgent = String(req.get('user-agent') ?? '').trim();
+    const blocked =
+      /python-requests\//i.test(userAgent) ||
+      /curl\//i.test(userAgent) ||
+      userAgent === 'Mozilla/5.0';
+    if (!blocked) return next();
+
+    res.status(403).json({
+      ok: false,
+      error: {
+        code: 'forbidden',
+        message: 'User-Agent no permitido para esta operación.',
+      },
+    });
+  });
+
   app.use(
     cors({
       origin(origin, callback) {

@@ -530,6 +530,15 @@ export interface OrderPayment {
   attempts: number;
   /** Última referencia intentada ante el verificador (útil para conciliar timeouts). */
   lastAttemptedReference?: string | null;
+  /**
+   * Referencia que quedó pendiente porque la llamada anterior a Pabilo falló
+   * por timeout o error transitorio. Sólo se escribe en ese `catch`; un rechazo
+   * o una aprobación la borran. Habilita la conciliación fail-closed de un
+   * `is_new: false` posterior, nunca por sí sola.
+   */
+  timeoutPendingRef?: string | null;
+  /** Momento en que se registró `timeoutPendingRef` (máximo 60 min de validez). */
+  timeoutPendingAt?: TimestampLike | null;
   /** Eco de la respuesta relevante de Pabilo, para auditoría. */
   providerResponse: Record<string, unknown> | null;
   /** Datos bancarios mostrados al cliente, congelados en la orden. */

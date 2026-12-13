@@ -1,4 +1,5 @@
 /** Endpoints públicos: configuración de la tienda y catálogo. */
+import { createHash } from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { orders, playerIdCache, now } from '../config/firebase';
@@ -788,12 +789,33 @@ publicRouter.post(
   })
 );
 
+/** Primer nombre/alias público; nunca email ni identificadores de jugador. */
+function activityAlias(order: Order): string {
+  const display = order.user?.displayName?.trim() ?? '';
+  if (!display || display.includes('@')) return 'Jugador';
+  const first = display.split(/\s+/)[0] ?? '';
+  const safe = first.replace(/[^\p{L}\p{N}._-]/gu, '').slice(0, 24);
+  return safe || 'Jugador';
+}
+
+/**
+ * Id opaco sólo para la `key` visual del ticker. No permite reconstruir el id
+ * del documento desde la respuesta (se hashea junto con el código y la fecha).
+ */
+function activityOpaqueId(order: Order, docId: string): string {
+  return createHash('sha256')
+    .update(`${docId}|${order.code ?? ''}|${order.createdAt?.toMillis?.() ?? 0}`)
+    .digest('hex')
+    .slice(0, 16);
+}
+
 /**
  * Últimas recargas entregadas, anonimizadas.
  *
  * Alimenta el ticker de actividad de la portada: es prueba social real, no
- * inventada. Se enmascara el nombre y el ID del jugador porque el endpoint es
- * público.
+ * inventada. Sólo se exponen datos públicos (alias/primer nombre, juego,
+ * paquete, fecha y estado visual); nunca id de orden, referencia, pago,
+ * email ni playerId.
  */
 publicRouter.get(
   '/activity',
@@ -806,16 +828,15 @@ publicRouter.get(
 
     const items = snap.docs.map((doc) => {
       const order = doc.data() as Order;
-      const name = order.user.displayName ?? order.user.email ?? 'Jugador';
 
       return {
-        id: doc.id,
-        // "Carlos" → "Car***"
-        who: `${name.slice(0, 3)}***`,
+        id: activityOpaqueId(order, doc.id),
+        who: activityAlias(order),
         product: order.productName,
         game: order.gameName,
         gameId: order.gameId,
         at: order.createdAt.toMillis(),
+        status: 'entregado',
       };
     });
 

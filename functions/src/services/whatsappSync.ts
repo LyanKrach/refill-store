@@ -25,7 +25,7 @@ import {
   users,
 } from '../config/firebase';
 import { syncSecretKey } from '../config/env';
-import { invalidArgument, unauthenticated } from '../lib/errors';
+import { failedPrecondition, invalidArgument, unauthenticated } from '../lib/errors';
 import { normalizeReference, slugify } from '../lib/ids';
 import { log } from '../lib/logger';
 import { round } from '../lib/money';
@@ -134,6 +134,13 @@ export const whatsappSyncPayloadSchema = z.object({
   subOrdenes: z.array(subOrdenSchema).optional().default([]),
   errorMessage: z.string().nullable().optional(),
   providerError: z.string().nullable().optional(),
+  /** Respuesta cruda del proveedor (Pabilo) para reservar también sus candados canónicos. */
+  providerResponse: z.record(z.unknown()).nullable().optional(),
+  /** Identificadores canónicos que el bot puede reenviar en el payload. */
+  bankReferenceId: z.union([z.number(), z.string()]).nullable().optional(),
+  bank_reference_id: z.union([z.number(), z.string()]).nullable().optional(),
+  pabiloPaymentId: z.union([z.number(), z.string()]).nullable().optional(),
+  userBankPaymentId: z.union([z.number(), z.string()]).nullable().optional(),
   userId: z.string().nullable().optional(),
   bankSnapshot: z
     .object({
@@ -421,6 +428,52 @@ function extractOrderReference(data: Partial<Order> | undefined): string | null 
 }
 
 /**
+ * Candados canónicos (`pabilo_id_*` / `bank_ref_*`) que traiga la respuesta o
+ * el payload del bot. Se reservan junto con la referencia para que una orden
+ * web no pueda reutilizar el mismo movimiento con otra variante.
+ */
+function canonicalLockIdsFromProvider(raw: unknown): string[] {
+  if (!raw || typeof raw !== 'object') return [];
+  const root = raw as Record<string, unknown>;
+  const data = (root.data && typeof root.data === 'object' ? root.data : root) as Record<
+    string,
+    unknown
+  >;
+  const nested = (
+    data.user_bank_payment && typeof data.user_bank_payment === 'object'
+      ? data.user_bank_payment
+      : data.userBankPayment && typeof data.userBankPayment === 'object'
+        ? data.userBankPayment
+        : null
+  ) as Record<string, unknown> | null;
+
+  const ids = new Set<string>();
+  const movementId = nested
+    ? (nested.id ?? nested.payment_id ?? nested.movement_id)
+    : (data.id ??
+      data.pabilo_id ??
+      data.user_bank_payment_id ??
+      data.payment_id ??
+      data.movement_id);
+  if (typeof movementId === 'number' && Number.isFinite(movementId)) {
+    ids.add(`pabilo_id_${String(movementId)}`);
+  } else if (typeof movementId === 'string' && movementId.trim()) {
+    ids.add(`pabilo_id_${movementId.trim().replace(/[^\w.-]/g, '_')}`);
+  }
+
+  const bankReferenceId =
+    nested?.bank_reference_id ??
+    nested?.bankReferenceId ??
+    data.bank_reference_id ??
+    data.bankReferenceId;
+  if (typeof bankReferenceId === 'string' || typeof bankReferenceId === 'number') {
+    const canonical = normalizeReference(String(bankReferenceId));
+    if (canonical) ids.add(`bank_ref_${canonical}`);
+  }
+  return [...ids];
+}
+
+/**
  * Resuelve una orden de WhatsApp preexistente evitando duplicados por ceros a la izquierda
  * en la referencia (p. ej. `wa_008356539220` vs `wa_8356539220`) o por código `WA-...`.
  */
@@ -648,13 +701,35 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
         };
 
   const orderRef = orders().doc(orderId);
+  const providerLockIds = new Set<string>([
+    ...canonicalLockIdsFromProvider(input.providerResponse),
+    ...canonicalLockIdsFromProvider({
+      bank_reference_id: input.bankReferenceId ?? input.bank_reference_id,
+      user_bank_payment_id: input.userBankPaymentId ?? input.pabiloPaymentId,
+    }),
+  ]);
 
   const txOutcome = await db.runTransaction(async (tx) => {
     const existingSnap = await tx.get(orderRef);
     const existing = existingSnap.exists ? (existingSnap.data() as Partial<Order>) : null;
     const effectiveRef =
       extractOrderReference(existing ?? undefined) ?? existingResolution?.existingRef ?? cleanRef;
-    const paymentRefDoc = paymentRefs().doc(effectiveRef);
+
+    // Candados unificados Web/WhatsApp: SIEMPRE la referencia sin ceros y la
+    // referencia efectiva (si difiere), más los ids canónicos que traiga el bot.
+    const lockIds = new Set<string>([cleanRef, effectiveRef, normalizeReference(effectiveRef)]);
+    for (const id of providerLockIds) lockIds.add(id);
+    const lockRefs = [...lockIds].filter(Boolean).map((id) => paymentRefs().doc(id));
+    const lockSnaps = await Promise.all(lockRefs.map((lockRef) => tx.get(lockRef)));
+    for (const snap of lockSnaps) {
+      if (!snap.exists) continue;
+      const data = snap.data() as { orderId?: string } | undefined;
+      if (data?.orderId !== orderId) {
+        throw failedPrecondition(
+          'La referencia bancaria ya está asociada a otra orden. Contacta al soporte.'
+        );
+      }
+    }
 
     const effectiveUid =
       matchedUser?.uid ??
@@ -973,17 +1048,21 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
     };
 
     tx.set(orderRef, orderDoc, { merge: true });
-    tx.set(
-      paymentRefDoc,
-      {
-        orderId,
-        uid: effectiveUid,
-        amountBs: montoBs,
-        canal: 'WHATSAPP',
-        createdAt,
-      },
-      { merge: true }
-    );
+    for (const lockRef of lockRefs) {
+      tx.set(
+        lockRef,
+        {
+          orderId,
+          orderCode: code,
+          uid: effectiveUid,
+          amountBs: montoBs,
+          canal: 'WHATSAPP',
+          reference: effectiveRef,
+          createdAt,
+        },
+        { merge: true }
+      );
+    }
 
     let computedTier: string | null = null;
     if (shouldAccountNow && userRef && userSnap?.exists && montoUsd > 0) {

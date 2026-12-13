@@ -12,9 +12,19 @@ const store = new Map();
 let autoIdCounter = 0;
 let txChain = Promise.resolve();
 
+function isDeleteTransform(value) {
+  return Boolean(
+    value &&
+      typeof value === 'object' &&
+      value.constructor &&
+      value.constructor.name === 'DeleteTransform'
+  );
+}
+
 function clone(value) {
   if (value === null || value === undefined) return value;
   if (value instanceof Timestamp) return new Timestamp(value.seconds, value.nanoseconds);
+  if (isDeleteTransform(value)) return value;
   if (Array.isArray(value)) return value.map(clone);
   if (typeof value === 'object') {
     const out = {};
@@ -30,6 +40,10 @@ function deepMerge(target, source) {
   const out = clone(target || {});
   for (const [key, value] of Object.entries(source || {})) {
     if (value === undefined) continue;
+    if (isDeleteTransform(value)) {
+      delete out[key];
+      continue;
+    }
     if (
       value &&
       typeof value === 'object' &&
@@ -94,7 +108,11 @@ function makeDocRef(docPath) {
             cursor[parts[i]] = clone(cursor[parts[i]] || {});
             cursor = cursor[parts[i]];
           }
-          cursor[parts[parts.length - 1]] = clone(v);
+          const leaf = parts[parts.length - 1];
+          if (isDeleteTransform(v)) delete cursor[leaf];
+          else cursor[leaf] = clone(v);
+        } else if (isDeleteTransform(v)) {
+          delete current[k];
         } else {
           current[k] = clone(v);
         }
@@ -435,6 +453,7 @@ const {
   hasEmailPlusAlias,
   canonicalizeEmail,
   normalizeReference,
+  buildReferenceLookupVariants,
 } = require('../lib/lib/ids.js');
 const { createIpBlocklistMiddleware, invalidateIpBlocklistCache, matchesBlockedEntry } = require('../lib/middleware/ipBlocklist.js');
 const { signatureIsValid } = require('../lib/routes/webhooks.routes.js');
@@ -452,6 +471,79 @@ async function withServer(fn) {
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+}
+
+function seedCheckoutConfig() {
+  store.set('config/app', {
+    rate: { value: 100 },
+    checkout: {
+      maxVerifyAttempts: 5,
+      referenceMinLength: 4,
+      referenceMaxLength: 20,
+      orderExpiryMinutes: 20,
+    },
+    features: { maintenanceMode: false },
+    bank: { code: '0102', idNumber: 'V123', phone: '04120000000' },
+  });
+}
+
+function seedVerifyOrder(id, overrides = {}) {
+  const { payment: paymentOverrides = {}, pricing: pricingOverrides = {}, ...rest } = overrides;
+  const order = {
+    code: 'RF-TEST01',
+    uid: 'u-web',
+    user: { email: 'buyer@gmail.com', displayName: 'Buyer' },
+    status: 'awaiting_payment',
+    fulfillment: 'auto',
+    gameId: 'free-fire',
+    gameName: 'Free Fire',
+    productId: 'p1',
+    productName: '100 Diamantes',
+    playerId: '123',
+    pricing: {
+      totalBs: 100,
+      totalUsd: 1,
+      rate: 100,
+      amountDueUsd: 1,
+      quantity: 1,
+      costUsd: 0,
+      profitUsd: 0,
+      ...pricingOverrides,
+    },
+    payment: {
+      method: 'pagomovil_bdv',
+      reference: null,
+      reportedAmountBs: null,
+      partials: [],
+      paidBs: 0,
+      verifiedAt: null,
+      attempts: 0,
+      providerResponse: null,
+      bankSnapshot: { code: '0102', idNumber: 'V123', phone: '04120000000' },
+      ...paymentOverrides,
+    },
+    dispatch: { calls: [] },
+    createdAt: Timestamp.now(),
+    updatedAt: Timestamp.now(),
+    expiresAt: Timestamp.fromMillis(Date.now() + 20 * 60_000),
+    ...rest,
+  };
+  store.set(`orders/${id}`, order);
+  return order;
+}
+
+function pabiloDuplicatePayment(overrides = {}) {
+  return {
+    isNew: false,
+    found: true,
+    reportedAmount: 100,
+    amountVerifiedByProvider: true,
+    reportedDate: '2026-12-13',
+    message: 'Pago móvil duplicado',
+    raw: { data: { user_bank_payment: { id: 8359388903, reference: '8359388903' } } },
+    httpStatus: 200,
+    ...overrides,
+  };
 }
 
 test('Security hardening suite', async (t) => {
@@ -568,7 +660,7 @@ test('Security hardening suite', async (t) => {
     assert.equal(clientIp(reqSingle), '68.82.223.222');
   });
 
-  await t.test('4. verifyPayment: canoniza ceros a la izquierda, aplica lock secundario de Pabilo y restringe isSelfRetry', async () => {
+  await t.test('4. verifyPayment: canoniza ceros a la izquierda, aplica locks canónicos de Pabilo y rechaza is_new:false sin timeoutPendingRef', async () => {
     assert.equal(normalizeReference('0000123456'), '123456');
     assert.equal(normalizeReference('Ref. 0000-123456'), '123456');
 
@@ -1566,6 +1658,265 @@ test('Security hardening suite', async (t) => {
         body: JSON.stringify({ amountUsd: 2, paymentMethod: 'pagomovil_bdv' }),
       });
       assert.equal(sixth.status, 429);
+    });
+  });
+
+  await t.test('19. GET /api/activity no expone id crudo, referencia, pago ni datos personales', async () => {
+    store.set('orders/wa_008359388903', {
+      code: 'WA-388903',
+      uid: 'whatsapp:+584141234567',
+      user: { email: 'robado@example.com', displayName: 'Carlos Pérez' },
+      status: 'completed',
+      fulfillment: 'auto',
+      gameId: 'free-fire',
+      gameName: 'Free Fire',
+      productName: '100 Diamantes',
+      playerId: '8359388903',
+      referencia: '8359388903',
+      payment: {
+        method: 'pagomovil_bdv',
+        reference: '8359388903',
+        reportedAmountBs: 100,
+        providerResponse: { data: { user_bank_payment: { id: 8359388903 } } },
+      },
+      createdAt: Timestamp.now(),
+      updatedAt: Timestamp.now(),
+      expiresAt: Timestamp.fromMillis(Date.now() + 60_000),
+    });
+
+    await withServer(async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/activity`);
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      const raw = JSON.stringify(body);
+
+      for (const forbidden of [
+        'wa_008359388903',
+        '8359388903',
+        'WA-388903',
+        'robado@example.com',
+        'referencia',
+        'payment',
+        'playerId',
+        'orderId',
+      ]) {
+        assert.equal(raw.includes(forbidden), false, `activity no debe exponer ${forbidden}`);
+      }
+
+      assert.equal(body.data.items.length, 1);
+      assert.match(body.data.items[0].id, /^[a-f0-9]{16}$/);
+      assert.notEqual(body.data.items[0].id, 'wa_008359388903');
+      assert.equal(body.data.items[0].who, 'Carlos');
+      assert.equal(body.data.items[0].status, 'entregado');
+      assert.equal(body.data.items[0].playerId, undefined);
+      assert.equal(body.data.items[0].referencia, undefined);
+      assert.equal(body.data.items[0].payment, undefined);
+    });
+  });
+
+  await t.test('20. RF-VXBSCF: pago de WhatsApp no permite robar la referencia desde la Web (dos intentos, cero bypass)', async () => {
+    seedCheckoutConfig();
+    seedVerifyOrder('wa_008359388903', {
+      code: 'WA-388903',
+      uid: 'whatsapp:+584141234567',
+      status: 'completed',
+      referencia: '8359388903',
+      payment: {
+        reference: '8359388903',
+        reportedAmountBs: 100,
+        paidBs: 100,
+        verifiedAt: Timestamp.now(),
+        attempts: 1,
+      },
+    });
+    seedVerifyOrder('web-rf-vxbscf', { code: 'RF-VXBSCF', uid: 'u-web' });
+
+    pabiloMockFn = async () => pabiloDuplicatePayment();
+    const attacker = { uid: 'u-web', email: 'buyer@gmail.com', isStaff: false, isAdmin: false };
+
+    await assert.rejects(
+      () => ordersService.verifyPayment(attacker, 'web-rf-vxbscf', '8359388903', '190.1.2.3'),
+      (err) => err && err.code === 'payment_rejected' && /referencia ya fue utilizada/i.test(err.message)
+    );
+
+    let saved = store.get('orders/web-rf-vxbscf');
+    assert.equal(saved.status, 'payment_rejected');
+    assert.equal(saved.payment.reference, undefined);
+    assert.equal(saved.payment.timeoutPendingRef, undefined);
+    assert.equal((await mockDb.collection('paymentRefs').doc('8359388903').get()).exists, false);
+
+    // Segundo intento: tampoco hay auto-bypass ni rastro de la referencia.
+    await assert.rejects(
+      () => ordersService.verifyPayment(attacker, 'web-rf-vxbscf', '8359388903', '190.1.2.3'),
+      (err) => err && err.code === 'payment_rejected'
+    );
+
+    saved = store.get('orders/web-rf-vxbscf');
+    assert.equal(saved.status, 'payment_rejected');
+    assert.equal(saved.payment.reference, undefined);
+    assert.equal(saved.payment.timeoutPendingRef, undefined);
+    assert.equal(dispatchCalls, 0);
+  });
+
+  await t.test('21. reconciledDuplicate sólo con timeoutPendingRef real, reciente y sin locks ajenos', async () => {
+    assert.deepEqual(
+      new Set(buildReferenceLookupVariants('008359388903')),
+      new Set(['8359388903', '008359388903', '08359388903'])
+    );
+
+    seedCheckoutConfig();
+    seedVerifyOrder('web-retry-ok', {
+      uid: 'u-web',
+      payment: {
+        timeoutPendingRef: '08359388903',
+        timeoutPendingAt: Timestamp.fromMillis(Date.now() - 5 * 60_000),
+      },
+    });
+    pabiloMockFn = async () => pabiloDuplicatePayment();
+
+    const result = await ordersService.verifyPayment(
+      { uid: 'u-web', email: 'buyer@gmail.com', isStaff: false, isAdmin: false },
+      'web-retry-ok',
+      '8359388903',
+      '190.1.2.3'
+    );
+    assert.equal(result.verified, true);
+    assert.equal(dispatchCalls, 1);
+
+    const saved = store.get('orders/web-retry-ok');
+    assert.equal(saved.payment.reference, '8359388903');
+    assert.equal(saved.payment.timeoutPendingRef, undefined);
+    assert.equal(saved.payment.timeoutPendingAt, undefined);
+    assert.equal((await mockDb.collection('paymentRefs').doc('8359388903').get()).data().orderId, 'web-retry-ok');
+    assert.equal((await mockDb.collection('paymentRefs').doc('pabilo_id_8359388903').get()).data().orderId, 'web-retry-ok');
+  });
+
+  await t.test('22. reconciledDuplicate se rechaza con timeout viejo, lock canónico ajeno o asiento en bankLedger', async () => {
+    const attacker = { uid: 'u-web', email: 'buyer@gmail.com', isStaff: false, isAdmin: false };
+
+    // A) timeoutPendingRef caducado (> 60 min)
+    seedCheckoutConfig();
+    seedVerifyOrder('web-stale', {
+      payment: {
+        timeoutPendingRef: '8359388903',
+        timeoutPendingAt: Timestamp.fromMillis(Date.now() - 61 * 60_000),
+      },
+    });
+    pabiloMockFn = async () => pabiloDuplicatePayment();
+    await assert.rejects(
+      () => ordersService.verifyPayment(attacker, 'web-stale', '8359388903', '190.1.2.3'),
+      (err) => err && err.code === 'payment_rejected'
+    );
+    assert.equal(store.get('orders/web-stale').payment.reference, undefined);
+
+    // B) timeout válido, pero el movimiento canónico pertenece a otra orden
+    store.clear();
+    seedCheckoutConfig();
+    seedVerifyOrder('web-foreign-lock', {
+      payment: {
+        timeoutPendingRef: '8359388903',
+        timeoutPendingAt: Timestamp.now(),
+      },
+    });
+    store.set('paymentRefs/pabilo_id_777777', {
+      orderId: 'otra-orden',
+      orderCode: 'RF-OTRA01',
+    });
+    pabiloMockFn = async () =>
+      pabiloDuplicatePayment({
+        raw: { data: { user_bank_payment: { id: 777777, reference: '8359388903' } } },
+      });
+    await assert.rejects(
+      () => ordersService.verifyPayment(attacker, 'web-foreign-lock', '8359388903', '190.1.2.3'),
+      (err) => err && err.code === 'payment_rejected' && /RF-OTRA01/.test(err.message)
+    );
+    assert.equal(store.get('orders/web-foreign-lock').payment.reference, undefined);
+    assert.equal((await mockDb.collection('paymentRefs').doc('pabilo_id_777777').get()).exists, true);
+
+    // C) timeout válido, pero un asiento de bankLedger ya usó esa referencia
+    store.clear();
+    seedCheckoutConfig();
+    seedVerifyOrder('web-bankledger', {
+      payment: {
+        timeoutPendingRef: '8359388903',
+        timeoutPendingAt: Timestamp.now(),
+      },
+    });
+    store.set('bankLedger/inflow-otro', {
+      reference: '008359388903',
+      orderId: 'otra-orden',
+      amountBs: 100,
+    });
+    pabiloMockFn = async () => pabiloDuplicatePayment();
+    await assert.rejects(
+      () => ordersService.verifyPayment(attacker, 'web-bankledger', '8359388903', '190.1.2.3'),
+      (err) => err && err.code === 'payment_rejected'
+    );
+    assert.equal(store.get('orders/web-bankledger').payment.reference, undefined);
+  });
+
+  await t.test('23. surplusCredited bloqueado cuando is_new === false (aunque se reconcilie)', async () => {
+    seedCheckoutConfig();
+    seedVerifyOrder('web-surplus', {
+      payment: {
+        timeoutPendingRef: '8359388903',
+        timeoutPendingAt: Timestamp.now(),
+      },
+    });
+    pabiloMockFn = async () => pabiloDuplicatePayment({ reportedAmount: 150 });
+
+    const result = await ordersService.verifyPayment(
+      { uid: 'u-web', email: 'buyer@gmail.com', isStaff: false, isAdmin: false },
+      'web-surplus',
+      '8359388903',
+      '190.1.2.3'
+    );
+    assert.equal(result.verified, true);
+
+    const saved = store.get('orders/web-surplus');
+    assert.notEqual(saved.payment.surplusCredited, true);
+    const wallet = await mockDb.collection('users').doc('u-web').collection('wallet').get();
+    assert.equal(wallet.size, 0);
+  });
+
+  await t.test('24. Middleware de User-Agent: 403 a scripts y "Mozilla/5.0", pasa Chrome/Flutter y rutas excluidas', async () => {
+    await withServer(async (baseUrl) => {
+      for (const ua of ['python-requests/2.34.2', 'curl/8.23.0', 'Mozilla/5.0']) {
+        const res = await fetch(`${baseUrl}/api/activity`, { headers: { 'user-agent': ua } });
+        assert.equal(res.status, 403, `${ua} debe recibir 403`);
+      }
+
+      const chrome = await fetch(`${baseUrl}/api/activity`, {
+        headers: {
+          'user-agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        },
+      });
+      assert.equal(chrome.status, 200);
+
+      const flutter = await fetch(`${baseUrl}/api/activity`, {
+        headers: { 'user-agent': 'Dart/3.5 (dart:io)' },
+      });
+      assert.equal(flutter.status, 200);
+
+      const health = await fetch(`${baseUrl}/api/health`, {
+        headers: { 'user-agent': 'curl/8.23.0' },
+      });
+      assert.equal(health.status, 200);
+
+      const webhook = await fetch(`${baseUrl}/api/webhooks/inefable`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'user-agent': 'curl/8.23.0' },
+        body: '{}',
+      });
+      assert.equal(webhook.status, 401);
+
+      const sync = await fetch(`${baseUrl}/api/orders/sync-whatsapp`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'user-agent': 'python-requests/2.34.2' },
+        body: '{}',
+      });
+      assert.equal(sync.status, 401);
     });
   });
 });

@@ -770,6 +770,14 @@ test('9) Deduplicación por ceros a la izquierda: no duplica orders, paymentRefs
     tipoDespacho: 'AUTOMATICO',
     estado: 'COMPLETADO',
     subOrdenes: [],
+    providerResponse: {
+      data: {
+        user_bank_payment: {
+          id: 555001,
+          bank_reference_id: '0008356539220',
+        },
+      },
+    },
   };
 
   // A) Llega sync sin ceros a la izquierda y con code explícito
@@ -787,9 +795,18 @@ test('9) Deduplicación por ceros a la izquierda: no duplica orders, paymentRefs
   });
   assert.equal(resWithLeadingZeros.orderId, existingOrderId);
 
-  // Verificaciones: sin duplicados en orders, paymentRefs ni bankLedger
+  // Verificaciones: sin duplicados en orders ni bankLedger. El candado se
+  // guarda siempre también sin ceros y con los ids canónicos de Pabilo.
   assert.equal((await mockDb.collection('orders').doc('wa_8356539220').get()).exists, false);
-  assert.equal((await mockDb.collection('paymentRefs').doc('8356539220').get()).exists, false);
+  const cleanLock = await mockDb.collection('paymentRefs').doc('8356539220').get();
+  assert.equal(cleanLock.exists, true);
+  assert.equal(cleanLock.data().orderId, existingOrderId);
+  const pabiloLock = await mockDb.collection('paymentRefs').doc('pabilo_id_555001').get();
+  assert.equal(pabiloLock.exists, true);
+  assert.equal(pabiloLock.data().orderId, existingOrderId);
+  const bankRefLock = await mockDb.collection('paymentRefs').doc('bank_ref_8356539220').get();
+  assert.equal(bankRefLock.exists, true);
+  assert.equal(bankRefLock.data().orderId, existingOrderId);
 
   const allOrders = await mockDb.collection('orders').get();
   assert.equal(allOrders.size, 1, 'Solo debe existir 1 documento en orders');
