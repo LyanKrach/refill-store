@@ -12,6 +12,7 @@ node_modules/
 # `npm run build`, así que versionarlos sólo produce conflictos de merge.
 dist/
 build/
+video/out/
 functions/lib/
 *.tsbuildinfo
 
