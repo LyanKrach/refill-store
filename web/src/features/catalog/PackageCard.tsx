@@ -16,6 +16,9 @@ import { formatBs, formatProductBadge, formatUsd } from '@/lib/format';
 import { cn, hexToRgb } from '@/lib/utils';
 import type { Game, PublicProduct } from '@/types/models';
 
+const DEFAULT_EVO_BOX_IMAGE_URL =
+  'https://storage.googleapis.com/refill-e254f-catalogo/catalog/productos/1794799515225-f4ef7833.webp';
+
 interface PackageCardProps {
   product: PublicProduct;
   game: Game;
@@ -30,8 +33,13 @@ export function PackageCard({ product, game, selected, onSelect, index = 0 }: Pa
   const soldOut = product.stock !== null && product.stock <= 0;
   const isManual = product.fulfillment === 'manual';
   const hasDiscount = product.compareAtUsd !== null && product.compareAtUsd > product.priceUsd;
-  const hasCustomImage = Boolean(product.imageUrl && product.imageUrl !== game.coverUrl && product.imageUrl !== game.logoUrl);
-  const showProductImage = Boolean(product.imageUrl && (game.providerFamily !== 'topup' || hasCustomImage));
+  const effectiveImageUrl =
+    product.imageUrl === '/products/caja-evo.svg' ||
+    (!product.imageUrl && /caja/i.test(product.name) && /evo/i.test(product.name))
+      ? DEFAULT_EVO_BOX_IMAGE_URL
+      : product.imageUrl;
+  const hasCustomImage = Boolean(effectiveImageUrl && effectiveImageUrl !== game.coverUrl && effectiveImageUrl !== game.logoUrl);
+  const showProductImage = Boolean(effectiveImageUrl && (game.providerFamily !== 'topup' || hasCustomImage));
   // Los catálogos sincronizados (FazerCards antes, Central One ahora) nombran
   // cada oferta a su manera: el nombre dice más que la cantidad sola.
   const isSyncedCatalog = game.provider === 'fazercards' || game.provider === 'centralone';
@@ -107,7 +115,7 @@ export function PackageCard({ product, game, selected, onSelect, index = 0 }: Pa
             manda. */}
         {showProductImage ? (
           <img
-            src={product.imageUrl}
+            src={effectiveImageUrl}
             alt=""
             aria-hidden
             loading="lazy"

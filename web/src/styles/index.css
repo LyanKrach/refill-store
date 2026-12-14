@@ -92,9 +92,18 @@
   }
 
   .input-base {
-    @apply w-full rounded-xl border border-base-600 bg-base-900/80 px-4 py-3 text-white
+    @apply w-full rounded-xl border border-base-600 bg-base-900/80 px-4 py-3 text-white caret-neon-crimson
            placeholder:text-slate-500 outline-none transition
            focus:border-neon-red focus:ring-2 focus:ring-neon-red/30;
+  }
+
+  .input-base:-webkit-autofill,
+  .input-base:-webkit-autofill:hover,
+  .input-base:-webkit-autofill:focus {
+    -webkit-text-fill-color: #ffffff;
+    caret-color: #ff5a52;
+    box-shadow: 0 0 0 1000px #0a0a11 inset;
+    transition: background-color 9999s ease-out 0s;
   }
 
   .label-base {

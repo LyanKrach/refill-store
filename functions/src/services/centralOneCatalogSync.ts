@@ -1351,7 +1351,7 @@ function extraImage(label: string, kind: ProductKind): string {
   if (/weekly|semanal/i.test(label)) return '/products/tarjeta-semanal.svg';
   if (/monthly|mensual/i.test(label)) return '/products/tarjeta-mensual.svg';
   if (/booyah/i.test(label)) return '/products/pase-booyah.svg';
-  if (/caja/i.test(label) && /evo/i.test(label)) return '/products/caja-evo.svg';
+  if (/caja/i.test(label) && /evo/i.test(label)) return 'https://storage.googleapis.com/refill-e254f-catalogo/catalog/productos/1794799515225-f4ef7833.webp';
   if (/fragmento/i.test(label) && /evo/i.test(label)) return '/products/fragmento-evo.svg';
   return '';
 }

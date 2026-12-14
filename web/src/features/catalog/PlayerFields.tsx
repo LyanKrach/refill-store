@@ -369,9 +369,21 @@ export function PlayerFields({
                 onChange({ ...values, [field.key]: next });
               }}
               onBlur={onBlur}
+              onFocus={(event) => {
+                if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                  const target = event.currentTarget;
+                  window.setTimeout(() => {
+                    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  }, 180);
+                }
+              }}
               leftIcon={iconFor(field)}
               error={(showErrors || invalid) && invalid ? field.help : null}
-              className={fields.length === 1 ? 'text-lg font-semibold tracking-wide max-sm:py-2.5 max-sm:text-base' : undefined}
+              className={
+                fields.length === 1
+                  ? 'pr-12 text-lg font-semibold tracking-wide text-white max-sm:py-2.5 max-sm:text-[16px]'
+                  : 'pr-12 text-white'
+              }
               rightSlot={
                 valid && field.type !== 'password' ? (
                   <motion.span

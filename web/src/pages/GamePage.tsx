@@ -156,6 +156,7 @@ export function GamePage() {
   // Precargado desde el enlace del creador: sin esto nadie lo escribiría.
   const [creatorCode, setCreatorCode] = useState(() => readCreatorCode());
   const [codesOpen, setCodesOpen] = useState(false);
+  const [changeIdOpen, setChangeIdOpen] = useState(false);
   const [preview, setPreview] = useState<PricePreview | null>(null);
   const [useWalletChecked, setUseWalletChecked] = useState(false);
   const [walletAmountUsd, setWalletAmountUsd] = useState<number | undefined>(undefined);
@@ -174,6 +175,7 @@ export function GamePage() {
   const verifyAbortRef = useRef<AbortController | null>(null);
   const verifyTimerRef = useRef<number | null>(null);
   const lastVerifiedKeyRef = useRef('');
+  const verifyPlayerIdRef = useRef<(auto?: boolean) => Promise<void>>(async () => {});
 
   const game = catalog.data?.game;
   const isRobloxUser = isRobloxUserGame(game);
@@ -426,6 +428,8 @@ export function GamePage() {
     setTab('auto');
     setPlayerValues({});
     setPlayerValidation(null);
+    setChangeIdOpen(false);
+    lastVerifiedKeyRef.current = '';
     setRoblox2FaConfirmed(false);
     setTouched(false);
     navigate(ROUTES.game(gameId));
@@ -480,6 +484,8 @@ export function GamePage() {
 
   useEffect(() => {
     setRoblox2FaConfirmed(false);
+    setChangeIdOpen(false);
+    lastVerifiedKeyRef.current = '';
   }, [game?.id]);
 
   useEffect(() => {
@@ -497,6 +503,32 @@ export function GamePage() {
   useEffect(() => {
     if (selected?.id) notifyTour('package-selected');
   }, [selected?.id, notifyTour]);
+
+  const validationKey = (values: Record<string, string>) =>
+    fields.map((field) => `${field.key}:${(values[field.key] ?? '').trim()}`).join('|');
+
+  // Auto-verificación: sólo con un ID completo, 700 ms después de la última
+  // tecla. Cada cambio cancela el temporizador y la petición en curso; el
+  // botón «Verificar ID» sigue disponible como respaldo manual.
+  useEffect(() => {
+    if (!requiresFazerValidation || !idIsValid || !game) return undefined;
+    const key = validationKey(playerValues);
+    if (key === lastVerifiedKeyRef.current) return undefined;
+
+    const timer = window.setTimeout(() => {
+      verifyTimerRef.current = null;
+      void verifyPlayerIdRef.current(true);
+    }, 700);
+    verifyTimerRef.current = timer;
+
+    return () => {
+      window.clearTimeout(timer);
+      if (verifyTimerRef.current === timer) verifyTimerRef.current = null;
+      verifyAbortRef.current?.abort();
+    };
+    // `validationKey` ya resume juego, campos y valores.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [game?.id, idIsValid, requiresFazerValidation, playerValues]);
 
   if (catalog.isLoading || storefrontCatalog.isLoading) return <FullPageLoader label="Cargando el catálogo…" />;
 
@@ -605,9 +637,6 @@ export function GamePage() {
     startCheckout();
   };
 
-  const validationKey = (values: Record<string, string>) =>
-    fields.map((field) => `${field.key}:${(values[field.key] ?? '').trim()}`).join('|');
-
   const verifyPlayerId = async (auto = false) => {
     if (!idIsValid || validatingPlayer || !game || !requiresFazerValidation) {
       if (!auto) setTouched(true);
@@ -648,6 +677,7 @@ export function GamePage() {
       if (controller.signal.aborted) return;
 
       if (!result.valid) {
+        lastVerifiedKeyRef.current = validationKey(playerValues);
         toast.error(
           result.message ||
             `No pudimos confirmar este ID de ${validationName}. Por favor revisa los datos antes de continuar.`
@@ -662,6 +692,9 @@ export function GamePage() {
         profile: result.profile ?? null,
       });
       lastVerifiedKeyRef.current = validationKey(values);
+      if (isFreeFireGame) {
+        setChangeIdOpen(false);
+      }
       if (result.status === 'unverified') {
         if (!auto) {
           toast(result.message || 'No fue posible verificar el apodo en este momento, pero puedes continuar.', {
@@ -679,6 +712,7 @@ export function GamePage() {
       if ((error as Error | null)?.name === 'AbortError') return;
       if (error instanceof ApiError) {
         if (error.status === 422) {
+          lastVerifiedKeyRef.current = validationKey(playerValues);
           toast.error(`ID no confirmado en ${validationName}. Por favor revisa los datos con el comprador.`);
           return;
         }
@@ -695,34 +729,12 @@ export function GamePage() {
       }
     }
   };
-  const verifyPlayerIdRef = useRef(verifyPlayerId);
   verifyPlayerIdRef.current = verifyPlayerId;
 
-  // Auto-verificación: sólo con un ID completo, 700 ms después de la última
-  // tecla. Cada cambio cancela el temporizador y la petición en curso; el
-  // botón «Verificar ID» sigue disponible como respaldo manual.
-  useEffect(() => {
-    if (!requiresFazerValidation || !idIsValid || !game) return undefined;
-    const key = validationKey(playerValues);
-    if (key === lastVerifiedKeyRef.current) return undefined;
-
-    const timer = window.setTimeout(() => {
-      verifyTimerRef.current = null;
-      void verifyPlayerIdRef.current(true);
-    }, 700);
-    verifyTimerRef.current = timer;
-
-    return () => {
-      window.clearTimeout(timer);
-      if (verifyTimerRef.current === timer) verifyTimerRef.current = null;
-      verifyAbortRef.current?.abort();
-    };
-    // `validationKey` ya resume juego, campos y valores.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [game?.id, idIsValid, requiresFazerValidation, playerValues, playerValidation, selected?.id]);
+  const showFreeFireVerifiedCard = Boolean(isFreeFireGame && playerIdVerified && primaryField);
 
   return (
-    <div className="relative pb-40">
+    <div className="relative pb-56 md:pb-40">
       <AnimatedBackground className="h-[420px]" />
 
       <div className="relative mx-auto max-w-3xl px-4 pt-4">
@@ -794,118 +806,144 @@ export function GamePage() {
               background: `linear-gradient(180deg, rgba(${hexToRgb(accent)}, 0.06), transparent)`,
             }}
           >
-            <PlayerFields
-              fields={fields}
-              values={playerValues}
-              onChange={(next) => {
-                setPlayerValues(next);
-                if (playerValidation) {
-                  const hasChanged = fields.some(
-                    (field) => (next[field.key] ?? '').trim() !== (playerValidation.values[field.key] ?? '')
-                  );
-                  if (hasChanged) setPlayerValidation(null);
-                }
-              }}
-              showErrors={touched}
-              onBlur={() => setTouched(true)}
-              idPrefix="compra"
-              isRobloxUser={isRobloxUser}
-            />
-
-            {requiresFazerValidation && (
-              <div className="mt-3 space-y-2">
-                <div data-tour="verify-id-button" className="w-fit">
-                <Button
-                  variant={playerIdVerified ? 'success' : 'secondary'}
-                  size="sm"
-                  type="button"
-                  onClick={() => void verifyPlayerId(false)}
-                  disabled={!idIsValid || validatingPlayer}
-                >
-                  {validatingPlayer ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <BadgeCheck className="h-4 w-4" aria-hidden />}
-                  {validatingPlayer ? 'Verificando ID…' : playerIdVerified ? 'ID verificado' : 'Verificar ID'}
-                </Button>
+            {showFreeFireVerifiedCard && primaryField && (
+              <div>
+                <div data-tour="verified-player-badge">
+                  <PlayerProfileCard
+                    uid={(playerValues[primaryField.key] ?? '').trim()}
+                    nickname={playerValidation?.playerName ?? ''}
+                    region={playerValidation?.region}
+                    profile={playerValidation?.profile ?? null}
+                  />
                 </div>
-                {playerIdVerified && (
-                  <p
-                    className={cn(
-                      'flex items-center gap-1.5 text-xs',
-                      playerValidation?.playerName ? 'text-emerald-300' : 'text-amber-300'
-                    )}
-                    role="status"
-                    data-tour="verified-player-badge"
-                  >
-                    <BadgeCheck className="h-4 w-4 shrink-0" aria-hidden />
-                    {playerValidation?.playerName ? (
-                      <>
-                        Cuenta verificada: <span className="font-semibold text-emerald-200">{playerValidation.playerName}</span>
-                        {playerValidation?.region ? ` · ${playerValidation.region}` : ''}
-                      </>
-                    ) : (
-                      'Cuenta lista para recargar'
-                    )}
-                  </p>
-                )}
-              </div>
-            )}
 
-            {isFreeFireGame && playerIdVerified && primaryField && (
-              <div className="mt-3">
-                <PlayerProfileCard
-                  uid={(playerValues[primaryField.key] ?? '').trim()}
-                  nickname={playerValidation?.playerName ?? ''}
-                  region={playerValidation?.region}
-                  profile={playerValidation?.profile ?? null}
-                  onEdit={() => {
-                    // Evita que la auto-verificación vuelva a mostrar la
-                    // tarjeta antes de que el cliente cambie el ID.
-                    lastVerifiedKeyRef.current = validationKey(playerValues);
-                    setPlayerValidation(null);
-                    verifyAbortRef.current?.abort();
-                    document.getElementById(`compra-${primaryField.key}`)?.focus();
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextOpen = !changeIdOpen;
+                    setChangeIdOpen(nextOpen);
+                    if (nextOpen) {
+                      window.setTimeout(() => {
+                        document.getElementById(`compra-${primaryField.key}`)?.focus();
+                      }, 80);
+                    }
                   }}
-                />
+                  aria-expanded={changeIdOpen}
+                  className="mt-3 flex items-center gap-1.5 text-sm text-slate-400 transition-colors hover:text-white"
+                >
+                  Cambiar ID
+                  <ChevronDown
+                    className={cn('h-4 w-4 transition-transform', changeIdOpen && 'rotate-180')}
+                    aria-hidden
+                  />
+                </button>
               </div>
             )}
 
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setHelpOpen(true)}
-                className="inline-flex items-center gap-1 text-xs text-neon-crimson hover:underline"
-              >
-                <HelpCircle className="h-3 w-3" aria-hidden />
-                ¿Dónde encuentro mis datos?
-              </button>
+            {(!showFreeFireVerifiedCard || changeIdOpen) && (
+              <div className={cn(showFreeFireVerifiedCard && 'mt-3 border-t border-base-600/70 pt-3')}>
+                <PlayerFields
+                  fields={fields}
+                  values={playerValues}
+                  onChange={(next) => {
+                    setPlayerValues(next);
+                    if (validationKey(next) !== lastVerifiedKeyRef.current) {
+                      lastVerifiedKeyRef.current = '';
+                    }
+                    if (playerValidation) {
+                      const hasChanged = fields.some(
+                        (field) => (next[field.key] ?? '').trim() !== (playerValidation.values[field.key] ?? '')
+                      );
+                      if (hasChanged) setPlayerValidation(null);
+                    }
+                  }}
+                  showErrors={touched}
+                  onBlur={() => setTouched(true)}
+                  idPrefix="compra"
+                  isRobloxUser={isRobloxUser}
+                />
 
-              {gameSavedIds.length > 0 && (
-                <>
-                  <span className="text-slate-700">·</span>
-                  {gameSavedIds.slice(0, 3).map((saved) => (
-                    <button
-                      key={saved.id}
-                      type="button"
-                      onClick={() => {
-                        // Un acceso guardado trae el ID y sus campos extra.
-                        setPlayerValues({
-                          ...(saved.playerFields ?? {}),
-                          [primaryField.key]: saved.playerId,
-                        });
-                        setTouched(true);
-                      }}
-                      className={cn(
-                        'rounded-full border px-2.5 py-1 text-xs font-medium transition',
-                        playerValues[primaryField.key] === saved.playerId
-                          ? 'border-neon-red bg-neon-red/15 text-white'
-                          : 'border-base-600 bg-base-900 text-slate-400 hover:text-white'
-                      )}
-                    >
-                      {saved.label}
-                    </button>
-                  ))}
-                </>
-              )}
-            </div>
+                {requiresFazerValidation && (
+                  <div className="mt-3 space-y-2">
+                    <div data-tour="verify-id-button" className="w-fit">
+                      <Button
+                        variant={playerIdVerified ? 'success' : 'secondary'}
+                        size="sm"
+                        type="button"
+                        onClick={() => {
+                          lastVerifiedKeyRef.current = '';
+                          void verifyPlayerId(false);
+                        }}
+                        disabled={!idIsValid || validatingPlayer}
+                      >
+                        {validatingPlayer ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <BadgeCheck className="h-4 w-4" aria-hidden />}
+                        {validatingPlayer ? 'Verificando ID…' : playerIdVerified ? 'ID verificado' : 'Verificar ID'}
+                      </Button>
+                    </div>
+                    {playerIdVerified && !isFreeFireGame && (
+                      <p
+                        className={cn(
+                          'flex items-center gap-1.5 text-xs',
+                          playerValidation?.playerName ? 'text-emerald-300' : 'text-amber-300'
+                        )}
+                        role="status"
+                        data-tour="verified-player-badge"
+                      >
+                        <BadgeCheck className="h-4 w-4 shrink-0" aria-hidden />
+                        {playerValidation?.playerName ? (
+                          <>
+                            Cuenta verificada: <span className="font-semibold text-emerald-200">{playerValidation.playerName}</span>
+                            {playerValidation?.region ? ` · ${playerValidation.region}` : ''}
+                          </>
+                        ) : (
+                          'Cuenta lista para recargar'
+                        )}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setHelpOpen(true)}
+                    className="inline-flex items-center gap-1 text-xs text-neon-crimson hover:underline"
+                  >
+                    <HelpCircle className="h-3 w-3" aria-hidden />
+                    ¿Dónde encuentro mis datos?
+                  </button>
+
+                  {gameSavedIds.length > 0 && (
+                    <>
+                      <span className="text-slate-700">·</span>
+                      {gameSavedIds.slice(0, 3).map((saved) => (
+                        <button
+                          key={saved.id}
+                          type="button"
+                          onClick={() => {
+                            // Un acceso guardado trae el ID y sus campos extra.
+                            setPlayerValues({
+                              ...(saved.playerFields ?? {}),
+                              [primaryField.key]: saved.playerId,
+                            });
+                            lastVerifiedKeyRef.current = '';
+                            setTouched(true);
+                          }}
+                          className={cn(
+                            'rounded-full border px-2.5 py-1 text-xs font-medium transition',
+                            playerValues[primaryField.key] === saved.playerId
+                              ? 'border-neon-red bg-neon-red/15 text-white'
+                              : 'border-base-600 bg-base-900 text-slate-400 hover:text-white'
+                          )}
+                        >
+                          {saved.label}
+                        </button>
+                      ))}
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
 
             {game.validatesPlayerId === false && !requiresFazerValidation && (
               <p className="mt-3 flex items-start gap-1.5 rounded-xl bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">

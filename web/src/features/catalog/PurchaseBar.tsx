@@ -5,6 +5,7 @@
  * cuando ya hay un paquete seleccionado, así no roba espacio en la primera
  * pantalla, que es la más importante en móvil.
  */
+import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowRight, Loader2, Minus, Plus } from 'lucide-react';
 import { formatBs, formatUsd } from '@/lib/format';
@@ -48,6 +49,41 @@ export function PurchaseBar({
   const limit = Math.max(1, Math.min(MAX_QUANTITY, maxQuantity));
   const fallbackBs = product ? product.priceBs * quantity : 0;
   const fallbackUsd = product ? product.priceUsd * quantity : 0;
+  const [isTyping, setIsTyping] = useState(false);
+
+  useEffect(() => {
+    let blurTimer: number | null = null;
+    const isInputEl = (el: EventTarget | null) => {
+      if (!(el instanceof HTMLElement)) return false;
+      return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA';
+    };
+
+    const handleFocusIn = (event: FocusEvent) => {
+      if (blurTimer !== null) {
+        window.clearTimeout(blurTimer);
+        blurTimer = null;
+      }
+      if (isInputEl(event.target)) {
+        setIsTyping(true);
+      }
+    };
+
+    const handleFocusOut = () => {
+      if (blurTimer !== null) window.clearTimeout(blurTimer);
+      blurTimer = window.setTimeout(() => {
+        const active = document.activeElement;
+        setIsTyping(isInputEl(active));
+      }, 120);
+    };
+
+    document.addEventListener('focusin', handleFocusIn);
+    document.addEventListener('focusout', handleFocusOut);
+    return () => {
+      if (blurTimer !== null) window.clearTimeout(blurTimer);
+      document.removeEventListener('focusin', handleFocusIn);
+      document.removeEventListener('focusout', handleFocusOut);
+    };
+  }, []);
 
   return (
     <AnimatePresence>
@@ -58,7 +94,10 @@ export function PurchaseBar({
           exit={{ y: 100, opacity: 0 }}
           transition={{ type: 'spring', damping: 28, stiffness: 320 }}
           data-tour="purchase-bar"
-          className="fixed inset-x-0 bottom-0 z-40 border-t border-base-600 bg-base-900/95 backdrop-blur-lg"
+          className={cn(
+            'fixed inset-x-0 bottom-0 z-40 border-t border-base-600 bg-base-900/95 backdrop-blur-lg',
+            isTyping && 'max-md:hidden'
+          )}
         >
           {/* pb extra en móvil para no quedar debajo de la navegación inferior */}
           <div className="safe-bottom mx-auto max-w-3xl px-4 pb-[76px] pt-3 md:pb-3">
