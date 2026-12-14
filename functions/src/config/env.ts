@@ -37,6 +37,9 @@ export const FAZERCARDS_WEBHOOK_TOKEN = defineSecret('FAZERCARDS_WEBHOOK_TOKEN')
 /** API key de Central One (`co_live_…`). Nunca llega al navegador. */
 export const CENTRAL_ONE_API_KEY = defineSecret('CENTRAL_ONE_API_KEY');
 
+/** API key del microservicio de perfiles enriquecidos de Free Fire. */
+export const FF_PROFILE_API_KEY = defineSecret('FF_PROFILE_API_KEY');
+
 /**
  * Secreto HMAC de los avisos de Central One (`X-CentralOne-Signature`).
  *
@@ -137,6 +140,7 @@ export const API_SECRETS = [
   FAZERCARDS_WEBHOOK_TOKEN,
   CENTRAL_ONE_API_KEY,
   CENTRAL_ONE_WEBHOOK_SECRET,
+  FF_PROFILE_API_KEY,
   SETUP_TOKEN,
   TELEGRAM_BOT_TOKEN,
   RESEND_API_KEY,

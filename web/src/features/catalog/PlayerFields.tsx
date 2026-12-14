@@ -371,7 +371,7 @@ export function PlayerFields({
               onBlur={onBlur}
               leftIcon={iconFor(field)}
               error={(showErrors || invalid) && invalid ? field.help : null}
-              className={fields.length === 1 ? 'text-lg font-semibold tracking-wide' : undefined}
+              className={fields.length === 1 ? 'text-lg font-semibold tracking-wide max-sm:py-2.5 max-sm:text-base' : undefined}
               rightSlot={
                 valid && field.type !== 'password' ? (
                   <motion.span

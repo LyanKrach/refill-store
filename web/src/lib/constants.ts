@@ -19,6 +19,7 @@ export const ROUTES = {
   ticket: (id: string) => `/soporte/${id}`,
   faq: '/ayuda',
   privacy: '/privacidad',
+  terms: '/terminos-y-condiciones',
   accountDeletion: '/eliminar-cuenta',
   login: '/entrar',
   admin: '/admin',

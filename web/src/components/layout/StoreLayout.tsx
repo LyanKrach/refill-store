@@ -20,6 +20,8 @@ import {
   Coins,
   Users,
   ChevronRight,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import toast from 'react-hot-toast';
@@ -39,6 +41,12 @@ import { Button, ButtonLink } from '@/components/ui/Button';
 import type { StoreNotice } from '@/types/models';
 import { resolveNavigationTarget, useSmartStoreNavigate } from '@/lib/scrollTargets';
 import { buildTelegramSupportUrl, getActiveSupportChannels } from '@/lib/support';
+import {
+  isUiSoundEnabled,
+  playUiPop,
+  setUiSoundEnabled,
+  unlockUiAudio,
+} from '@/lib/uiSounds';
 
 function Logo() {
   return (
@@ -66,6 +74,26 @@ function RateChip() {
 function Header({ onOpenMenu }: { onOpenMenu: () => void }) {
   const { user, me, isStaff } = useAuth();
   const tour = useRechargeTour();
+  const [soundOn, setSoundOn] = useState(() => isUiSoundEnabled());
+
+  // El AudioContext sólo se crea tras la primera interacción del usuario
+  // (política de autoplay de los navegadores).
+  useEffect(() => {
+    const unlock = () => unlockUiAudio();
+    window.addEventListener('pointerdown', unlock, { once: true });
+    window.addEventListener('keydown', unlock, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, []);
+
+  const toggleSound = () => {
+    const next = !soundOn;
+    setUiSoundEnabled(next);
+    setSoundOn(next);
+    if (next) playUiPop();
+  };
 
   return (
     <header className="sticky top-0 z-40 border-b border-base-600/70 bg-base-900/85 backdrop-blur-lg">
@@ -82,6 +110,17 @@ function Header({ onOpenMenu }: { onOpenMenu: () => void }) {
           >
             <span aria-hidden>🎓</span>
             <span className="hidden md:inline">Cómo comprar</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleSound}
+            className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-300 transition hover:bg-base-700 hover:text-white"
+            aria-label={soundOn ? 'Silenciar sonidos de la interfaz' : 'Activar sonidos de la interfaz'}
+            aria-pressed={soundOn}
+            title={soundOn ? 'Silenciar sonidos' : 'Activar sonidos'}
+          >
+            {soundOn ? <Volume2 className="h-5 w-5" aria-hidden /> : <VolumeX className="h-5 w-5" aria-hidden />}
           </button>
 
           <RateChip />
@@ -480,6 +519,11 @@ function Footer() {
                 <li>
                   <Link to={ROUTES.privacy} className="hover:text-white">
                     Política de privacidad
+                  </Link>
+                </li>
+                <li>
+                  <Link to={ROUTES.terms} className="hover:text-white">
+                    Términos y condiciones
                   </Link>
                 </li>
                 <li>

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { Eye, EyeOff, Gamepad2, History, Lock, Mail, Phone, ShieldCheck, User, Zap } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -8,6 +9,7 @@ import { Input } from '@/components/ui/Field';
 import { BrandLockup } from '@/components/common/Brand';
 import { api } from '@/lib/api';
 import { isPhoneInput, normalizePhone } from '@/lib/phone';
+import { ROUTES } from '@/lib/constants';
 import { cn } from '@/lib/utils';
 
 const BENEFITS = [
@@ -59,6 +61,7 @@ export function AuthCard({ onSuccess, isModal = false }: AuthCardProps) {
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [pendingNotice, setPendingNotice] = useState<string | null>(null);
+  const [termsAccepted, setTermsAccepted] = useState(false);
 
   const isGmailRegister =
     mode === 'register' && email.trim().toLowerCase().endsWith('@gmail.com');
@@ -72,7 +75,8 @@ export function AuthCard({ onSuccess, isModal = false }: AuthCardProps) {
     mode === 'register' &&
     email.includes('@') &&
     name.trim().length >= 2 &&
-    (!isGmailRegister || password.length >= 6);
+    (!isGmailRegister || password.length >= 6) &&
+    termsAccepted;
 
   const canSubmit = isLoginValid || isRegisterValid;
 
@@ -333,6 +337,38 @@ export function AuthCard({ onSuccess, isModal = false }: AuthCardProps) {
           <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2.5 text-xs text-emerald-200">
             {pendingNotice}
           </div>
+        )}
+
+        {mode === 'register' && (
+          <label className="flex cursor-pointer select-none items-start gap-2.5 rounded-xl border border-base-600 bg-base-900/60 px-3 py-2.5 text-xs leading-relaxed text-slate-300">
+            <input
+              type="checkbox"
+              checked={termsAccepted}
+              onChange={(event) => setTermsAccepted(event.target.checked)}
+              className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-base-500 bg-base-800 accent-[#f03030] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neon-red/60"
+            />
+            <span>
+              He leído y acepto los{' '}
+              <Link
+                to={ROUTES.terms}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-neon-crimson underline underline-offset-2"
+              >
+                Términos y condiciones
+              </Link>{' '}
+              y la{' '}
+              <Link
+                to={ROUTES.privacy}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-neon-crimson underline underline-offset-2"
+              >
+                Política de privacidad
+              </Link>
+              .
+            </span>
+          </label>
         )}
 
         <Button

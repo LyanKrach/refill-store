@@ -68,7 +68,7 @@ export function GameSelector({ games, selectedId, onSelect, onEnd, hasMore = fal
   return (
     <div className="relative -mx-4 px-4">
       <div ref={scrollerRef} onScroll={updateScroll} className="overflow-x-auto scroll-smooth pb-1 no-scrollbar" aria-label="Juegos disponibles">
-      <ul className="flex w-max gap-3 pr-12">
+      <ul className="flex w-max gap-2.5 pr-12 sm:gap-3">
         {games.map((game, index) => {
           const selected = game.id === selectedId;
           const accent = game.accentColor || '#F03030';
@@ -89,7 +89,7 @@ export function GameSelector({ games, selectedId, onSelect, onEnd, hasMore = fal
                 onClick={() => onSelect(game.id)}
                 data-selected={selected}
                 aria-pressed={selected}
-                className="neon-card sheen group relative block aspect-square w-[132px] overflow-hidden p-0 text-left sm:w-[152px]"
+                className="neon-card sheen group relative block aspect-square w-[116px] overflow-hidden p-0 text-left sm:w-[152px]"
                 style={
                   {
                     '--accent': accent,
@@ -153,7 +153,7 @@ export function GameSelector({ games, selectedId, onSelect, onEnd, hasMore = fal
                   </motion.span>
                 )}
 
-                <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 p-2.5">
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 p-2 sm:p-2.5">
                   <p
                     className={`line-clamp-2 text-xs leading-tight transition-colors drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)] ${
                       selected ? 'font-black text-white' : 'font-bold text-white/95 group-hover:text-white'

@@ -7,12 +7,8 @@
     "dev": "remotion studio src/index.ts",
     "build": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
-    "render": "remotion render src/index.ts RefillPromo \"C:\\Users\\Usuario\\OneDrive\\Imágenes\\Flayers\\refill-store-promo.mp4\"",
-    "render:local": "remotion render src/index.ts RefillPromo out/refill-store-promo.mp4",
-    "still:hook": "remotion still src/index.ts RefillPromo out/still-hook.png --frame=55",
-    "still:solution": "remotion still src/index.ts RefillPromo out/still-solution.png --frame=220",
-    "still:trust": "remotion still src/index.ts RefillPromo out/still-trust.png --frame=470",
-    "still:cta": "remotion still src/index.ts RefillPromo out/still-cta.png --frame=595"
+    "render": "remotion render src/index.ts RefillPromo out/refill-promo.mp4",
+    "still": "remotion still src/index.ts RefillPromo out/still.png --frame=60"
   },
   "dependencies": {
     "@remotion/cli": "^4.0.242",

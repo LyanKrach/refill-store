@@ -45,6 +45,7 @@ import { AdminPushNotifications } from '@/pages/admin/AdminPushNotifications';
 import { AdminChatbotPage } from '@/pages/admin/AdminChatbotPage';
 import { AdminBankLedger } from '@/pages/admin/AdminBankLedger';
 import { AccountDeletionPage, PrivacyPolicyPage } from '@/pages/PrivacyPolicyPage';
+import { TermsAndConditionsPage } from '@/pages/TermsAndConditionsPage';
 
 /**
  * Gate global de mantenimiento para la tienda pública.
@@ -104,6 +105,7 @@ export function App() {
           <Route path="ayuda" element={<FaqPage />} />
           <Route path="soporte" element={<SupportPage />} />
           <Route path="privacidad" element={<PrivacyPolicyPage />} />
+          <Route path="terminos-y-condiciones" element={<TermsAndConditionsPage />} />
           <Route path="eliminar-cuenta" element={<AccountDeletionPage />} />
 
           <Route

@@ -25,6 +25,10 @@ import { rateLimit } from '../middleware/rateLimit';
 import * as fazerCards from '../services/fazercards';
 import * as chatbotService from '../services/chatbot';
 import * as centralOne from '../services/centralOne';
+import {
+  fetchEnrichedFreeFireProfile,
+  type EnrichedFreeFireProfile,
+} from '../services/ffProfileEnricher';
 import { failedPrecondition, invalidArgument, notFound, providerError } from '../lib/errors';
 import { resolveFazerValidationCategory } from '../lib/validation';
 
@@ -516,6 +520,8 @@ type GameValidationResponse = {
   region: null;
   status: 'valid' | 'invalid' | 'unverified';
   message?: string;
+  /** Sólo Free Fire: perfil enriquecido del microservicio. Nunca condiciona la validación. */
+  profile?: EnrichedFreeFireProfile | null;
 };
 
 function unverifiedResponse(message = UNVERIFIED_MESSAGE): GameValidationResponse {
@@ -701,27 +707,51 @@ publicRouter.post(
 
     const game = await catalog.getGame(gameId).catch(() => null);
 
+    // Free Fire es el único juego con perfil enriquecido. La validación sigue
+    // dependiendo exclusivamente de Central One: el perfil es un extra.
+    const isFreeFire = centralOne.normalizeGameSlug(gameId) === 'free-fire';
+    let enrichedProfile: EnrichedFreeFireProfile | null = null;
+
     // Catálogo de Central One: va antes del camino por slug porque
     // `isSupportedGame` reconoce cualquier id que contenga «free-fire» o
     // «blood-strike», también los `co-*`, y los mandaría al producto fijo.
     if (game?.provider === 'centralone') {
-      return ok(
-        res,
-        await validateCentralOneCatalogGame(req, res, game, {
-          playerId,
-          zoneId,
-          fields: rawFields,
-          productId: body.productId,
-        })
-      );
+      const input = { playerId, zoneId, fields: rawFields, productId: body.productId };
+      if (!isFreeFire) {
+        return ok(res, await validateCentralOneCatalogGame(req, res, game, input));
+      }
+
+      // En Free Fire, la validación y el perfil salen en paralelo. Si el perfil
+      // falla o tarda, `fetchEnrichedFreeFireProfile` devuelve `null` y la
+      // validación obligatoria no se ve afectada.
+      const [validation, enriched] = await Promise.allSettled([
+        validateCentralOneCatalogGame(req, res, game, input),
+        fetchEnrichedFreeFireProfile(playerId),
+      ]);
+      if (validation.status === 'rejected') throw validation.reason;
+
+      enrichedProfile = enriched.status === 'fulfilled' ? enriched.value : null;
+      return ok(res, { ...validation.value, profile: enrichedProfile });
     }
 
     if (centralOne.isSupportedGame(gameId)) {
-      const cOneResult = await centralOne.validatePlayerId({
-        gameSlug: gameId,
-        playerId,
-        serverId: zoneId || undefined,
-      });
+      const [cOneSettled, enrichedSettled] = await Promise.allSettled([
+        centralOne.validatePlayerId({
+          gameSlug: gameId,
+          playerId,
+          serverId: zoneId || undefined,
+        }),
+        isFreeFire ? fetchEnrichedFreeFireProfile(playerId) : Promise.resolve(null),
+      ]);
+      if (cOneSettled.status === 'rejected') throw cOneSettled.reason;
+
+      const cOneResult = cOneSettled.value;
+      if (isFreeFire && enrichedSettled.status === 'fulfilled') {
+        enrichedProfile = enrichedSettled.value;
+      }
+      const profileField: { profile?: EnrichedFreeFireProfile | null } = isFreeFire
+        ? { profile: enrichedProfile }
+        : {};
 
       if (cOneResult.status === 'valid') {
         return ok(res, {
@@ -729,6 +759,7 @@ publicRouter.post(
           playerName: cOneResult.playerName,
           region: null,
           status: 'valid',
+          ...profileField,
         });
       }
 
@@ -739,6 +770,7 @@ publicRouter.post(
           region: null,
           status: 'invalid',
           message: cOneResult.message,
+          ...profileField,
         });
       }
 
@@ -754,6 +786,7 @@ publicRouter.post(
           region: null,
           status: 'unverified',
           message: cOneResult.message,
+          ...profileField,
         });
       }
     }
@@ -785,7 +818,7 @@ publicRouter.post(
       throw providerError(message);
     }
 
-    return ok(res, result);
+    return ok(res, isFreeFire ? { ...result, profile: enrichedProfile } : result);
   })
 );
 
