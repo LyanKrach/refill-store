@@ -207,7 +207,7 @@ export async function listManualInefableGames(): Promise<Game[]> {
   const snap = await games().where('manual', '==', true).get();
   return snap.docs
     .map((doc) => ({ id: doc.id, ...doc.data() }) as Game)
-    .filter((game) => game.active && (game.provider ?? 'inefable') === 'inefable')
+    .filter((game) => game.active && game.provider !== 'fazercards' && game.provider !== 'inefable')
     .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.id.localeCompare(b.id));
 }
 

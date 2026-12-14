@@ -126,6 +126,27 @@ export function visibleInLatam(family: CoFamily, name: string, note: string | nu
   return !FOREIGN_REGION.test(source);
 }
 
+/**
+ * Free Fire LATAM se vende en dos mitades (Norte y Sur) con productos
+ * duplicados. La tienda publica únicamente la variante Norte: los paquetes
+ * marcados como Sur (cajas/fragmentos Evo, pases, etc.) se descartan antes
+ * de agrupar para que no se creen ni se sobrescriban en Firestore.
+ */
+export function isFreeFireSouthVariant(input: {
+  familyName: string;
+  name: string;
+  sku: string;
+  region: string;
+}): boolean {
+  const familyName = input.familyName ?? '';
+  const name = input.name ?? '';
+  if (!FREE_FIRE_NAME.test(`${familyName} ${name}`)) return false;
+  const source = `${input.region ?? ''} ${name} ${input.sku ?? ''} ${familyName}`.toUpperCase();
+  // `SUR` como token (incluye `LATAM_SUR` / `LATAM-SUR` / `SUR`), sin confundir
+  // palabras como «SURPRISE».
+  return /(?:^|[^A-Z])SUR(?:[^A-Z]|$)/.test(source) || /LATAM[\s_-]*SOUTH/.test(source);
+}
+
 // ---------------------------------------------------------------------------
 // Ids y textos
 // ---------------------------------------------------------------------------
@@ -931,6 +952,18 @@ export function mapCentralOneCatalog(
     const familyName = text(item.product_family_name) ?? text(item.name) ?? familyId;
     if (!visibleInLatam(family, familyName, null, region)) {
       skip('region');
+      continue;
+    }
+    // Free Fire: sólo Norte. Las variantes Sur se descartan antes de agrupar.
+    if (
+      isFreeFireSouthVariant({
+        familyName,
+        name: String(item.name ?? ''),
+        sku: String(item.sku ?? ''),
+        region,
+      })
+    ) {
+      skip('free_fire_sur');
       continue;
     }
     // Regiones visibles por familia (antes de los demás filtros) para decidir

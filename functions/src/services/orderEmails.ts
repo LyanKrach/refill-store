@@ -173,12 +173,15 @@ export async function sendOrderEmail(kind: EmailKind, orderId: string): Promise<
 
     const customerResult = skipCustomerByPreference
       ? { sent: true, reason: null, messageId: 'skipped-by-user-preference' }
-      : await send({
-          to: destinatario,
-          from: SALES_FROM,
-          replyTo: DEFAULT_REPLY_TO,
-          ...rendered,
-        });
+      : await send(
+          {
+            to: destinatario,
+            from: SALES_FROM,
+            replyTo: DEFAULT_REPLY_TO,
+            ...rendered,
+          },
+          { channel: kind === 'payment_verified' ? 'bulk' : 'critical' }
+        );
 
     if (!customerResult.sent) {
       await release(orderId, kind);

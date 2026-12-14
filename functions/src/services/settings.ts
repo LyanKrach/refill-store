@@ -116,15 +116,15 @@ export const DEFAULT_CONFIG: AppConfig = {
   supportChannelMode: 'both',
   chatbot: {
     enabled: true,
-    name: 'Asistente Refill',
+    name: 'Rex IA',
     avatarUrl: '',
-    welcomeMessage: '¡Hola! 🤖 Soy el asistente de Refill Store. Te guío paso a paso con tu recarga.',
+    welcomeMessage: '¡Hola! 🤖 Soy Rex IA, tu asistente de Refill Store. Te guío paso a paso con tu recarga.',
   },
   supportBot: {
     enabled: true,
-    name: 'Soporte Refill',
+    name: 'Rex IA',
     avatarUrl: '',
-    welcomeMessage: '¡Hola! 💬 Soy el asistente de soporte. ¿En qué te puedo ayudar hoy?',
+    welcomeMessage: '¡Hola! 💬 Soy Rex IA, tu asistente de soporte con inteligencia artificial. ¿En qué te puedo ayudar hoy?',
   },
   tiers: [...DEFAULT_TIERS],
   updatedAt: null,
@@ -199,13 +199,20 @@ export async function updateConfig(
   return getConfig({ fresh: true });
 }
 
+function normalizeAssistantBrand(text: string): string {
+  return text
+    .replace(/neo\s+ia/gi, 'Rex IA')
+    .replace(/\bsoy\s+(?:🎧\s*)?neo\b/gi, 'Soy Rex IA')
+    .replace(/^(?:🎧\s*)?neo$/i, 'Rex IA');
+}
+
 /** Proyección segura para clientes anónimos: nada de números de admin ni márgenes. */
 export function toPublicConfig(config: AppConfig): PublicConfig {
   const publicChatbotProfile = (profile: AppConfig['chatbot']) => ({
     enabled: profile.enabled,
-    name: profile.name,
+    name: normalizeAssistantBrand(profile.name),
     avatarUrl: profile.avatarUrl,
-    welcomeMessage: profile.welcomeMessage,
+    welcomeMessage: normalizeAssistantBrand(profile.welcomeMessage),
   });
 
   const centralOneMaintenance = {

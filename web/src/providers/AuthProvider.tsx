@@ -44,6 +44,7 @@ interface AuthContextValue {
   me: MeResponse | null;
   isAdmin: boolean;
   isStaff: boolean;
+  emailVerified: boolean;
   /** `true` mientras se resuelve el estado inicial de la sesión. */
   loading: boolean;
   /** `true` mientras se está completando un inicio de sesión. */
@@ -51,10 +52,17 @@ interface AuthContextValue {
   profileLoading: boolean;
   signInWithGoogle: () => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
-  registerWithEmail: (email: string, password: string, name: string, phone?: string) => Promise<void>;
+  registerWithEmail: (
+    email: string,
+    password: string,
+    name: string,
+    phone?: string
+  ) => Promise<{ verificationSent: boolean; verificationError?: string }>;
   resetPassword: (identifier: string) => Promise<{ message: string; maskedEmail: string | null }>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
+  resendVerificationEmail: () => Promise<void>;
+  checkEmailVerification: () => Promise<boolean>;
 }
 
 /** Traduce los códigos de Firebase Auth a algo que un cliente entienda. */
@@ -97,6 +105,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     admin: false,
     staff: false,
   });
+  const [emailVerified, setEmailVerified] = useState(false);
   const [loading, setLoading] = useState(true);
   const [signingIn, setSigningIn] = useState(false);
   const queryClient = useQueryClient();
@@ -108,6 +117,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
+      setEmailVerified(nextUser?.emailVerified === true);
 
       if (nextUser) {
         try {
@@ -195,7 +205,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const registerWithEmail = useCallback(
-    async (email: string, password: string, name: string, phone?: string) => {
+    async (
+      email: string,
+      password: string,
+      name: string,
+      phone?: string
+    ): Promise<{ verificationSent: boolean; verificationError?: string }> => {
       setSigningIn(true);
       try {
         const credential = await createUserWithEmailAndPassword(auth, email.trim(), password);
@@ -207,6 +222,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           if (normalized) {
             await api.patch('/me', { phone: normalized }).catch(() => undefined);
           }
+        }
+        try {
+          await api.post('/auth/send-verification-email', {});
+          return { verificationSent: true };
+        } catch (error) {
+          return {
+            verificationSent: false,
+            verificationError:
+              error instanceof Error
+                ? error.message
+                : 'No pudimos enviar el correo de verificación. Usa el botón de reenviar.',
+          };
         }
       } finally {
         setSigningIn(false);
@@ -235,6 +262,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Fuerza un token nuevo para recoger cambios de rol hechos desde el panel.
     if (auth.currentUser) {
       const token = await auth.currentUser.getIdTokenResult(true);
+      setEmailVerified(auth.currentUser.emailVerified === true);
       setClaims({
         admin: token.claims.admin === true,
         staff: token.claims.admin === true || token.claims.staff === true,
@@ -242,6 +270,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     await queryClient.invalidateQueries({ queryKey: QUERY_KEYS.me });
   }, [queryClient]);
+
+  const resendVerificationEmail = useCallback(async () => {
+    if (!auth.currentUser) return;
+    await api.post('/auth/send-verification-email', {});
+  }, []);
+
+  const checkEmailVerification = useCallback(async (): Promise<boolean> => {
+    if (!auth.currentUser) return false;
+    await auth.currentUser.reload();
+    const verified = auth.currentUser.emailVerified === true;
+    setEmailVerified(verified);
+    if (verified) {
+      await auth.currentUser.getIdToken(true);
+      await refreshProfile();
+    }
+    return verified;
+  }, [refreshProfile]);
 
   const value = useMemo<AuthContextValue>(
     () => ({
@@ -251,6 +296,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // respeta (evita un parpadeo justo después de promover a alguien).
       isAdmin: claims.admin || profileQuery.data?.isAdmin === true,
       isStaff: claims.staff || profileQuery.data?.isStaff === true,
+      emailVerified,
       loading,
       signingIn,
       profileLoading: profileQuery.isLoading,
@@ -260,12 +306,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       resetPassword,
       signOut,
       refreshProfile,
+      resendVerificationEmail,
+      checkEmailVerification,
     }),
     [
       user,
       profileQuery.data,
       profileQuery.isLoading,
       claims,
+      emailVerified,
       loading,
       signingIn,
       signInWithGoogle,
@@ -274,6 +323,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       resetPassword,
       signOut,
       refreshProfile,
+      resendVerificationEmail,
+      checkEmailVerification,
     ]
   );
 

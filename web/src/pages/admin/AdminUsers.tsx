@@ -4,11 +4,15 @@ import {
   Ban,
   Bell,
   ChevronLeft,
+  CheckCircle2,
+  Clock,
   Search,
+  ShieldBan,
   ShieldCheck,
   Sparkles,
   Users as UsersIcon,
   Coins,
+  XCircle,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import {
@@ -21,6 +25,9 @@ import {
   useNotifyUser,
   useAdminCreator,
   useSaveCreator,
+  useRegistrationRequests,
+  useApproveRegistrationRequest,
+  useRejectRegistrationRequest,
 } from '@/hooks/useAdmin';
 import { useAuth } from '@/providers/AuthProvider';
 import { useDebouncedValue, useDocumentTitle } from '@/hooks/useMisc';
@@ -45,6 +52,8 @@ import type { UserProfile } from '@/types/models';
 
 export function AdminUsers() {
   useDocumentTitle('Panel · Usuarios');
+  const { isAdmin } = useAuth();
+  const [tab, setTab] = useState<'users' | 'pending'>('users');
   const [search, setSearch] = useState('');
   const [role, setRole] = useState('');
   const [sort, setSort] = useState<'recent' | 'spent' | 'orders'>('recent');
@@ -59,117 +68,263 @@ export function AdminUsers() {
     limit: 50,
   });
 
+  const pendingQuery = useRegistrationRequests('pending');
+  const approveReq = useApproveRegistrationRequest();
+  const rejectReq = useRejectRegistrationRequest();
+
   const list = users.items;
+  const pendingList = pendingQuery.data?.requests ?? [];
+  const pendingCount = pendingQuery.data?.pendingCount ?? 0;
 
   return (
     <div className="space-y-4">
-      <div>
-        <h1 className="text-2xl font-bold">Usuarios</h1>
-        <p className="text-sm text-slate-400">
-          {users.total !== null ? `${users.total} usuario(s)` : `${list.length} usuario(s)`}
-        </p>
-      </div>
-
-      <div className="grid gap-3 sm:grid-cols-[1fr,180px,180px]">
-        <Input
-          placeholder="Buscar por correo, nombre o código de referido…"
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-          leftIcon={<Search className="h-4 w-4" aria-hidden />}
-        />
-        <Select
-          value={role}
-          onChange={(event) => setRole(event.target.value)}
-          placeholder="Todos los roles"
-          options={[
-            { value: 'user', label: 'Clientes' },
-            { value: 'staff', label: 'Staff' },
-            { value: 'admin', label: 'Administradores' },
-          ]}
-        />
-        {/* La búsqueda devuelve coincidencias sueltas sin paginar: ahí el orden
-            del servidor no se aplica y ofrecerlo confundiría. */}
-        <Select
-          value={sort}
-          onChange={(event) => setSort(event.target.value as typeof sort)}
-          disabled={searching}
-          options={[
-            { value: 'recent', label: 'Más recientes' },
-            { value: 'spent', label: 'Los que más gastan' },
-            { value: 'orders', label: 'Más recargas' },
-          ]}
-        />
-      </div>
-
-      {users.isLoading ? (
-        <div className="space-y-2">
-          {[0, 1, 2].map((index) => (
-            <Skeleton key={index} className="h-20 rounded-2xl" />
-          ))}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold">Usuarios</h1>
+          <p className="text-sm text-slate-400">
+            {tab === 'users'
+              ? users.total !== null
+                ? `${users.total} usuario(s)`
+                : `${list.length} usuario(s)`
+              : `${pendingCount} solicitud(es) pendiente(s)`}
+          </p>
         </div>
-      ) : list.length === 0 ? (
-        <EmptyState
-          icon={<UsersIcon className="h-7 w-7" aria-hidden />}
-          title="Sin usuarios"
-          description="No encontramos usuarios con esos criterios."
-        />
-      ) : (
-        <Card className="p-0">
-          {list.map((profile) => (
-            <Link
-              key={profile.uid}
-              to={ROUTES.adminUser(profile.uid)}
-              className="flex items-center gap-3 border-b border-base-700 px-4 py-3 transition last:border-b-0 hover:bg-base-700/40"
+
+        {isAdmin && (
+          <div className="inline-flex rounded-xl border border-base-700 bg-base-800 p-1">
+            <button
+              type="button"
+              onClick={() => setTab('users')}
+              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                tab === 'users' ? 'bg-neon-red text-white' : 'text-slate-400 hover:text-white'
+              }`}
             >
-              <span className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-base-700 text-xs font-bold text-white">
-                {profile.photoURL ? (
-                  <img
-                    src={profile.photoURL}
-                    alt=""
-                    className="h-full w-full object-cover"
-                    referrerPolicy="no-referrer"
-                  />
-                ) : (
-                  initials(profile.displayName)
-                )}
-              </span>
+              Usuarios
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('pending')}
+              className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                tab === 'pending' ? 'bg-neon-red text-white' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Pendientes de aprobación
+              {pendingCount > 0 && (
+                <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[11px] font-bold text-amber-300">
+                  {pendingCount}
+                </span>
+              )}
+            </button>
+          </div>
+        )}
+      </div>
 
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="truncate text-sm font-semibold text-white">
-                    {profile.displayName ?? 'Sin nombre'}
-                  </span>
-                  {profile.role !== 'user' && (
-                    <Badge variant="brand">
-                      {profile.role === 'admin' ? 'Admin' : 'Staff'}
-                    </Badge>
-                  )}
-                  {profile.banned && <Badge variant="danger">Bloqueado</Badge>}
+      {tab === 'pending' && isAdmin ? (
+        pendingQuery.isLoading ? (
+          <div className="space-y-2">
+            {[0, 1, 2].map((index) => (
+              <Skeleton key={index} className="h-24 rounded-2xl" />
+            ))}
+          </div>
+        ) : pendingList.length === 0 ? (
+          <EmptyState
+            icon={<Clock className="h-7 w-7" aria-hidden />}
+            title="Sin solicitudes pendientes"
+            description="No hay cuentas no-Gmail esperando aprobación."
+          />
+        ) : (
+          <Card className="divide-y divide-base-700 p-0">
+            {pendingList.map((item) => {
+              const busy = approveReq.isPending || rejectReq.isPending;
+              return (
+                <div
+                  key={item.id}
+                  className="flex flex-col justify-between gap-3 px-4 py-3.5 sm:flex-row sm:items-center"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="truncate text-sm font-semibold text-white">
+                        {item.email}
+                      </span>
+                      <Badge variant="warning">
+                        {item.source === 'auth_bypass' ? 'Auth directo' : 'Formulario web'}
+                      </Badge>
+                    </div>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400">
+                      {item.displayName && <span>Nombre: {item.displayName}</span>}
+                      <span>Teléfono: {item.phone ?? 'No indicado'}</span>
+                      <span>IP: {item.ip ?? 'Desconocida'}</span>
+                      <span>Fecha: {formatDateTime(item.createdAt)}</span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <Button
+                      size="sm"
+                      disabled={busy}
+                      onClick={() =>
+                        approveReq.mutate(item.id, {
+                          onSuccess: () => toast.success(`Cuenta aprobada: ${item.email}`),
+                          onError: (err) => toast.error(errorMessage(err)),
+                        })
+                      }
+                      leftIcon={<CheckCircle2 className="h-3.5 w-3.5" aria-hidden />}
+                    >
+                      Aprobar
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={busy}
+                      onClick={() =>
+                        rejectReq.mutate(
+                          { requestId: item.id, blockIp: false },
+                          {
+                            onSuccess: () => toast.success(`Solicitud rechazada: ${item.email}`),
+                            onError: (err) => toast.error(errorMessage(err)),
+                          }
+                        )
+                      }
+                      leftIcon={<XCircle className="h-3.5 w-3.5" aria-hidden />}
+                    >
+                      Rechazar
+                    </Button>
+                    {item.ip && (
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        disabled={busy}
+                        onClick={() =>
+                          rejectReq.mutate(
+                            { requestId: item.id, blockIp: true },
+                            {
+                              onSuccess: () =>
+                                toast.success(`Rechazada e IP bloqueada: ${item.ip}`),
+                              onError: (err) => toast.error(errorMessage(err)),
+                            }
+                          )
+                        }
+                        leftIcon={<ShieldBan className="h-3.5 w-3.5" aria-hidden />}
+                      >
+                        Rechazar + Bloquear IP
+                      </Button>
+                    )}
+                  </div>
                 </div>
-                <p className="truncate text-xs text-slate-400">{profile.email}</p>
-              </div>
+              );
+            })}
+          </Card>
+        )
+      ) : (
+        <>
+          <div className="grid gap-3 sm:grid-cols-[1fr,180px,180px]">
+            <Input
+              placeholder="Buscar por correo, nombre o código de referido…"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              leftIcon={<Search className="h-4 w-4" aria-hidden />}
+            />
+            <Select
+              value={role}
+              onChange={(event) => setRole(event.target.value)}
+              placeholder="Todos los roles"
+              options={[
+                { value: 'user', label: 'Clientes' },
+                { value: 'staff', label: 'Staff' },
+                { value: 'admin', label: 'Administradores' },
+              ]}
+            />
+            {/* La búsqueda devuelve coincidencias sueltas sin paginar: ahí el orden
+                del servidor no se aplica y ofrecerlo confundiría. */}
+            <Select
+              value={sort}
+              onChange={(event) => setSort(event.target.value as typeof sort)}
+              disabled={searching}
+              options={[
+                { value: 'recent', label: 'Más recientes' },
+                { value: 'spent', label: 'Los que más gastan' },
+                { value: 'orders', label: 'Más recargas' },
+              ]}
+            />
+          </div>
 
-              <div className="shrink-0 text-right">
-                <p className="text-sm font-bold tabular text-white">
-                  {formatUsd(profile.stats.totalSpentUsd)}
-                </p>
-                <p className="text-xs text-slate-500">
-                  {profile.stats.completedOrders} recarga(s)
-                </p>
-              </div>
-            </Link>
-          ))}
-        </Card>
+          {users.isLoading ? (
+            <div className="space-y-2">
+              {[0, 1, 2].map((index) => (
+                <Skeleton key={index} className="h-20 rounded-2xl" />
+              ))}
+            </div>
+          ) : list.length === 0 ? (
+            <EmptyState
+              icon={<UsersIcon className="h-7 w-7" aria-hidden />}
+              title="Sin usuarios"
+              description="No encontramos usuarios con esos criterios."
+            />
+          ) : (
+            <Card className="p-0">
+              {list.map((profile) => (
+                <Link
+                  key={profile.uid}
+                  to={ROUTES.adminUser(profile.uid)}
+                  className="flex items-center gap-3 border-b border-base-700 px-4 py-3 transition last:border-b-0 hover:bg-base-700/40"
+                >
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-base-700 text-xs font-bold text-white">
+                    {profile.photoURL ? (
+                      <img
+                        src={profile.photoURL}
+                        alt=""
+                        className="h-full w-full object-cover"
+                        referrerPolicy="no-referrer"
+                      />
+                    ) : (
+                      initials(profile.displayName)
+                    )}
+                  </span>
+
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="truncate text-sm font-semibold text-white">
+                        {profile.displayName ?? 'Sin nombre'}
+                      </span>
+                      {profile.role !== 'user' && (
+                        <Badge variant="brand">
+                          {profile.role === 'admin' ? 'Admin' : 'Staff'}
+                        </Badge>
+                      )}
+                      {profile.approvalStatus === 'pending' && (
+                        <Badge variant="warning">Pendiente</Badge>
+                      )}
+                      {profile.approvalStatus === 'rejected' && (
+                        <Badge variant="danger">Rechazado</Badge>
+                      )}
+                      {profile.banned && <Badge variant="danger">Bloqueado</Badge>}
+                    </div>
+                    <p className="truncate text-xs text-slate-400">{profile.email}</p>
+                  </div>
+
+                  <div className="shrink-0 text-right">
+                    <p className="text-sm font-bold tabular text-white">
+                      {formatUsd(profile.stats.totalSpentUsd)}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      {profile.stats.completedOrders} recarga(s)
+                    </p>
+                  </div>
+                </Link>
+              ))}
+            </Card>
+          )}
+
+          <LoadMore
+            loaded={list.length}
+            total={users.total}
+            hasMore={users.hasMore}
+            loading={users.isLoadingMore}
+            onLoadMore={users.loadMore}
+            label="usuarios"
+          />
+        </>
       )}
-
-      <LoadMore
-        loaded={list.length}
-        total={users.total}
-        hasMore={users.hasMore}
-        loading={users.isLoadingMore}
-        onLoadMore={users.loadMore}
-        label="usuarios"
-      />
     </div>
   );
 }

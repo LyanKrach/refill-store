@@ -1,14 +1,16 @@
-import { useState } from 'react';
+import { useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
 import { ChatFloatingButton } from './ChatFloatingButton';
 import { ChatWindow } from './ChatWindow';
 import { useRefillChatBot } from './useRefillChatBot';
 import { useSupportChatBot } from './useSupportChatBot';
 import { useDualBotConfig } from './useChatbotConfig';
+import { closeChatbot, openChatbot, useChatbotOpen, useChatbotPreferredTab } from './chatbotState';
 import { useRechargeTour } from '@/features/tour/useRechargeTour';
 
 export function RefillChatbot() {
-  const [open, setOpen] = useState(false);
+  const open = useChatbotOpen();
+  const preferredTab = useChatbotPreferredTab();
   const refillBot = useRefillChatBot();
   const supportBot = useSupportChatBot();
   const { pathname } = useLocation();
@@ -18,21 +20,22 @@ export function RefillChatbot() {
   const isRefillEnabled = dualConfig.chatbot.enabled;
   const isSupportEnabled = dualConfig.supportBot.enabled;
 
-  if (isTutorialActive || pathname.startsWith('/comprar') || (!isRefillEnabled && !isSupportEnabled)) return null;
-
-  const openChat = () => {
-    setOpen(true);
+  useEffect(() => {
+    if (!open || isTutorialActive || pathname.startsWith('/comprar')) return;
     if (isRefillEnabled) refillBot.start();
     if (isSupportEnabled) supportBot.start();
-  };
+  }, [open, isTutorialActive, pathname, isRefillEnabled, isSupportEnabled, refillBot, supportBot]);
+
+  if (isTutorialActive || pathname.startsWith('/comprar') || (!isRefillEnabled && !isSupportEnabled)) return null;
 
   return open ? (
     <ChatWindow
       refillBot={refillBot}
       supportBot={supportBot}
-      onClose={() => setOpen(false)}
+      initialTab={preferredTab}
+      onClose={closeChatbot}
     />
   ) : (
-    <ChatFloatingButton onClick={openChat} />
+    <ChatFloatingButton onClick={() => openChatbot()} />
   );
 }

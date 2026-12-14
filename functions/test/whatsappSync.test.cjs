@@ -577,11 +577,14 @@ test('6) Combos: si el paquete #1 falla y el bot solo envía 1 suborden, el paqu
 
   const orderDoc = (await mockDb.collection('orders').doc('wa_99881122').get()).data();
   assert.equal(orderDoc.status, 'in_review');
+  assert.equal(orderDoc.provider, 'centralone');
   assert.equal(orderDoc.dispatch.calls.length, 2, 'Debe preservar las 2 llamadas del combo');
-  assert.equal(orderDoc.dispatch.calls[0].packageId, 5);
+  assert.equal(orderDoc.dispatch.calls[0].packageId, '0cbc02a5-2e65-41d3-899e-917abd1a2dd1');
+  assert.equal(orderDoc.dispatch.calls[0].provider, 'centralone');
   assert.equal(orderDoc.dispatch.calls[0].status, 'error');
   assert.equal(orderDoc.dispatch.calls[0].attempts, 1);
-  assert.equal(orderDoc.dispatch.calls[1].packageId, 3);
+  assert.equal(orderDoc.dispatch.calls[1].packageId, 'bb0a8212-916e-4c9a-ad22-170fa9732734');
+  assert.equal(orderDoc.dispatch.calls[1].provider, 'centralone');
   assert.equal(orderDoc.dispatch.calls[1].status, 'pending', 'El paquete 2 debe quedar como pending');
   assert.equal(orderDoc.dispatch.calls[1].attempts, 0);
 
@@ -688,6 +691,132 @@ test('8) WhatsApp manual Roblox/TikTok usa costo de tabla oficial (no el 20% fij
     assert.equal(order.costoProveedorUsd, c.costo, c.paquete + ' costo');
     assert.equal(order.gananciaNetaUsd, c.ganancia, c.paquete + ' ganancia');
   }
+});
+
+test('9) Deduplicación por ceros a la izquierda: no duplica orders, paymentRefs ni bankLedger si ya existe wa_008356539220', async () => {
+  store.clear();
+
+  const existingOrderId = 'wa_008356539220';
+  const accountKey = '0102-V32463319-04222003851';
+  const existingLedgerId = `inflow_${accountKey}_008356539220`;
+
+  await mockDb.collection('orders').doc(existingOrderId).set({
+    code: 'WA-539220',
+    uid: 'whatsapp:+584164138913',
+    userId: null,
+    referencia: '008356539220',
+    canal: 'WHATSAPP',
+    origen: 'WHATSAPP',
+    clienteContacto: '+584164138913',
+    juego: 'Free Fire',
+    paqueteNombre: '620+62💎',
+    playerId: '11699395332',
+    montoBs: 5673.62,
+    tasaBcv: 1024.12,
+    montoUsd: 5.54,
+    costoProveedorUsd: 4.0125,
+    gananciaNetaUsd: 1.5275,
+    tipoDespacho: 'AUTOMATICO',
+    estado: 'COMPLETADO',
+    status: 'completed',
+    metricsAccounted: true,
+    payment: {
+      method: 'pagomovil_bdv',
+      reference: '008356539220',
+      paidBs: 5673.62,
+      reportedAmountBs: 5673.62,
+      partials: [],
+      bankSnapshot: {
+        code: '0102',
+        name: 'Banco de Venezuela',
+        idNumber: 'V32463319',
+        phone: '04222003851',
+      },
+    },
+    createdAt: Timestamp.now(),
+    updatedAt: Timestamp.now(),
+  });
+
+  await mockDb.collection('paymentRefs').doc('008356539220').set({
+    reference: '008356539220',
+    orderId: existingOrderId,
+    orderCode: 'WA-539220',
+    canal: 'WHATSAPP',
+    createdAt: Timestamp.now(),
+  });
+
+  await mockDb.collection('bankLedger').doc(existingLedgerId).set({
+    type: 'inflow',
+    accountKey,
+    reference: '008356539220',
+    amountBs: 5673.62,
+    source: 'whatsapp',
+    orderId: 'cmp_1797119254276_k43wmt',
+    createdAt: Timestamp.now(),
+  });
+
+  const basePayload = {
+    referencia: '8356539220',
+    canal: 'WHATSAPP',
+    origen: 'WHATSAPP',
+    clienteContacto: '584164138913@s.whatsapp.net',
+    juego: 'Free Fire',
+    paqueteNombre: '620+62💎',
+    playerId: '11699395332',
+    montoBs: 5673.62,
+    tasaBcv: 1024.12,
+    montoUsd: 5.54,
+    costoProveedorUsd: 4.0125,
+    tipoDespacho: 'AUTOMATICO',
+    estado: 'COMPLETADO',
+    subOrdenes: [],
+    providerResponse: {
+      data: {
+        user_bank_payment: {
+          id: 555001,
+          bank_reference_id: '0008356539220',
+        },
+      },
+    },
+  };
+
+  // A) Llega sync sin ceros a la izquierda y con code explícito
+  const resWithCode = await syncWhatsappOrder({ ...basePayload, code: 'WA-539220' });
+  assert.equal(resWithCode.orderId, existingOrderId);
+
+  // B) Llega sync sin ceros a la izquierda y sin code en el payload
+  const resWithoutCode = await syncWhatsappOrder(basePayload);
+  assert.equal(resWithoutCode.orderId, existingOrderId);
+
+  // C) Llega sync con ceros a la izquierda ("008356539220") y sin orderId
+  const resWithLeadingZeros = await syncWhatsappOrder({
+    ...basePayload,
+    referencia: '008356539220',
+  });
+  assert.equal(resWithLeadingZeros.orderId, existingOrderId);
+
+  // Verificaciones: sin duplicados en orders ni bankLedger. El candado se
+  // guarda siempre también sin ceros y con los ids canónicos de Pabilo.
+  assert.equal((await mockDb.collection('orders').doc('wa_8356539220').get()).exists, false);
+  const cleanLock = await mockDb.collection('paymentRefs').doc('8356539220').get();
+  assert.equal(cleanLock.exists, true);
+  assert.equal(cleanLock.data().orderId, existingOrderId);
+  const pabiloLock = await mockDb.collection('paymentRefs').doc('pabilo_id_555001').get();
+  assert.equal(pabiloLock.exists, true);
+  assert.equal(pabiloLock.data().orderId, existingOrderId);
+  const bankRefLock = await mockDb.collection('paymentRefs').doc('bank_ref_8356539220').get();
+  assert.equal(bankRefLock.exists, true);
+  assert.equal(bankRefLock.data().orderId, existingOrderId);
+
+  const allOrders = await mockDb.collection('orders').get();
+  assert.equal(allOrders.size, 1, 'Solo debe existir 1 documento en orders');
+  assert.equal(allOrders.docs[0].id, existingOrderId);
+  assert.equal(allOrders.docs[0].data().referencia, '008356539220');
+  assert.equal(allOrders.docs[0].data().payment.reference, '008356539220');
+
+  const allLedger = await mockDb.collection('bankLedger').get();
+  assert.equal(allLedger.size, 1, 'Solo debe existir 1 asiento en bankLedger');
+  assert.equal(allLedger.docs[0].id, existingLedgerId);
 });
 
 function round2(n) {

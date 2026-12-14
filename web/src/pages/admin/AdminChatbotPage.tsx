@@ -124,16 +124,16 @@ export function AdminChatbotPage() {
     
     const refillConfig: ChatbotConfig = {
       enabled: data.get('refill_enabled') === 'on',
-      name: (data.get('refill_name') as string).trim() || 'Asistente Refill',
+      name: (data.get('refill_name') as string).trim() || 'Rex IA',
       avatarUrl: refillAvatarUrl.trim(),
-      welcomeMessage: (data.get('refill_welcomeMessage') as string).trim() || '¡Hola! 🤖 Soy el asistente de Refill Store.',
+      welcomeMessage: (data.get('refill_welcomeMessage') as string).trim() || '¡Hola! 🤖 Soy Rex IA, tu asistente de Refill Store. Te guío paso a paso con tu recarga.',
     };
 
     const supportConfig: SupportBotConfig = {
       enabled: data.get('support_enabled') === 'on',
-      name: (data.get('support_name') as string).trim() || 'Soporte Refill',
+      name: (data.get('support_name') as string).trim() || 'Rex IA',
       avatarUrl: supportAvatarUrl.trim(),
-      welcomeMessage: (data.get('support_welcomeMessage') as string).trim() || '¡Hola! 💬 ¿En qué te puedo ayudar hoy?',
+      welcomeMessage: (data.get('support_welcomeMessage') as string).trim() || '¡Hola! 💬 Soy Rex IA, tu asistente de soporte con inteligencia artificial. ¿En qué te puedo ayudar hoy?',
       instructions: (data.get('support_instructions') as string).trim(),
     };
 
@@ -182,7 +182,7 @@ export function AdminChatbotPage() {
           }`}
         >
           <ShoppingCart className="h-4 w-4" />
-          Asistente de Recargas
+          Rex IA (Recargas)
         </button>
         <button
           onClick={() => setActiveTab('support')}
@@ -193,7 +193,7 @@ export function AdminChatbotPage() {
           }`}
         >
           <MessageSquare className="h-4 w-4" />
-          Asistente de Soporte
+          Rex IA (Soporte)
         </button>
       </div>
 

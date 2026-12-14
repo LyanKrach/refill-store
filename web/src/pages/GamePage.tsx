@@ -7,7 +7,7 @@
  * (sobre todo el ID, que el cliente tenía que volver a escribir si se
  * arrepentía del paquete).
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
@@ -36,6 +36,10 @@ import { GameSelector } from '@/features/catalog/GameSelector';
 import { PackageCard } from '@/features/catalog/PackageCard';
 import { PurchaseBar } from '@/features/catalog/PurchaseBar';
 import {
+  PlayerProfileCard,
+  type EnrichedFreeFireProfile,
+} from '@/components/PlayerProfileCard';
+import {
   PlayerFields,
   cleanValues,
   fieldsAreValid,
@@ -52,6 +56,7 @@ import { Button, ButtonLink } from '@/components/ui/Button';
 import { ROUTES } from '@/lib/constants';
 import { readCreatorCode } from '@/lib/creatorCode';
 import { cn, hexToRgb } from '@/lib/utils';
+import { playUiPop } from '@/lib/uiSounds';
 import { resolveRegionInfo, extractPackageRegionNotice, compareCatalogGames } from '@/lib/regions';
 import type { PricePreview, PublicProduct } from '@/types/models';
 
@@ -163,11 +168,20 @@ export function GamePage() {
     values: Record<string, string>;
     playerName: string | null;
     region: string | null;
+    profile: EnrichedFreeFireProfile | null;
   } | null>(null);
   const [validatingPlayer, setValidatingPlayer] = useState(false);
+  const verifyAbortRef = useRef<AbortController | null>(null);
+  const verifyTimerRef = useRef<number | null>(null);
+  const lastVerifiedKeyRef = useRef('');
 
   const game = catalog.data?.game;
   const isRobloxUser = isRobloxUserGame(game);
+  // El perfil enriquecido sólo existe para Free Fire; el resto de juegos
+  // conserva exactamente su flujo actual.
+  const isFreeFireGame = /free[\s-]?fire/i.test(
+    `${game?.id ?? ''} ${game?.name ?? ''} ${game?.shortName ?? ''}`
+  );
   const games = useMemo(() => {
     if (!game) return [];
     const family = game.providerFamily ?? 'topup';
@@ -265,7 +279,7 @@ export function GamePage() {
     if (evoProducts.length > 0) {
       tabs.push({
         key: 'evo',
-        label: 'Armas Evo',
+        label: 'Token Evo',
         icon: Flame,
       });
     }
@@ -418,6 +432,7 @@ export function GamePage() {
   };
 
   const selectProduct = (product: PublicProduct) => {
+    if (selectedProductId !== product.id) playUiPop();
     const next = new URLSearchParams(searchParams);
     if (selectedProductId === product.id) next.delete('pkg');
     else next.set('pkg', product.id);
@@ -590,13 +605,26 @@ export function GamePage() {
     startCheckout();
   };
 
-  const verifyPlayerId = async () => {
+  const validationKey = (values: Record<string, string>) =>
+    fields.map((field) => `${field.key}:${(values[field.key] ?? '').trim()}`).join('|');
+
+  const verifyPlayerId = async (auto = false) => {
     if (!idIsValid || validatingPlayer || !game || !requiresFazerValidation) {
-      setTouched(true);
+      if (!auto) setTouched(true);
       return;
     }
+
+    // Manual o automática: cancela cualquier debounce o petición anterior.
+    if (verifyTimerRef.current !== null) {
+      window.clearTimeout(verifyTimerRef.current);
+      verifyTimerRef.current = null;
+    }
+    verifyAbortRef.current?.abort();
+    const controller = new AbortController();
+    verifyAbortRef.current = controller;
+
     setValidatingPlayer(true);
-    setPlayerValidation(null);
+    if (!auto) setPlayerValidation(null);
     try {
       const payload = {
         playerId: primaryField ? (playerValues[primaryField.key] ?? '').trim() : '',
@@ -612,7 +640,12 @@ export function GamePage() {
         region: string | null;
         status?: 'valid' | 'invalid' | 'unverified';
         message?: string;
-      }>(`/games/${encodeURIComponent(game.id)}/validate-player`, payload);
+        profile?: EnrichedFreeFireProfile | null;
+      }>(`/games/${encodeURIComponent(game.id)}/validate-player`, payload, {
+        signal: controller.signal,
+      });
+
+      if (controller.signal.aborted) return;
 
       if (!result.valid) {
         toast.error(
@@ -621,15 +654,20 @@ export function GamePage() {
         );
         return;
       }
+      const values = { ...playerValues };
       setPlayerValidation({
-        values: { ...playerValues },
+        values,
         playerName: result.playerName,
         region: result.region,
+        profile: result.profile ?? null,
       });
+      lastVerifiedKeyRef.current = validationKey(values);
       if (result.status === 'unverified') {
-        toast(result.message || 'No fue posible verificar el apodo en este momento, pero puedes continuar.', {
-          icon: 'ℹ️',
-        });
+        if (!auto) {
+          toast(result.message || 'No fue posible verificar el apodo en este momento, pero puedes continuar.', {
+            icon: 'ℹ️',
+          });
+        }
       } else {
         toast.success(
           result.playerName
@@ -638,6 +676,7 @@ export function GamePage() {
         );
       }
     } catch (error) {
+      if ((error as Error | null)?.name === 'AbortError') return;
       if (error instanceof ApiError) {
         if (error.status === 422) {
           toast.error(`ID no confirmado en ${validationName}. Por favor revisa los datos con el comprador.`);
@@ -650,9 +689,37 @@ export function GamePage() {
       }
       toast.error(error instanceof Error ? error.message : 'No se pudo verificar el ID. Revisa tu conexión e intenta de nuevo.');
     } finally {
-      setValidatingPlayer(false);
+      if (verifyAbortRef.current === controller) {
+        verifyAbortRef.current = null;
+        setValidatingPlayer(false);
+      }
     }
   };
+  const verifyPlayerIdRef = useRef(verifyPlayerId);
+  verifyPlayerIdRef.current = verifyPlayerId;
+
+  // Auto-verificación: sólo con un ID completo, 700 ms después de la última
+  // tecla. Cada cambio cancela el temporizador y la petición en curso; el
+  // botón «Verificar ID» sigue disponible como respaldo manual.
+  useEffect(() => {
+    if (!requiresFazerValidation || !idIsValid || !game) return undefined;
+    const key = validationKey(playerValues);
+    if (key === lastVerifiedKeyRef.current) return undefined;
+
+    const timer = window.setTimeout(() => {
+      verifyTimerRef.current = null;
+      void verifyPlayerIdRef.current(true);
+    }, 700);
+    verifyTimerRef.current = timer;
+
+    return () => {
+      window.clearTimeout(timer);
+      if (verifyTimerRef.current === timer) verifyTimerRef.current = null;
+      verifyAbortRef.current?.abort();
+    };
+    // `validationKey` ya resume juego, campos y valores.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [game?.id, idIsValid, requiresFazerValidation, playerValues, playerValidation, selected?.id]);
 
   return (
     <div className="relative pb-40">
@@ -704,8 +771,8 @@ export function GamePage() {
         )}
 
         {/* Paso 2 — datos de la cuenta. Las gift cards y keys no los piden. */}
-        {requiresPlayerData && primaryField && <section className="mb-6">
-          <h2 className="mb-3 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-400">
+        {requiresPlayerData && primaryField && <section className="mb-6 max-sm:mb-4">
+          <h2 className="mb-3 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-400 max-sm:mb-2">
             <span className="flex h-5 w-5 items-center justify-center rounded-md bg-brand-gradient text-[10px] font-black text-white">
               2
             </span>
@@ -721,7 +788,7 @@ export function GamePage() {
             data-tour-verifying={validatingPlayer ? 'true' : 'false'}
             data-tour-verified={playerIdVerified ? 'true' : 'false'}
             data-tour-nickname={playerValidation?.playerName ?? ''}
-            className="mx-1 rounded-2xl border p-4 transition-colors"
+            className="mx-1 rounded-2xl border p-4 transition-colors max-sm:p-3"
             style={{
               borderColor: idIsValid ? accent : 'rgb(31 31 48)',
               background: `linear-gradient(180deg, rgba(${hexToRgb(accent)}, 0.06), transparent)`,
@@ -752,7 +819,7 @@ export function GamePage() {
                   variant={playerIdVerified ? 'success' : 'secondary'}
                   size="sm"
                   type="button"
-                  onClick={verifyPlayerId}
+                  onClick={() => void verifyPlayerId(false)}
                   disabled={!idIsValid || validatingPlayer}
                 >
                   {validatingPlayer ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <BadgeCheck className="h-4 w-4" aria-hidden />}
@@ -779,6 +846,25 @@ export function GamePage() {
                     )}
                   </p>
                 )}
+              </div>
+            )}
+
+            {isFreeFireGame && playerIdVerified && primaryField && (
+              <div className="mt-3">
+                <PlayerProfileCard
+                  uid={(playerValues[primaryField.key] ?? '').trim()}
+                  nickname={playerValidation?.playerName ?? ''}
+                  region={playerValidation?.region}
+                  profile={playerValidation?.profile ?? null}
+                  onEdit={() => {
+                    // Evita que la auto-verificación vuelva a mostrar la
+                    // tarjeta antes de que el cliente cambie el ID.
+                    lastVerifiedKeyRef.current = validationKey(playerValues);
+                    setPlayerValidation(null);
+                    verifyAbortRef.current?.abort();
+                    document.getElementById(`compra-${primaryField.key}`)?.focus();
+                  }}
+                />
               </div>
             )}
 
@@ -858,7 +944,7 @@ export function GamePage() {
 
         {/* Paso 3 — paquete */}
         <section className="mx-1" data-tour="package-grid">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3 max-sm:mb-2 max-sm:flex-col max-sm:items-stretch max-sm:gap-2">
             <h2 className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-400">
               <span className="flex h-5 w-5 items-center justify-center rounded-md bg-brand-gradient text-[10px] font-black text-white">
                 3
@@ -867,7 +953,7 @@ export function GamePage() {
             </h2>
 
             {showTabs && (
-              <div className="inline-flex rounded-xl border border-base-600 bg-base-800 p-1">
+              <div className="inline-flex rounded-xl border border-base-600 bg-base-800 p-1 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:gap-1">
                 {availableTabs.map((t) => {
                   const Icon = t.icon;
                   const isActive = activeTab === t.key;
@@ -875,9 +961,12 @@ export function GamePage() {
                     <button
                       key={t.key}
                       type="button"
-                      onClick={() => setTab(t.key)}
+                      onClick={() => {
+                        if (activeTab !== t.key) playUiPop();
+                        setTab(t.key);
+                      }}
                       className={cn(
-                        'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition',
+                        'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition max-sm:justify-center max-sm:px-2',
                         isActive
                           ? 'bg-brand-gradient text-white shadow-glow'
                           : 'text-slate-400 hover:text-white'

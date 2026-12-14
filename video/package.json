@@ -1,0 +1,26 @@
+{
+  "name": "refill-store-video",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Composiciones promocionales en Remotion para Refill Store (recargasrefillstore.com)",
+  "scripts": {
+    "dev": "remotion studio src/index.ts",
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "render": "remotion render src/index.ts RefillPromo out/refill-promo.mp4",
+    "still": "remotion still src/index.ts RefillPromo out/still.png --frame=60"
+  },
+  "dependencies": {
+    "@remotion/cli": "^4.0.242",
+    "@remotion/google-fonts": "^4.0.242",
+    "@remotion/media-utils": "^4.0.242",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "remotion": "^4.0.242"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "typescript": "^5.7.3"
+  }
+}

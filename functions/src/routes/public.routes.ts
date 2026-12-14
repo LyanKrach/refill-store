@@ -1,4 +1,5 @@
 /** Endpoints públicos: configuración de la tienda y catálogo. */
+import { createHash } from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { orders, playerIdCache, now } from '../config/firebase';
@@ -6,7 +7,7 @@ import { centralOneApiKey, centralOneBaseUrl } from '../config/env';
 import { fetchJson } from '../lib/fetchJson';
 import { log } from '../lib/logger';
 import type { Game, Order, Product } from '../types/models';
-import { asyncHandler, ok, parseBody, parseParams, parseQuery } from '../lib/http';
+import { asyncHandler, clientIp, ok, parseBody, parseParams, parseQuery } from '../lib/http';
 import { usdToBs } from '../lib/money';
 import { normalizeLadder } from '../lib/tiers';
 import * as catalog from '../services/catalog';
@@ -17,9 +18,6 @@ import {
   assertStorefrontGame,
   belongsToStorefront,
   resolveStorefront,
-  FAZER_FREE_FIRE_ID,
-  INEFABLE_FREE_FIRE_ID,
-  INEFABLE_FREE_FIRE_ID_NEW,
 } from '../lib/storefront';
 import { PAGE_LIMIT } from '../lib/pagination';
 import { getCachedPublicCatalog } from '../lib/publicCatalogCache';
@@ -27,6 +25,10 @@ import { rateLimit } from '../middleware/rateLimit';
 import * as fazerCards from '../services/fazercards';
 import * as chatbotService from '../services/chatbot';
 import * as centralOne from '../services/centralOne';
+import {
+  fetchEnrichedFreeFireProfile,
+  type EnrichedFreeFireProfile,
+} from '../services/ffProfileEnricher';
 import { failedPrecondition, invalidArgument, notFound, providerError } from '../lib/errors';
 import { resolveFazerValidationCategory } from '../lib/validation';
 
@@ -70,8 +72,9 @@ publicRouter.post(
   '/chatbot/answer',
   rateLimit({
     name: 'support_chatbot',
-    max: 20,
+    max: 10,
     windowSeconds: 300,
+    keyResolver: (req) => clientIp(req) ?? req.user?.uid ?? 'anon',
     message: 'Enviaste varias preguntas seguidas. Espera un momento e inténtalo de nuevo.',
   }),
   asyncHandler(async (req, res) => {
@@ -140,19 +143,6 @@ publicRouter.get(
                   })),
               family ? Promise.resolve(undefined) : catalog.countStorefrontGamesByFamily(currentFamily),
             ]);
-            if (currentFamily === 'topup' && family && !cursor && (!search || 'free-fire'.includes(search.toLowerCase()) || 'freefire'.includes(search.toLowerCase()) || search.toLowerCase().includes('free'))) {
-              const inefableGames = await Promise.all([
-                catalog.getGame('freefire-id').catch(() => null),
-                catalog.getGame(INEFABLE_FREE_FIRE_ID).catch(() => null),
-              ]);
-              for (const freeFire of inefableGames) {
-                if (freeFire?.active && freeFire.provider === 'inefable' && !page.items.some((g) => g.id === freeFire.id)) {
-                  const fazerIndex = page.items.findIndex((item) => item.id === FAZER_FREE_FIRE_ID);
-                  page.items.splice(fazerIndex >= 0 ? fazerIndex + 1 : 0, 0, freeFire);
-                  if (page.total !== undefined) page.total += 1;
-                }
-              }
-            }
             let extraCount = 0;
             if (currentFamily === 'topup' && !cursor) {
               const term = search?.toLowerCase();
@@ -239,14 +229,8 @@ publicRouter.get(
         rate: config.rate.value,
         games: visibleResults.flatMap((result) => result.items.map(catalog.toPublicGame)),
         products: [],
-        // En portada los dos Free Fire de Inefable llegan fijados (no por el
-        // conteo ni como «extras»), así que se suman aquí, cada uno una vez.
-        // Antes sólo contaba `free-fire` y `freefire-id` quedaba fuera del total.
         familyCounts: Object.fromEntries(visibleResults.flatMap((result) =>
-          result.categoryTotal === undefined ? [] : [[result.family, result.categoryTotal +
-            (result.family === 'topup'
-              ? result.items.filter((game) => game.id === INEFABLE_FREE_FIRE_ID || game.id === INEFABLE_FREE_FIRE_ID_NEW).length
-              : 0)]]
+          result.categoryTotal === undefined ? [] : [[result.family, result.categoryTotal]]
         )),
         nextCursor: family ? visibleResults[0]?.nextCursor ?? null : null,
         total: family ? visibleResults[0]?.total : undefined,
@@ -469,8 +453,9 @@ publicRouter.post(
   ['/public/validate-player', '/validate-player'],
   rateLimit({
     name: 'validate_player_public',
-    max: 30,
+    max: 12,
     windowSeconds: 60,
+    keyResolver: (req) => clientIp(req) ?? req.user?.uid ?? 'anon',
     message: 'Has realizado varias consultas seguidas. Espera un momento antes de intentar de nuevo.',
   }),
   asyncHandler(async (req, res) => {
@@ -535,6 +520,8 @@ type GameValidationResponse = {
   region: null;
   status: 'valid' | 'invalid' | 'unverified';
   message?: string;
+  /** Sólo Free Fire: perfil enriquecido del microservicio. Nunca condiciona la validación. */
+  profile?: EnrichedFreeFireProfile | null;
 };
 
 function unverifiedResponse(message = UNVERIFIED_MESSAGE): GameValidationResponse {
@@ -720,27 +707,51 @@ publicRouter.post(
 
     const game = await catalog.getGame(gameId).catch(() => null);
 
+    // Free Fire es el único juego con perfil enriquecido. La validación sigue
+    // dependiendo exclusivamente de Central One: el perfil es un extra.
+    const isFreeFire = centralOne.normalizeGameSlug(gameId) === 'free-fire';
+    let enrichedProfile: EnrichedFreeFireProfile | null = null;
+
     // Catálogo de Central One: va antes del camino por slug porque
     // `isSupportedGame` reconoce cualquier id que contenga «free-fire» o
     // «blood-strike», también los `co-*`, y los mandaría al producto fijo.
     if (game?.provider === 'centralone') {
-      return ok(
-        res,
-        await validateCentralOneCatalogGame(req, res, game, {
-          playerId,
-          zoneId,
-          fields: rawFields,
-          productId: body.productId,
-        })
-      );
+      const input = { playerId, zoneId, fields: rawFields, productId: body.productId };
+      if (!isFreeFire) {
+        return ok(res, await validateCentralOneCatalogGame(req, res, game, input));
+      }
+
+      // En Free Fire, la validación y el perfil salen en paralelo. Si el perfil
+      // falla o tarda, `fetchEnrichedFreeFireProfile` devuelve `null` y la
+      // validación obligatoria no se ve afectada.
+      const [validation, enriched] = await Promise.allSettled([
+        validateCentralOneCatalogGame(req, res, game, input),
+        fetchEnrichedFreeFireProfile(playerId),
+      ]);
+      if (validation.status === 'rejected') throw validation.reason;
+
+      enrichedProfile = enriched.status === 'fulfilled' ? enriched.value : null;
+      return ok(res, { ...validation.value, profile: enrichedProfile });
     }
 
     if (centralOne.isSupportedGame(gameId)) {
-      const cOneResult = await centralOne.validatePlayerId({
-        gameSlug: gameId,
-        playerId,
-        serverId: zoneId || undefined,
-      });
+      const [cOneSettled, enrichedSettled] = await Promise.allSettled([
+        centralOne.validatePlayerId({
+          gameSlug: gameId,
+          playerId,
+          serverId: zoneId || undefined,
+        }),
+        isFreeFire ? fetchEnrichedFreeFireProfile(playerId) : Promise.resolve(null),
+      ]);
+      if (cOneSettled.status === 'rejected') throw cOneSettled.reason;
+
+      const cOneResult = cOneSettled.value;
+      if (isFreeFire && enrichedSettled.status === 'fulfilled') {
+        enrichedProfile = enrichedSettled.value;
+      }
+      const profileField: { profile?: EnrichedFreeFireProfile | null } = isFreeFire
+        ? { profile: enrichedProfile }
+        : {};
 
       if (cOneResult.status === 'valid') {
         return ok(res, {
@@ -748,6 +759,7 @@ publicRouter.post(
           playerName: cOneResult.playerName,
           region: null,
           status: 'valid',
+          ...profileField,
         });
       }
 
@@ -758,6 +770,7 @@ publicRouter.post(
           region: null,
           status: 'invalid',
           message: cOneResult.message,
+          ...profileField,
         });
       }
 
@@ -773,6 +786,7 @@ publicRouter.post(
           region: null,
           status: 'unverified',
           message: cOneResult.message,
+          ...profileField,
         });
       }
     }
@@ -804,16 +818,37 @@ publicRouter.post(
       throw providerError(message);
     }
 
-    return ok(res, result);
+    return ok(res, isFreeFire ? { ...result, profile: enrichedProfile } : result);
   })
 );
+
+/** Primer nombre/alias público; nunca email ni identificadores de jugador. */
+function activityAlias(order: Order): string {
+  const display = order.user?.displayName?.trim() ?? '';
+  if (!display || display.includes('@')) return 'Jugador';
+  const first = display.split(/\s+/)[0] ?? '';
+  const safe = first.replace(/[^\p{L}\p{N}._-]/gu, '').slice(0, 24);
+  return safe || 'Jugador';
+}
+
+/**
+ * Id opaco sólo para la `key` visual del ticker. No permite reconstruir el id
+ * del documento desde la respuesta (se hashea junto con el código y la fecha).
+ */
+function activityOpaqueId(order: Order, docId: string): string {
+  return createHash('sha256')
+    .update(`${docId}|${order.code ?? ''}|${order.createdAt?.toMillis?.() ?? 0}`)
+    .digest('hex')
+    .slice(0, 16);
+}
 
 /**
  * Últimas recargas entregadas, anonimizadas.
  *
  * Alimenta el ticker de actividad de la portada: es prueba social real, no
- * inventada. Se enmascara el nombre y el ID del jugador porque el endpoint es
- * público.
+ * inventada. Sólo se exponen datos públicos (alias/primer nombre, juego,
+ * paquete, fecha y estado visual); nunca id de orden, referencia, pago,
+ * email ni playerId.
  */
 publicRouter.get(
   '/activity',
@@ -826,16 +861,15 @@ publicRouter.get(
 
     const items = snap.docs.map((doc) => {
       const order = doc.data() as Order;
-      const name = order.user.displayName ?? order.user.email ?? 'Jugador';
 
       return {
-        id: doc.id,
-        // "Carlos" → "Car***"
-        who: `${name.slice(0, 3)}***`,
+        id: activityOpaqueId(order, doc.id),
+        who: activityAlias(order),
         product: order.productName,
         game: order.gameName,
         gameId: order.gameId,
         at: order.createdAt.toMillis(),
+        status: 'entregado',
       };
     });
 

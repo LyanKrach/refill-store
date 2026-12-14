@@ -167,7 +167,10 @@ export async function runWinbackEmails(): Promise<WinbackResult> {
 
       const daysAway = Math.max(WINBACK_AFTER_DAYS, Math.floor((nowMs - lastOrderMs!) / DAY_MS));
       const rendered = renderWinbackEmail(profile.displayName, daysAway, config);
-      const sent = await send({ to: profile.email!, from: SALES_FROM, ...rendered });
+      const sent = await send(
+        { to: profile.email!, from: SALES_FROM, ...rendered },
+        { channel: 'bulk' }
+      );
 
       if (sent.sent) {
         await doc.ref.set({ winbackSentAt: now() }, { merge: true });
@@ -175,7 +178,13 @@ export async function runWinbackEmails(): Promise<WinbackResult> {
       } else {
         result.failed += 1;
         // Sin credenciales o con el correo apagado, insistir con el resto es inútil.
-        if (sent.reason?.includes('RESEND_API_KEY') || sent.reason?.includes('GMAIL_APP_PASSWORD') || sent.reason?.includes('desactivado')) break;
+        if (
+          sent.reason?.includes('RESEND_API_KEY') ||
+          sent.reason?.includes('MAILTRAP_SMTP_PASS') ||
+          sent.reason?.includes('desactivado')
+        ) {
+          break;
+        }
       }
     }
 

@@ -91,7 +91,7 @@ export interface Game {
   /** `game_type` del proveedor: `freefire_id`, `dynamic`. */
   apiGameType: string;
   /** Proveedor que entrega este juego. Se congela al crear cada orden. */
-  provider?: 'inefable' | 'fazercards' | 'centralone';
+  provider?: 'inefable' | 'fazercards' | 'centralone' | 'manual';
   /** Familia de FazerCards que define cómo se entrega el producto. */
   providerFamily?: 'topup' | 'gift_card' | 'game_key';
   /** Las gift cards y keys se compran sin ID de jugador. */
@@ -249,7 +249,7 @@ export interface DispatchCall {
    * elegir una sola para todo el juego y pagar de más en algún paquete.
    */
   providerGameId?: number | string | null;
-  provider?: 'inefable' | 'fazercards' | 'centralone';
+  provider?: 'inefable' | 'fazercards' | 'centralone' | 'manual';
   /**
    * Claves de `target_payload` que pide Central One para esta oferta
    * (`target_fields` del catálogo). Con lista se manda exactamente eso; sin
@@ -290,8 +290,8 @@ export interface Product {
   /** `null` = stock ilimitado. */
   stock: number | null;
   deliveryEtaMinutes: number;
-  /** Identificador del catálogo de FazerCards, útil para conciliación. */
-  provider?: 'inefable' | 'fazercards' | 'centralone';
+  /** Identificador del catálogo de FazerCards o proveedor efectivo del producto. */
+  provider?: 'inefable' | 'fazercards' | 'centralone' | 'manual';
   providerOfferId?: string | null;
   providerSku?: string | null;
   inStock?: boolean;
@@ -408,6 +408,9 @@ export type OrderChannel = 'WEB' | 'WHATSAPP';
 
 export type OrderBusinessEstado =
   | 'PAGO_VALIDADO'
+  | 'DESPACHANDO_CENTRALONE'
+  | 'DESPACHANDO_CENTRAL_ONE'
+  | 'DESPACHANDO_FAZERCARDS'
   | 'DESPACHANDO_INEFABLE'
   | 'COMPLETADO'
   | 'ENTREGA_PARCIAL_COMBO'
@@ -434,7 +437,7 @@ export interface DispatchCallResult {
   quantity?: number;
   /** Juego del proveedor con el que se envió. `null` = el del juego. */
   providerGameId?: number | string | null;
-  provider?: 'inefable' | 'fazercards' | 'centralone';
+  provider?: 'inefable' | 'fazercards' | 'centralone' | 'manual';
   /**
    * `targetFields` congelados al crear la orden (del call o del producto), para
    * que una edición posterior del catálogo no cambie lo que se manda.
@@ -527,6 +530,15 @@ export interface OrderPayment {
   attempts: number;
   /** Última referencia intentada ante el verificador (útil para conciliar timeouts). */
   lastAttemptedReference?: string | null;
+  /**
+   * Referencia que quedó pendiente porque la llamada anterior a Pabilo falló
+   * por timeout o error transitorio. Sólo se escribe en ese `catch`; un rechazo
+   * o una aprobación la borran. Habilita la conciliación fail-closed de un
+   * `is_new: false` posterior, nunca por sí sola.
+   */
+  timeoutPendingRef?: string | null;
+  /** Momento en que se registró `timeoutPendingRef` (máximo 60 min de validez). */
+  timeoutPendingAt?: TimestampLike | null;
   /** Eco de la respuesta relevante de Pabilo, para auditoría. */
   providerResponse: Record<string, unknown> | null;
   /** Datos bancarios mostrados al cliente, congelados en la orden. */
@@ -575,8 +587,8 @@ export interface Order {
    * altere cómo se entrega una orden que ya se cotizó.
    */
   providerGameId: number | string | null;
-  /** Proveedor congelado al comprar; las órdenes anteriores usan Inefable. */
-  provider?: 'inefable' | 'fazercards' | 'centralone';
+  /** Proveedor congelado al comprar; `'inefable'` se conserva solo en órdenes históricas. */
+  provider?: 'inefable' | 'fazercards' | 'centralone' | 'manual';
   providerFamily?: 'topup' | 'gift_card' | 'game_key';
   productId: string;
   productName: string;
@@ -620,6 +632,11 @@ export interface Order {
     startedAt: TimestampLike | null;
     completedAt: TimestampLike | null;
     lastError: string | null;
+    activeCallLock?: {
+      callIndex: number;
+      lockedAt: TimestampLike;
+      actorUid: string | null;
+    } | null;
   };
   /** Gift cards / keys listas para mostrar al comprador al completar la orden. */
   deliveredCodes?: string[];
@@ -720,15 +737,28 @@ export type UserTier =
   | 'rubi'
   | 'diamante';
 
+export type ApprovalStatus = 'approved' | 'pending' | 'rejected';
+
 export interface UserProfile {
   uid: string;
   email: string | null;
+  canonicalEmail?: string | null;
   displayName: string | null;
   photoURL: string | null;
   phone: string | null;
   role: UserRole;
   banned: boolean;
   bannedReason: string | null;
+  /**
+   * Estado de aprobación para cuentas nuevas cuyo correo no es `@gmail.com`.
+   * Si está ausente en cuentas existentes/legacy se considera aprobado.
+   */
+  approvalStatus?: ApprovalStatus;
+  /**
+   * Presente en cuentas nuevas creadas sin verificación de correo (`email_verified === false`).
+   * Si está ausente en cuentas existentes/legacy, no se exige verificación.
+   */
+  requireEmailVerification?: boolean;
   /** Saldo a favor en USD (reembolsos, promociones). */
   walletBalanceUsd: number;
   points: number;
@@ -749,6 +779,23 @@ export interface UserProfile {
   createdAt: TimestampLike;
   updatedAt: TimestampLike;
   lastLoginAt: TimestampLike | null;
+}
+
+export interface RegistrationRequest {
+  id: string;
+  email: string;
+  displayName: string | null;
+  phone: string | null;
+  uid: string | null;
+  source: 'web_form' | 'auth_bypass';
+  ip: string | null;
+  userAgent: string | null;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewedBy: string | null;
+  reviewedAt: TimestampLike | null;
+  blockedIp: string | null;
+  createdAt: TimestampLike;
+  updatedAt: TimestampLike;
 }
 
 /** ID de jugador guardado por el usuario (`users/{uid}/playerIds/{id}`). */

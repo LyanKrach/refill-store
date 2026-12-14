@@ -46,9 +46,11 @@ import type {
 } from '../types/models';
 
 const subOrdenSchema = z.object({
-  product_id: z.number(),
-  package_id: z.number().optional(),
+  product_id: z.union([z.number(), z.string()]),
+  package_id: z.union([z.number(), z.string()]).optional(),
   provider_game_id: z.union([z.number(), z.string()]).nullable().optional(),
+  provider: z.string().trim().optional(),
+  idempotency_key: z.string().nullable().optional(),
   is_fallback: z.boolean().optional(),
   costo: z.number().nullable().optional(),
   exito: z.boolean(),
@@ -59,6 +61,23 @@ const subOrdenSchema = z.object({
   pendiente: z.boolean().optional(),
   intentos: z.number().optional(),
   timestamp: z.string(),
+});
+
+const dispatchCallSyncSchema = z.object({
+  packageId: z.union([z.number(), z.string()]),
+  providerGameId: z.union([z.number(), z.string()]).nullable().optional(),
+  provider: z.string().trim().optional(),
+  index: z.number().int().nonnegative().optional(),
+  status: z.enum(['pending', 'processing', 'success', 'error']).optional(),
+  providerOrderId: z.string().nullable().optional(),
+  providerStatus: z.string().nullable().optional(),
+  playerName: z.string().nullable().optional(),
+  providerReference: z.string().nullable().optional(),
+  idempotencyKey: z.string().nullable().optional(),
+  error: z.string().nullable().optional(),
+  pendingReason: z.string().nullable().optional(),
+  httpStatus: z.number().nullable().optional(),
+  attempts: z.number().int().nonnegative().optional(),
 });
 
 export const whatsappSyncPayloadSchema = z.object({
@@ -72,7 +91,13 @@ export const whatsappSyncPayloadSchema = z.object({
   gameId: z.string().optional(),
   paqueteNombre: z.string().min(1),
   productId: z.string().optional(),
-  productIds: z.array(z.number()).optional().default([]),
+  productIds: z.array(z.union([z.number(), z.string()])).optional().default([]),
+  catalogItemIds: z.array(z.string().trim().min(1)).optional(),
+  dispatchCalls: z.array(dispatchCallSyncSchema).optional(),
+  provider: z.string().trim().optional(),
+  providerGameId: z.union([z.number(), z.string()]).nullable().optional(),
+  productAmount: z.number().nullable().optional(),
+  productBonus: z.number().nullable().optional(),
   playerId: z.string().optional().default(''),
   montoBs: z.number().nonnegative(),
   tasaBcv: z.number().positive(),
@@ -83,6 +108,8 @@ export const whatsappSyncPayloadSchema = z.object({
   estado: z
     .enum([
       'PAGO_VALIDADO',
+      'DESPACHANDO_CENTRALONE',
+      'DESPACHANDO_CENTRAL_ONE',
       'DESPACHANDO_INEFABLE',
       'COMPLETADO',
       'ENTREGA_PARCIAL_COMBO',
@@ -107,6 +134,13 @@ export const whatsappSyncPayloadSchema = z.object({
   subOrdenes: z.array(subOrdenSchema).optional().default([]),
   errorMessage: z.string().nullable().optional(),
   providerError: z.string().nullable().optional(),
+  /** Respuesta cruda del proveedor (Pabilo) para reservar también sus candados canónicos. */
+  providerResponse: z.record(z.unknown()).nullable().optional(),
+  /** Identificadores canónicos que el bot puede reenviar en el payload. */
+  bankReferenceId: z.union([z.number(), z.string()]).nullable().optional(),
+  bank_reference_id: z.union([z.number(), z.string()]).nullable().optional(),
+  pabiloPaymentId: z.union([z.number(), z.string()]).nullable().optional(),
+  userBankPaymentId: z.union([z.number(), z.string()]).nullable().optional(),
   userId: z.string().nullable().optional(),
   bankSnapshot: z
     .object({
@@ -153,7 +187,7 @@ async function resolveExpectedSyncSecret(): Promise<string> {
 export async function verifySyncSecret(headerSecret: string | undefined): Promise<void> {
   const expected = await resolveExpectedSyncSecret();
   if (!expected) {
-    throw failedPrecondition('SYNC_SECRET_KEY no está configurada en el servidor.');
+    throw unauthenticated('Credencial de sincronización inválida (x-api-secret).');
   }
   const received = (headerSecret ?? '').trim();
   if (!received || !safeSecretEquals(received, expected)) {
@@ -205,6 +239,51 @@ export function normalizeWhatsappPhone(raw: string | null | undefined): Normaliz
   return { e164, local, digits, candidates };
 }
 
+/**
+ * Mapeo temporal de retrocompatibilidad para IDs numéricos legados de Free Fire
+ * hacia sus UUIDs oficiales en Central One API v1 (mientras todas las copias del
+ * bot emiten UUIDs directamente).
+ */
+const LEGACY_FREE_FIRE_PKG_TO_CENTRAL_ONE_UUID: Record<string, string> = {
+  '6': 'e7d8be5d-de17-4731-a3a0-9c6554c5ca78',
+  '3': 'bb0a8212-916e-4c9a-ad22-170fa9732734',
+  '5': '0cbc02a5-2e65-41d3-899e-917abd1a2dd1',
+  '2': 'afad588d-54f9-4227-9c0b-9889a9135370',
+  '1': '72b92180-b858-41fc-8e9d-bc402c16db80',
+  '4': 'e839259e-79e5-474e-b6e8-0c83f876ac6a',
+  nivel_6: '00147efa-cc79-4767-8306-9b5dc45e2757',
+  nivel_10: '0d351e69-6360-42bc-9b83-94de2c26b4be',
+  nivel_15: '3e2b9bd8-2293-4bd4-8978-316603eec328',
+  nivel_20: '549739d0-f988-4d5d-9b18-5357bd8de9fa',
+  nivel_25: 'a9093b52-a726-4e9d-be8d-994df6ccd870',
+  nivel_30: '5d18dc6d-98be-45c4-a472-68266f6a3c9d',
+};
+
+function normalizeWhatsappProvider(
+  rawProvider: string | null | undefined,
+  tipoDespacho: 'AUTOMATICO' | 'MANUAL'
+): 'centralone' | 'manual' {
+  if (tipoDespacho === 'MANUAL') return 'manual';
+  const normalized = String(rawProvider ?? '').trim().toLowerCase();
+  if (normalized === 'manual') return 'manual';
+  // Todo despacho automático de WhatsApp opera exclusivamente vía Central One.
+  return 'centralone';
+}
+
+function resolveWhatsappPackageId(
+  rawPkgId: number | string | null | undefined,
+  gameId: string
+): number | string | null {
+  if (rawPkgId === null || rawPkgId === undefined) return null;
+  const asString = String(rawPkgId).trim();
+  if (!asString) return null;
+  if (gameId === 'free-fire' || gameId === 'freefire-id') {
+    const mapped = LEGACY_FREE_FIRE_PKG_TO_CENTRAL_ONE_UUID[asString];
+    if (mapped) return mapped;
+  }
+  return asString;
+}
+
 function mapEstadoToWebStatus(
   estado: OrderBusinessEstado,
   tipoDespacho: 'AUTOMATICO' | 'MANUAL'
@@ -212,6 +291,8 @@ function mapEstadoToWebStatus(
   switch (estado) {
     case 'COMPLETADO':
       return 'completed';
+    case 'DESPACHANDO_CENTRALONE':
+    case 'DESPACHANDO_CENTRAL_ONE':
     case 'DESPACHANDO_INEFABLE':
       return 'dispatching';
     case 'ENTREGA_PARCIAL_COMBO':
@@ -322,6 +403,204 @@ export interface SyncWhatsappResult {
   newTier: string | null;
 }
 
+interface ExistingWhatsappOrderResolution {
+  orderId: string;
+  existingRef: string | null;
+}
+
+function isWhatsappOrderData(data: Partial<Order> | undefined, docId: string): boolean {
+  return (
+    docId.startsWith('wa_') ||
+    data?.canal === 'WHATSAPP' ||
+    data?.origen === 'WHATSAPP' ||
+    Boolean(data?.uid && data.uid.startsWith('whatsapp:'))
+  );
+}
+
+function extractOrderReference(data: Partial<Order> | undefined): string | null {
+  const candidates = [data?.referencia, data?.payment?.reference];
+  for (const cand of candidates) {
+    if (typeof cand === 'string' && cand.trim()) {
+      return cand.trim();
+    }
+  }
+  return null;
+}
+
+/**
+ * Candados canónicos (`pabilo_id_*` / `bank_ref_*`) que traiga la respuesta o
+ * el payload del bot. Se reservan junto con la referencia para que una orden
+ * web no pueda reutilizar el mismo movimiento con otra variante.
+ */
+function canonicalLockIdsFromProvider(raw: unknown): string[] {
+  if (!raw || typeof raw !== 'object') return [];
+  const root = raw as Record<string, unknown>;
+  const data = (root.data && typeof root.data === 'object' ? root.data : root) as Record<
+    string,
+    unknown
+  >;
+  const nested = (
+    data.user_bank_payment && typeof data.user_bank_payment === 'object'
+      ? data.user_bank_payment
+      : data.userBankPayment && typeof data.userBankPayment === 'object'
+        ? data.userBankPayment
+        : null
+  ) as Record<string, unknown> | null;
+
+  const ids = new Set<string>();
+  const movementId = nested
+    ? (nested.id ?? nested.payment_id ?? nested.movement_id)
+    : (data.id ??
+      data.pabilo_id ??
+      data.user_bank_payment_id ??
+      data.payment_id ??
+      data.movement_id);
+  if (typeof movementId === 'number' && Number.isFinite(movementId)) {
+    ids.add(`pabilo_id_${String(movementId)}`);
+  } else if (typeof movementId === 'string' && movementId.trim()) {
+    ids.add(`pabilo_id_${movementId.trim().replace(/[^\w.-]/g, '_')}`);
+  }
+
+  const bankReferenceId =
+    nested?.bank_reference_id ??
+    nested?.bankReferenceId ??
+    data.bank_reference_id ??
+    data.bankReferenceId;
+  if (typeof bankReferenceId === 'string' || typeof bankReferenceId === 'number') {
+    const canonical = normalizeReference(String(bankReferenceId));
+    if (canonical) ids.add(`bank_ref_${canonical}`);
+  }
+  return [...ids];
+}
+
+/**
+ * Resuelve una orden de WhatsApp preexistente evitando duplicados por ceros a la izquierda
+ * en la referencia (p. ej. `wa_008356539220` vs `wa_8356539220`) o por código `WA-...`.
+ */
+async function resolveExistingWhatsappOrder(params: {
+  explicitOrderId: string | null;
+  rawDigits: string;
+  cleanRef: string;
+  lookupCode: string;
+  explicitCode: string | null;
+}): Promise<ExistingWhatsappOrderResolution | null> {
+  const { explicitOrderId, rawDigits, cleanRef, lookupCode, explicitCode } = params;
+  const candidateRefs = Array.from(
+    new Set([rawDigits, cleanRef].filter((r) => r.length >= 4))
+  );
+
+  // 1) Búsqueda directa por docId en `orders` (explícito, sin ceros y con ceros iniciales)
+  const candidateOrderIds = Array.from(
+    new Set(
+      [
+        explicitOrderId,
+        `wa_${cleanRef}`,
+        rawDigits.length >= 4 ? `wa_${rawDigits}` : null,
+      ].filter((id): id is string => Boolean(id))
+    )
+  );
+  for (const id of candidateOrderIds) {
+    const snap = await orders().doc(id).get();
+    if (snap.exists) {
+      const data = snap.data() as Partial<Order> | undefined;
+      return { orderId: snap.id, existingRef: extractOrderReference(data) };
+    }
+  }
+
+  // 2) Búsqueda directa por docId en `paymentRefs` (con y sin ceros iniciales)
+  for (const ref of candidateRefs) {
+    const prefSnap = await paymentRefs().doc(ref).get();
+    if (!prefSnap.exists) continue;
+    const prefData = prefSnap.data() as { orderId?: string } | undefined;
+    if (typeof prefData?.orderId === 'string' && prefData.orderId.trim()) {
+      const ordSnap = await orders().doc(prefData.orderId.trim()).get();
+      if (ordSnap.exists) {
+        const ordData = ordSnap.data() as Partial<Order> | undefined;
+        return {
+          orderId: ordSnap.id,
+          existingRef: extractOrderReference(ordData) ?? ref,
+        };
+      }
+    }
+  }
+
+  // 3) Consulta en `orders` por `referencia` o `payment.reference`
+  if (candidateRefs.length > 0) {
+    try {
+      const [byRefSnap, byPayRefSnap] = await Promise.all([
+        orders().where('referencia', 'in', candidateRefs).limit(5).get(),
+        orders().where('payment.reference', 'in', candidateRefs).limit(5).get(),
+      ]);
+      const docs = [...byRefSnap.docs, ...byPayRefSnap.docs];
+      const waDoc = docs.find((d) => isWhatsappOrderData(d.data() as Partial<Order>, d.id));
+      const matched =
+        waDoc ??
+        docs.find((d) => {
+          const r = extractOrderReference(d.data() as Partial<Order>);
+          return Boolean(r && normalizeReference(r) === cleanRef);
+        });
+      if (matched) {
+        const data = matched.data() as Partial<Order> | undefined;
+        return { orderId: matched.id, existingRef: extractOrderReference(data) };
+      }
+    } catch (err) {
+      log.warn('Búsqueda por referencia en orders omitida en sync WhatsApp', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  // 4) Consulta en `orders` por `code` (`WA-...`) validando coincidencia de referencia normalizada
+  if (lookupCode) {
+    try {
+      const byCodeSnap = await orders().where('code', '==', lookupCode).limit(10).get();
+      for (const doc of byCodeSnap.docs) {
+        const data = doc.data() as Partial<Order>;
+        if (!isWhatsappOrderData(data, doc.id)) continue;
+        const docRef = extractOrderReference(data);
+        if (docRef) {
+          if (normalizeReference(docRef) === cleanRef) {
+            return { orderId: doc.id, existingRef: docRef };
+          }
+        } else if (explicitCode && data.code === explicitCode) {
+          return { orderId: doc.id, existingRef: null };
+        }
+      }
+    } catch (err) {
+      log.warn('Búsqueda por code en orders omitida en sync WhatsApp', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+
+    // 5) Consulta en `paymentRefs` por `orderCode`
+    try {
+      const prefByCodeSnap = await paymentRefs().where('orderCode', '==', lookupCode).limit(10).get();
+      for (const prefDoc of prefByCodeSnap.docs) {
+        const prefData = prefDoc.data() as { orderId?: string; reference?: string };
+        const prefRef =
+          (typeof prefData.reference === 'string' && prefData.reference.trim()) || prefDoc.id;
+        if (normalizeReference(prefRef) !== cleanRef) continue;
+        if (typeof prefData.orderId === 'string' && prefData.orderId.trim()) {
+          const ordSnap = await orders().doc(prefData.orderId.trim()).get();
+          if (ordSnap.exists) {
+            const ordData = ordSnap.data() as Partial<Order> | undefined;
+            return {
+              orderId: ordSnap.id,
+              existingRef: extractOrderReference(ordData) ?? prefRef,
+            };
+          }
+        }
+      }
+    } catch (err) {
+      log.warn('Búsqueda por orderCode en paymentRefs omitida en sync WhatsApp', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  return null;
+}
+
 /**
  * Registra o actualiza en Firestore una orden originada en RefillBot (WhatsApp)
  * y sincroniza gasto acumulado + membresía + estadísticas del panel Web.
@@ -335,12 +614,23 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
   }
 
   const input = parsed.data;
+  const rawDigits = input.referencia.replace(/\D/g, '');
   const cleanRef = normalizeReference(input.referencia);
   if (cleanRef.length < 4) {
     throw invalidArgument('La referencia bancaria debe tener al menos 4 dígitos.');
   }
 
-  const orderId = input.orderId?.trim() || `wa_${cleanRef}`;
+  const explicitOrderId = input.orderId?.trim() || null;
+  const explicitCode = input.code?.trim() || null;
+  const lookupCode = explicitCode || `WA-${cleanRef.slice(-6)}`;
+  const existingResolution = await resolveExistingWhatsappOrder({
+    explicitOrderId,
+    rawDigits,
+    cleanRef,
+    lookupCode,
+    explicitCode,
+  });
+  const orderId = existingResolution?.orderId || explicitOrderId || `wa_${cleanRef}`;
   const phone = normalizeWhatsappPhone(input.clienteContacto);
   const clienteContacto = phone.e164 || input.clienteContacto.trim();
 
@@ -359,24 +649,33 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
   const gameId = inferGameId(input.juego, input.gameId);
   const productId =
     input.productId?.trim() || `${gameId}-${slugify(input.paqueteNombre) || 'whatsapp-pack'}`;
-  const isBloodStrike = gameId === 'blood-strike';
-  const providerGameId = isBloodStrike ? 2 : 1;
+  const canonicalProvider = normalizeWhatsappProvider(input.provider, input.tipoDespacho);
+  const providerGameId: string | null =
+    canonicalProvider === 'manual'
+      ? null
+      : typeof input.providerGameId === 'string' && input.providerGameId.trim()
+        ? input.providerGameId.trim()
+        : gameId;
 
-  const subOrdenes: OrderSubOrden[] = input.subOrdenes.map((s) => ({
-    product_id: s.product_id,
-    package_id: s.package_id ?? s.product_id,
-    provider_game_id: s.provider_game_id != null ? s.provider_game_id : null,
-    is_fallback: s.is_fallback,
-    costo: s.costo != null ? s.costo : null,
-    exito: s.exito,
-    order_id: s.order_id != null ? String(s.order_id) : null,
-    status: s.status,
-    error: s.error ?? null,
-    httpStatus: s.httpStatus ?? null,
-    pendiente: s.pendiente,
-    intentos: s.intentos,
-    timestamp: s.timestamp,
-  }));
+  const subOrdenes: OrderSubOrden[] = input.subOrdenes.map((s) => {
+    const resolvedProdId = resolveWhatsappPackageId(s.product_id, gameId) ?? s.product_id;
+    const resolvedPkgId = resolveWhatsappPackageId(s.package_id ?? s.product_id, gameId) ?? resolvedProdId;
+    return {
+      product_id: resolvedProdId,
+      package_id: resolvedPkgId,
+      provider_game_id: s.provider_game_id != null ? s.provider_game_id : providerGameId,
+      is_fallback: s.is_fallback,
+      costo: s.costo != null ? s.costo : null,
+      exito: s.exito,
+      order_id: s.order_id != null ? String(s.order_id) : null,
+      status: s.status,
+      error: s.error ?? null,
+      httpStatus: s.httpStatus ?? null,
+      pendiente: s.pendiente,
+      intentos: s.intentos,
+      timestamp: s.timestamp,
+    };
+  });
 
   const ladder = await activeLadder();
   let storeConfig: Awaited<ReturnType<typeof getConfig>> | null = null;
@@ -402,17 +701,41 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
         };
 
   const orderRef = orders().doc(orderId);
-  const paymentRefDoc = paymentRefs().doc(cleanRef);
+  const providerLockIds = new Set<string>([
+    ...canonicalLockIdsFromProvider(input.providerResponse),
+    ...canonicalLockIdsFromProvider({
+      bank_reference_id: input.bankReferenceId ?? input.bank_reference_id,
+      user_bank_payment_id: input.userBankPaymentId ?? input.pabiloPaymentId,
+    }),
+  ]);
 
   const txOutcome = await db.runTransaction(async (tx) => {
     const existingSnap = await tx.get(orderRef);
     const existing = existingSnap.exists ? (existingSnap.data() as Partial<Order>) : null;
+    const effectiveRef =
+      extractOrderReference(existing ?? undefined) ?? existingResolution?.existingRef ?? cleanRef;
+
+    // Candados unificados Web/WhatsApp: SIEMPRE la referencia sin ceros y la
+    // referencia efectiva (si difiere), más los ids canónicos que traiga el bot.
+    const lockIds = new Set<string>([cleanRef, effectiveRef, normalizeReference(effectiveRef)]);
+    for (const id of providerLockIds) lockIds.add(id);
+    const lockRefs = [...lockIds].filter(Boolean).map((id) => paymentRefs().doc(id));
+    const lockSnaps = await Promise.all(lockRefs.map((lockRef) => tx.get(lockRef)));
+    for (const snap of lockSnaps) {
+      if (!snap.exists) continue;
+      const data = snap.data() as { orderId?: string } | undefined;
+      if (data?.orderId !== orderId) {
+        throw failedPrecondition(
+          'La referencia bancaria ya está asociada a otra orden. Contacta al soporte.'
+        );
+      }
+    }
 
     const effectiveUid =
       matchedUser?.uid ??
       (existing?.uid && !existing.uid.startsWith('whatsapp:')
         ? existing.uid
-        : `whatsapp:${clienteContacto || cleanRef}`);
+        : `whatsapp:${clienteContacto || effectiveRef}`);
     const isRegisteredUser = !effectiveUid.startsWith('whatsapp:');
     const userRef = isRegisteredUser ? users().doc(effectiveUid) : null;
     const userSnap = userRef ? await tx.get(userRef) : null;
@@ -424,17 +747,52 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
     const shouldAccountNow = nextStatus === 'completed' && !alreadyAccounted;
 
     const existingCalls = existing?.dispatch?.calls ?? [];
-    const providerName: 'fazercards' | 'inefable' = isBloodStrike ? 'fazercards' : 'inefable';
-    const targetProductIds =
-      input.productIds && input.productIds.length > 0
-        ? input.productIds
-        : existing?.productIds && existing.productIds.length > 0
-        ? existing.productIds
-        : subOrdenes.map((s) => Number(s.package_id ?? s.product_id)).filter((n) => !Number.isNaN(n));
+    const rawProductIdsSource: Array<number | string> =
+      input.catalogItemIds && input.catalogItemIds.length > 0
+        ? input.catalogItemIds
+        : input.productIds && input.productIds.length > 0
+          ? input.productIds
+          : existing?.productIds && existing.productIds.length > 0
+            ? existing.productIds
+            : subOrdenes
+                .map((s) => s.package_id ?? s.product_id)
+                .filter((val): val is number | string => val !== undefined && val !== null && String(val).trim() !== '');
+    const targetProductIds: Array<number | string> = rawProductIdsSource
+      .map((id) => resolveWhatsappPackageId(id, gameId))
+      .filter((id): id is number | string => id !== null);
 
     let dispatchCalls: DispatchCallResult[];
     if (input.tipoDespacho === 'MANUAL') {
       dispatchCalls = [];
+    } else if (input.dispatchCalls && input.dispatchCalls.length > 0) {
+      dispatchCalls = input.dispatchCalls.map((incomingCall, idx) => {
+        const existingCall = existingCalls[idx];
+        const resolvedPkg =
+          resolveWhatsappPackageId(incomingCall.packageId ?? targetProductIds[idx], gameId) ??
+          existingCall?.packageId ??
+          String(incomingCall.packageId);
+        const callStatus = incomingCall.status ?? existingCall?.status ?? 'pending';
+        return {
+          packageId: resolvedPkg,
+          providerGameId:
+            typeof incomingCall.providerGameId === 'string' && incomingCall.providerGameId.trim()
+              ? incomingCall.providerGameId.trim()
+              : (typeof existingCall?.providerGameId === 'string' ? existingCall.providerGameId : providerGameId),
+          index: incomingCall.index ?? idx,
+          provider: 'centralone',
+          status: callStatus,
+          providerOrderId: incomingCall.providerOrderId ?? existingCall?.providerOrderId ?? null,
+          providerStatus: incomingCall.providerStatus ?? existingCall?.providerStatus ?? null,
+          playerName: incomingCall.playerName ?? existingCall?.playerName ?? null,
+          providerReference: incomingCall.providerReference ?? existingCall?.providerReference ?? null,
+          ...(incomingCall.idempotencyKey ? { idempotencyKey: incomingCall.idempotencyKey } : {}),
+          error: callStatus === 'success' || callStatus === 'pending' ? null : (incomingCall.error ?? existingCall?.error ?? null),
+          httpStatus: incomingCall.httpStatus ?? existingCall?.httpStatus ?? null,
+          providerResponse: existingCall?.providerResponse ?? null,
+          attempts: incomingCall.attempts ?? existingCall?.attempts ?? (callStatus === 'pending' ? 0 : 1),
+          completedAt: callStatus === 'success' ? (existingCall?.completedAt ?? timestamp) : null,
+        };
+      });
     } else {
       const totalCount = Math.max(targetProductIds.length, subOrdenes.length, existingCalls.length);
       if (totalCount === 0) {
@@ -449,7 +807,7 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
             sub?.package_id ??
             sub?.product_id ??
             existingCall?.packageId;
-          const packageId = typeof rawPkgId === 'number' ? rawPkgId : Number(rawPkgId);
+          const packageId = resolveWhatsappPackageId(rawPkgId, gameId) ?? String(rawPkgId ?? '');
 
           if (sub) {
             const isSuccess = sub.exito === true;
@@ -463,13 +821,11 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
             dispatchCalls.push({
               packageId,
               providerGameId:
-                sub.provider_game_id != null
-                  ? (typeof sub.provider_game_id === 'number'
-                      ? sub.provider_game_id
-                      : Number(sub.provider_game_id))
-                  : (existingCall?.providerGameId ?? providerGameId),
+                typeof sub.provider_game_id === 'string' && sub.provider_game_id.trim()
+                  ? sub.provider_game_id.trim()
+                  : (typeof existingCall?.providerGameId === 'string' ? existingCall.providerGameId : providerGameId),
               index: idx,
-              provider: (existingCall?.provider as 'fazercards' | 'inefable' | undefined) ?? providerName,
+              provider: 'centralone',
               status: subStatus,
               providerOrderId:
                 sub.order_id != null
@@ -488,17 +844,21 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
               completedAt: isSuccess ? (existingCall?.completedAt ?? timestamp) : null,
             });
           } else if (existingCall) {
+            const resolvedExistingPkg = resolveWhatsappPackageId(existingCall.packageId, gameId) ?? existingCall.packageId;
             dispatchCalls.push({
               ...existingCall,
               index: idx,
-              packageId: Number.isNaN(packageId) ? existingCall.packageId : packageId,
+              packageId: packageId || resolvedExistingPkg,
+              providerGameId:
+                typeof existingCall.providerGameId === 'string' ? existingCall.providerGameId : providerGameId,
+              provider: 'centralone',
             });
           } else {
             dispatchCalls.push({
               packageId,
               providerGameId,
               index: idx,
-              provider: providerName,
+              provider: 'centralone',
               status: 'pending',
               providerOrderId: null,
               providerStatus: null,
@@ -593,7 +953,7 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
       code,
       uid: effectiveUid,
       userId: isRegisteredUser ? effectiveUid : null,
-      referencia: cleanRef,
+      referencia: effectiveRef,
       canal: 'WHATSAPP',
       origen: 'WHATSAPP',
       clienteContacto,
@@ -613,13 +973,13 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
       gameId,
       gameName: input.juego,
       providerGameId,
-      provider: isBloodStrike ? 'fazercards' : 'inefable',
+      provider: canonicalProvider,
       providerFamily: 'topup',
       productId,
       productName: input.paqueteNombre,
       productSku: productId,
-      productAmount: 1,
-      productBonus: 0,
+      productAmount: input.productAmount ?? existing?.productAmount ?? 1,
+      productBonus: input.productBonus ?? existing?.productBonus ?? 0,
       fulfillment: input.tipoDespacho === 'AUTOMATICO' ? 'auto' : 'manual',
       playerId: input.playerId,
       playerId2: null,
@@ -644,15 +1004,18 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
       emailsSent: existing?.emailsSent ?? [],
       payment: {
         method: 'pagomovil_bdv',
-        reference: cleanRef,
+        reference: effectiveRef,
         reportedAmountBs: montoBs,
-        partials: [
-          {
-            reference: cleanRef,
-            amountBs: montoBs,
-            verifiedAt: createdAt,
-          },
-        ],
+        partials:
+          existing?.payment?.partials && existing.payment.partials.length > 0
+            ? existing.payment.partials
+            : [
+                {
+                  reference: effectiveRef,
+                  amountBs: montoBs,
+                  verifiedAt: createdAt,
+                },
+              ],
         paidBs: montoBs,
         verifiedAt: createdAt,
         attempts: 1,
@@ -685,17 +1048,21 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
     };
 
     tx.set(orderRef, orderDoc, { merge: true });
-    tx.set(
-      paymentRefDoc,
-      {
-        orderId,
-        uid: effectiveUid,
-        amountBs: montoBs,
-        canal: 'WHATSAPP',
-        createdAt,
-      },
-      { merge: true }
-    );
+    for (const lockRef of lockRefs) {
+      tx.set(
+        lockRef,
+        {
+          orderId,
+          orderCode: code,
+          uid: effectiveUid,
+          amountBs: montoBs,
+          canal: 'WHATSAPP',
+          reference: effectiveRef,
+          createdAt,
+        },
+        { merge: true }
+      );
+    }
 
     let computedTier: string | null = null;
     if (shouldAccountNow && userRef && userSnap?.exists && montoUsd > 0) {
@@ -729,11 +1096,12 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
       shouldAccountNow,
       computedTier,
       createdAt,
+      effectiveRef,
       bankSnapshot: orderDoc.payment.bankSnapshot,
     };
   });
 
-  if (montoBs > 0 && cleanRef) {
+  if (montoBs > 0 && txOutcome.effectiveRef) {
     try {
       await bankLedgerService.recordInflow({
         bankSnapshot: txOutcome.bankSnapshot,
@@ -743,7 +1111,7 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
         source: 'whatsapp',
         orderId,
         orderCode: txOutcome.savedOrder.code,
-        reference: cleanRef,
+        reference: txOutcome.effectiveRef,
         createdAt: txOutcome.createdAt,
         createdBy: 'system:whatsapp',
       });

@@ -11,6 +11,7 @@ export type AppErrorCode =
   | 'provider_error'
   | 'payment_rejected'
   | 'maintenance'
+  | 'EMAIL_NOT_VERIFIED'
   | 'internal';
 
 const STATUS_BY_CODE: Record<AppErrorCode, number> = {
@@ -24,6 +25,7 @@ const STATUS_BY_CODE: Record<AppErrorCode, number> = {
   provider_error: 502,
   payment_rejected: 402,
   maintenance: 503,
+  EMAIL_NOT_VERIFIED: 403,
   internal: 500,
 };
 
@@ -64,6 +66,12 @@ export const providerError = (msg: string, details?: Record<string, unknown>) =>
 
 export const paymentRejected = (msg: string, details?: Record<string, unknown>) =>
   new AppError('payment_rejected', msg, details);
+
+export const EMAIL_NOT_VERIFIED_MESSAGE =
+  'Verifica tu correo electrónico desde el enlace que enviamos a tu bandeja para poder crear órdenes.';
+
+export const emailNotVerified = (msg = EMAIL_NOT_VERIFIED_MESSAGE) =>
+  new AppError('EMAIL_NOT_VERIFIED', msg);
 
 export const maintenance = (msg: string) => new AppError('maintenance', msg);
 

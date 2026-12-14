@@ -147,7 +147,7 @@ export interface DispatchCall {
    * elegir una sola para todo el juego y pagar de más en algún paquete.
    */
   providerGameId?: number | string | null;
-  provider?: 'inefable' | 'fazercards' | 'centralone';
+  provider?: 'inefable' | 'fazercards' | 'centralone' | 'manual';
   /** Claves de `target_payload` de Central One. `[]` = gift card, sin datos del jugador. */
   targetFields?: string[];
 }
@@ -174,7 +174,7 @@ export interface Product {
   sortOrder: number;
   stock: number | null;
   deliveryEtaMinutes: number;
-  provider?: 'inefable' | 'fazercards' | 'centralone';
+  provider?: 'inefable' | 'fazercards' | 'centralone' | 'manual';
   providerOfferId?: string | null;
   region?: string;
   regionCode?: string;
@@ -276,6 +276,9 @@ export type OrderChannel = 'WEB' | 'WHATSAPP';
 
 export type OrderBusinessEstado =
   | 'PAGO_VALIDADO'
+  | 'DESPACHANDO_CENTRALONE'
+  | 'DESPACHANDO_CENTRAL_ONE'
+  | 'DESPACHANDO_FAZERCARDS'
   | 'DESPACHANDO_INEFABLE'
   | 'COMPLETADO'
   | 'ENTREGA_PARCIAL_COMBO'
@@ -386,7 +389,7 @@ export interface Order {
   gameId: string;
   gameName: string;
   providerGameId?: number | string | null;
-  provider?: 'inefable' | 'fazercards' | 'centralone';
+  provider?: 'inefable' | 'fazercards' | 'centralone' | 'manual';
   providerFamily?: 'topup' | 'gift_card' | 'game_key';
   productId: string;
   productName: string;
@@ -467,6 +470,8 @@ export type UserTier =
   | 'rubi'
   | 'diamante';
 
+export type ApprovalStatus = 'approved' | 'pending' | 'rejected';
+
 export interface UserProfile {
   uid: string;
   email: string | null;
@@ -476,6 +481,8 @@ export interface UserProfile {
   role: UserRole;
   banned: boolean;
   bannedReason: string | null;
+  approvalStatus?: ApprovalStatus;
+  requireEmailVerification?: boolean;
   walletBalanceUsd: number;
   points: number;
   tier: UserTier;
@@ -495,6 +502,23 @@ export interface UserProfile {
   createdAt: TimestampLike;
   updatedAt: TimestampLike;
   lastLoginAt: TimestampLike;
+}
+
+export interface RegistrationRequest {
+  id: string;
+  email: string;
+  displayName: string | null;
+  phone: string | null;
+  uid: string | null;
+  source: 'web_form' | 'auth_bypass';
+  ip: string | null;
+  userAgent: string | null;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewedBy: string | null;
+  reviewedAt: TimestampLike;
+  blockedIp: string | null;
+  createdAt: TimestampLike;
+  updatedAt: TimestampLike;
 }
 
 export interface SavedPlayerId {
@@ -950,7 +974,7 @@ export interface ProvidersStatus {
     accountOk: boolean;
     message: string | null;
   };
-  inefable: {
+  inefable?: {
     configured: boolean;
     reachable: boolean;
     balanceUsd: number | null;

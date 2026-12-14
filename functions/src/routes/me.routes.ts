@@ -3,7 +3,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { FieldValue } from 'firebase-admin/firestore';
 import { users, tickets, now } from '../config/firebase';
-import { asyncHandler, ok, parseBody, parseParams, parseQuery } from '../lib/http';
+import { asyncHandler, clientIp, ok, parseBody, parseParams, parseQuery, userAgent } from '../lib/http';
 import { failedPrecondition, forbidden, invalidArgument, notFound } from '../lib/errors';
 import { normalizePhone } from '../lib/phone';
 import { requireAuth, currentUser } from '../middleware/auth';
@@ -31,7 +31,10 @@ meRouter.get(
   '/',
   asyncHandler(async (req, res) => {
     const user = currentUser(req);
-    const profile = await usersService.ensureProfile(user);
+    const profile = await usersService.ensureProfile(user, {
+      ip: clientIp(req),
+      userAgent: userAgent(req),
+    });
 
     const [recentOrders, unread] = await Promise.all([
       ordersService.listOrders({ uid: user.uid, limit: 5 }),
@@ -71,7 +74,10 @@ meRouter.patch(
   asyncHandler(async (req, res) => {
     const user = currentUser(req);
     const body = parseBody(req, updateProfileSchema);
-    const profile = await usersService.ensureProfile(user);
+    const profile = await usersService.ensureProfile(user, {
+      ip: clientIp(req),
+      userAgent: userAgent(req),
+    });
 
     const patch: Record<string, unknown> = { updatedAt: now() };
     if (body.displayName !== undefined) patch.displayName = body.displayName;
@@ -304,7 +310,10 @@ meRouter.post(
   asyncHandler(async (req, res) => {
     const user = currentUser(req);
     const body = parseBody(req, createTicketSchema);
-    const profile = await usersService.ensureProfile(user);
+    const profile = await usersService.ensureProfile(user, {
+      ip: clientIp(req),
+      userAgent: userAgent(req),
+    });
     const timestamp = now();
 
     const ref = await tickets().add({
@@ -402,7 +411,10 @@ meRouter.post(
     const ticket = { id: snap.id, ...snap.data() } as Ticket;
     if (ticket.uid !== user.uid && !user.isStaff) throw forbidden('Ese ticket no es tuyo.');
 
-    const profile = await usersService.ensureProfile(user);
+    const profile = await usersService.ensureProfile(user, {
+      ip: clientIp(req),
+      userAgent: userAgent(req),
+    });
     const fromStaff = user.isStaff && ticket.uid !== user.uid;
 
     await ref.collection('messages').add({

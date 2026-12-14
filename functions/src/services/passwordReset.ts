@@ -1,4 +1,5 @@
 import { auth } from '../config/firebase';
+import { isBlockedEmailDomain } from '../lib/ids';
 import { log } from '../lib/logger';
 import type { AppConfig } from '../types/models';
 import { getConfig } from './settings';
@@ -105,6 +106,7 @@ function render(email: string, link: string, config: AppConfig) {
  * no confirmar si una dirección está registrada.
  */
 export async function sendPasswordReset(email: string, client: 'app' | 'web', origin?: string) {
+  if (isBlockedEmailDomain(email)) return;
   const config = await getConfig();
   const continueTo = continueUrl(client, origin);
   const link = await customActionLink(email, continueTo);
@@ -115,7 +117,7 @@ export async function sendPasswordReset(email: string, client: 'app' | 'web', or
       replyTo: SUPPORT_EMAIL,
       ...render(email, link, config),
     },
-    { essential: true }
+    { essential: true, channel: 'critical' }
   );
   if (!result.sent) {
     log.warn('No se pudo entregar correo de restablecimiento', { reason: result.reason });

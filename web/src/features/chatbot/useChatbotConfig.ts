@@ -17,21 +17,40 @@ export interface AdminDualBotConfig {
   supportBot: SupportBotConfig;
 }
 
+function normalizeRexBrand(text: string): string {
+  return text
+    .replace(/neo\s+ia/gi, 'Rex IA')
+    .replace(/\bsoy\s+(?:🎧\s*)?neo\b/gi, 'Soy Rex IA')
+    .replace(/^(?:🎧\s*)?neo$/i, 'Rex IA');
+}
+
+function sanitizeProfile(profile: ChatbotProfile): ChatbotProfile {
+  return {
+    ...profile,
+    name: normalizeRexBrand(profile.name),
+    welcomeMessage: normalizeRexBrand(profile.welcomeMessage),
+  };
+}
+
 export function useDualBotConfig(): PublicDualBotConfig {
   const { config } = useConfig();
 
   return {
-    chatbot: config?.chatbot ?? {
-      enabled: true,
-      name: 'Asistente Refill',
-      avatarUrl: '',
-      welcomeMessage: '¡Hola! 🤖 Soy el asistente de Refill Store. Te guío paso a paso con tu recarga.',
-    },
-    supportBot: config?.supportBot ?? {
-      enabled: true,
-      name: 'Soporte Refill',
-      avatarUrl: '',
-      welcomeMessage: '¡Hola! 💬 Soy el asistente de soporte. ¿En qué te puedo ayudar hoy?',
-    },
+    chatbot: sanitizeProfile(
+      config?.chatbot ?? {
+        enabled: true,
+        name: 'Rex IA',
+        avatarUrl: '',
+        welcomeMessage: '¡Hola! 🤖 Soy Rex IA, tu asistente de Refill Store. Te guío paso a paso con tu recarga.',
+      }
+    ),
+    supportBot: sanitizeProfile(
+      config?.supportBot ?? {
+        enabled: true,
+        name: 'Rex IA',
+        avatarUrl: '',
+        welcomeMessage: '¡Hola! 💬 Soy Rex IA, tu asistente de soporte con inteligencia artificial. ¿En qué te puedo ayudar hoy?',
+      }
+    ),
   };
 }

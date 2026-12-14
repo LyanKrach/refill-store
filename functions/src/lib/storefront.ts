@@ -68,14 +68,11 @@ export function resolveStorefront(req: Request): Storefront {
 }
 
 export function belongsToStorefront(game: Game, storefront: Storefront): boolean {
-  if (storefront === 'inefable') return (game.provider ?? 'inefable') === 'inefable';
-  if (game.id === INEFABLE_FREE_FIRE_ID || game.id === INEFABLE_FREE_FIRE_ID_NEW) return (game.provider ?? 'inefable') === 'inefable';
+  if (storefront === 'inefable') return game.provider === 'inefable';
+  if (game.id === INEFABLE_FREE_FIRE_ID || game.id === INEFABLE_FREE_FIRE_ID_NEW) return game.provider === 'inefable';
   // Creado a mano desde el panel: el proveedor sólo decide por dónde se
   // despacha, no en qué tienda se muestra.
-  if (game.manual === true && (game.provider ?? 'inefable') === 'inefable') return true;
-  // Catálogo sincronizado de Central One. Va DESPUÉS de las reglas de Inefable
-  // a propósito: ningún juego de Inefable (free-fire, freefire-id, manuales)
-  // cambia de tienda por esta línea.
+  if (game.manual === true && game.provider !== 'fazercards') return true;
   if (game.provider === 'centralone') return true;
   return game.provider === 'fazercards';
 }

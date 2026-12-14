@@ -27,8 +27,14 @@ import {
   maintenance,
   notFound,
   paymentRejected,
+  rateLimited,
 } from '../lib/errors';
-import { generateOrderCode, normalizeReference } from '../lib/ids';
+import {
+  buildReferenceLookupVariants,
+  generateOrderCode,
+  isBlockedEmailDomain,
+  normalizeReference,
+} from '../lib/ids';
 import { paginate, type Page } from '../lib/pagination';
 import { describeOrder } from '../lib/orderItem';
 import { checkAmount, round, usdToBs } from '../lib/money';
@@ -55,6 +61,7 @@ import { resolveWebUserForWhatsappOrder } from './whatsappSync';
 import type { AuthUser } from '../middleware/auth';
 import type {
   AppConfig,
+  DispatchCallResult,
   Order,
   OrderCreatorRef,
   OrderPricing,
@@ -349,16 +356,58 @@ async function expireOwnStaleOrders(uid: string): Promise<number> {
   return stale.length;
 }
 
+const UNPAID_CANCEL_COOLDOWN_WINDOW_MS = 60 * 60_000;
+const UNPAID_CANCEL_COOLDOWN_THRESHOLD = 4;
+
+/**
+ * Frena el bucle de crear y cancelar/caducar órdenes sin pagar ($0): si un
+ * cliente acumula >= 4 órdenes `cancelled` o `expired` con `paidBs === 0` en los
+ * últimos 60 minutos, bloquea nuevas órdenes con HTTP 429.
+ */
+async function assertNotInUnpaidCancelCooldown(user: AuthUser): Promise<void> {
+  if (user.isAdmin || user.isStaff) return;
+
+  const cutoffMs = Date.now() - UNPAID_CANCEL_COOLDOWN_WINDOW_MS;
+  const snap = await orders()
+    .where('uid', '==', user.uid)
+    .orderBy('createdAt', 'desc')
+    .limit(30)
+    .get();
+
+  let unpaidAbortedCount = 0;
+  for (const doc of snap.docs) {
+    const data = doc.data() as Partial<Order>;
+    if (data.status !== 'cancelled' && data.status !== 'expired') continue;
+    if (Number(data.payment?.paidBs ?? 0) !== 0) continue;
+    const eventTs = data.updatedAt ?? data.createdAt;
+    if (!eventTs || typeof eventTs.toMillis !== 'function') continue;
+    if (eventTs.toMillis() >= cutoffMs) {
+      unpaidAbortedCount += 1;
+    }
+  }
+
+  if (unpaidAbortedCount >= UNPAID_CANCEL_COOLDOWN_THRESHOLD) {
+    throw rateLimited(
+      'Has acumulado demasiadas órdenes canceladas o vencidas sin pagar en los últimos 60 minutos. Espera una hora antes de crear otra.'
+    );
+  }
+}
+
 export async function createOrder(
   user: AuthUser,
   profile: UserProfile,
   input: CreateOrderInput
 ): Promise<Order> {
+  if (isBlockedEmailDomain(user.email ?? profile.email)) {
+    throw invalidArgument('No se permiten correos de dominios de prueba o desechables.');
+  }
+
   const config = await getConfig();
 
   assertStoreNotInMaintenance(config, user);
 
   usersService.assertNotBanned(profile);
+  await usersService.assertEmailVerified(user, profile);
 
   const [game, product] = await Promise.all([
     catalog.getGame(input.gameId),
@@ -417,6 +466,8 @@ export async function createOrder(
       { code: 'too_many_open_orders', openOrders: openOrders.data().count }
     );
   }
+
+  await assertNotInUnpaidCancelCooldown(user);
 
   // --- Precios ---
   const quantity = Math.max(1, Math.min(10, Math.trunc(input.quantity)));
@@ -489,7 +540,7 @@ export async function createOrder(
   // call si los trae, si no del producto. El PATCH del panel reemplaza `calls`
   // entero y podía dejarlos fuera; la copia del producto es la que sobrevive.
   const callsToPlan = product.calls.map((call) => {
-    const callProvider = call.provider ?? product.provider ?? game.provider ?? 'inefable';
+    const callProvider = call.provider ?? product.provider ?? game.provider ?? 'centralone';
     if (callProvider !== 'centralone' || Array.isArray(call.targetFields)) return call;
     return Array.isArray(product.targetFields)
       ? { ...call, targetFields: [...product.targetFields] }
@@ -588,7 +639,7 @@ export async function createOrder(
       gameName: game.name,
       providerGameId: game.apiGameId,
       // Queda congelado: cambiar de proveedor mañana no altera una compra ya pagada.
-      provider: product.provider ?? game.provider ?? 'inefable',
+      provider: product.provider ?? game.provider ?? (product.fulfillment === 'manual' ? 'manual' : 'centralone'),
       providerFamily: game.providerFamily ?? 'topup',
       productId: product.id,
       productName: product.name,
@@ -781,7 +832,12 @@ export async function createWalletTopupOrder(
     userAgent: string | null;
   }
 ): Promise<Order> {
+  if (isBlockedEmailDomain(user.email ?? profile.email)) {
+    throw invalidArgument('No se permiten correos de dominios de prueba o desechables.');
+  }
+
   usersService.assertNotBanned(profile);
+  await usersService.assertEmailVerified(user, profile);
   const config = await getConfig();
   assertStoreNotInMaintenance(config, user);
 
@@ -799,6 +855,8 @@ export async function createWalletTopupOrder(
       { code: 'too_many_open_orders', openOrders: openOrders.data().count }
     );
   }
+
+  await assertNotInUnpaidCancelCooldown(user);
 
   const wantsTransfer = input.paymentMethod === 'transfer' && config.transfer.enabled;
   const wantsBinancePay = input.paymentMethod === 'binance_pay' && config.binancePay.enabled;
@@ -948,12 +1006,19 @@ async function claimPaymentVerification(
   maxAttempts: number
 ): Promise<VerificationClaim> {
   const orderRef = orders().doc(order.id);
-  const referenceRef = paymentRefs().doc(reference);
+  const variants = buildReferenceLookupVariants(
+    reference,
+    order.payment.method === 'binance_pay'
+  );
+  // La reserva canónica es siempre la variante sin ceros; las demás sólo se
+  // consultan para no reutilizar una referencia escrita de otra forma.
+  const cleanRef = variants[0] ?? reference;
+  const lockRefs = variants.map((variant) => paymentRefs().doc(variant));
 
   return db.runTransaction(async (tx) => {
-    const [orderSnap, referenceSnap] = await Promise.all([
+    const [orderSnap, ...lockSnaps] = await Promise.all([
       tx.get(orderRef),
-      tx.get(referenceRef),
+      ...lockRefs.map((lockRef) => tx.get(lockRef)),
     ]);
     if (!orderSnap.exists) throw notFound('Orden no encontrada.');
     const current = { id: orderSnap.id, ...orderSnap.data() } as Order;
@@ -971,25 +1036,38 @@ async function claimPaymentVerification(
       throw failedPrecondition('Alcanzaste el máximo de intentos de verificación. Contacta al soporte.');
     }
 
-    if (referenceSnap.exists) {
-      const data = referenceSnap.data() as { orderId?: string; orderCode?: string } | undefined;
+    let ownLock: { orderCode?: string } | null = null;
+    for (const snap of lockSnaps) {
+      if (!snap.exists) continue;
+      const data = snap.data() as { orderId?: string; orderCode?: string } | undefined;
+      if (data?.orderId && data.orderId !== order.id) {
+        return { kind: 'conflict', conflictOrderCode: data.orderCode ?? '', sameOrder: false };
+      }
+      if (data?.orderId === order.id) {
+        ownLock = data;
+        continue;
+      }
+      // Candado sin dueño identificable: fail-closed, nunca se reutiliza.
+      return { kind: 'conflict', conflictOrderCode: '', sameOrder: false };
+    }
+    if (ownLock) {
       return {
         kind: 'conflict',
-        conflictOrderCode: data?.orderCode ?? '',
-        sameOrder: data?.orderId === order.id,
+        conflictOrderCode: ownLock.orderCode ?? '',
+        sameOrder: true,
       };
     }
 
-    tx.create(referenceRef, {
+    tx.create(paymentRefs().doc(cleanRef), {
       orderId: order.id,
       orderCode: order.code,
       uid: order.uid,
-      reference,
+      reference: cleanRef,
       createdAt: now(),
     });
     tx.update(orderRef, {
       status: 'verifying',
-      'payment.reference': reference,
+      'payment.reference': cleanRef,
       'payment.attempts': FieldValue.increment(1),
       expiresAt: expiresAt.toMillis() > current.expiresAt.toMillis() ? expiresAt : current.expiresAt,
       updatedAt: now(),
@@ -998,9 +1076,18 @@ async function claimPaymentVerification(
   });
 }
 
-async function releaseReferenceLock(reference: string): Promise<void> {
+/**
+ * Libera únicamente un candado temporal que pertenezca a esta orden. Nunca
+ * borra el candado de otra orden ni uno sin dueño identificable.
+ */
+async function releaseReferenceLock(reference: string, orderId: string): Promise<void> {
   try {
-    await paymentRefs().doc(reference).delete();
+    const lockRef = paymentRefs().doc(reference);
+    const snap = await lockRef.get();
+    if (!snap.exists) return;
+    const data = snap.data() as { orderId?: string } | undefined;
+    if (data?.orderId !== orderId) return;
+    await lockRef.delete();
   } catch (error) {
     log.warn('No se pudo liberar el candado de referencia', {
       reference: `***${reference.slice(-4)}`,
@@ -1010,57 +1097,214 @@ async function releaseReferenceLock(reference: string): Promise<void> {
 }
 
 /**
- * Busca si alguna OTRA orden de la tienda ya se encuentra en un estado pagado/despachado
- * con la misma referencia bancaria.
+ * Candados canónicos que identifican el movimiento en Pabilo. Se devuelven
+ * todos los que existan: `pabilo_id_<id>` (id del movimiento) y
+ * `bank_ref_<referencia normalizada>` (referencia bancaria reportada).
  */
-async function findPaidOrderWithReference(
-  reference: string,
-  excludeOrderId: string
+export function extractPabiloCanonicalLockIds(
+  raw: Record<string, unknown> | null | undefined,
+  allowLetters: boolean
+): string[] {
+  if (!raw || typeof raw !== 'object') return [];
+  const data = (raw.data && typeof raw.data === 'object' ? raw.data : raw) as Record<string, unknown>;
+  const nested = (
+    data.user_bank_payment && typeof data.user_bank_payment === 'object'
+      ? data.user_bank_payment
+      : data.userBankPayment && typeof data.userBankPayment === 'object'
+        ? data.userBankPayment
+        : null
+  ) as Record<string, unknown> | null;
+
+  const locks = new Set<string>();
+  const rawMovementId = nested
+    ? (nested.id ?? nested.payment_id ?? nested.movement_id)
+    : (data.id ??
+      data.pabilo_id ??
+      data.user_bank_payment_id ??
+      data.payment_id ??
+      data.movement_id);
+  if (typeof rawMovementId === 'number' && Number.isFinite(rawMovementId)) {
+    locks.add(`pabilo_id_${String(rawMovementId)}`);
+  } else if (typeof rawMovementId === 'string' && rawMovementId.trim().length > 0) {
+    locks.add(`pabilo_id_${rawMovementId.trim().replace(/[^\w.-]/g, '_')}`);
+  }
+
+  const rawBankReferenceId =
+    nested?.bank_reference_id ??
+    nested?.bankReferenceId ??
+    data.bank_reference_id ??
+    data.bankReferenceId;
+  if (typeof rawBankReferenceId === 'string' || typeof rawBankReferenceId === 'number') {
+    const canonical = normalizeReference(String(rawBankReferenceId), allowLetters);
+    if (canonical.length > 0) locks.add(`bank_ref_${canonical}`);
+  }
+  return [...locks];
+}
+
+type MovementLockClaim = { kind: 'claimed' } | { kind: 'conflict'; conflictOrderCode: string };
+
+/**
+ * Reserva en UNA transacción todos los candados canónicos del movimiento de
+ * Pabilo (`pabilo_id_*` y `bank_ref_*`). Si cualquiera pertenece a otra orden,
+ * no se crea ninguno y se informa el conflicto.
+ */
+async function claimPabiloMovementLocks(
+  lockIds: string[],
+  order: Order,
+  reference: string
+): Promise<MovementLockClaim> {
+  if (lockIds.length === 0) return { kind: 'claimed' };
+  return db.runTransaction(async (tx) => {
+    const snaps = await Promise.all(lockIds.map((id) => tx.get(paymentRefs().doc(id))));
+    for (const snap of snaps) {
+      if (!snap.exists) continue;
+      const existing = snap.data() as { orderId?: string; orderCode?: string } | undefined;
+      // Un candado sin dueño tampoco se reutiliza: fail-closed.
+      if (existing?.orderId !== order.id) {
+        return { kind: 'conflict', conflictOrderCode: existing?.orderCode ?? '' } as MovementLockClaim;
+      }
+    }
+    lockIds.forEach((lockId, index) => {
+      if (snaps[index].exists) return;
+      tx.create(paymentRefs().doc(lockId), {
+        orderId: order.id,
+        orderCode: order.code,
+        uid: order.uid,
+        reference,
+        kind: 'pabilo_canonical',
+        createdAt: now(),
+      });
+    });
+    return { kind: 'claimed' } as MovementLockClaim;
+  });
+}
+
+/** Primer candado `paymentRefs` (cualquier variante) que pertenezca a OTRA orden. Fail-closed. */
+async function findForeignLock(
+  lockIds: string[],
+  orderId: string
 ): Promise<{ id: string; code: string } | null> {
   try {
-    const [byReferencia, byPaymentRef] = await Promise.all([
-      orders().where('referencia', '==', reference).limit(3).get(),
-      orders().where('payment.reference', '==', reference).limit(3).get(),
+    const snaps = await Promise.all(lockIds.map((id) => paymentRefs().doc(id).get()));
+    for (const snap of snaps) {
+      if (!snap.exists) continue;
+      const data = snap.data() as { orderId?: string; orderCode?: string } | undefined;
+      if (data?.orderId !== orderId) {
+        return { id: data?.orderId ?? snap.id, code: data?.orderCode ?? '' };
+      }
+    }
+    return null;
+  } catch (error) {
+    log.warn('No se pudo comprobar candados ajenos de paymentRefs (fail-closed)', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return { id: 'unknown', code: '' };
+  }
+}
+
+/**
+ * Busca si OTRA orden de la tienda o un asiento de `bankLedger` ya usa alguna
+ * variante de la referencia. `anyStatus=false` limita las órdenes a estados
+ * pagados; con `true` (conciliación) cualquier estado cuenta. Fail-closed: si la
+ * consulta falla se asume que sí hay uso previo.
+ */
+async function findReferenceUsedElsewhere(
+  variants: string[],
+  excludeOrderId: string,
+  anyStatus: boolean
+): Promise<{ id: string; code: string } | null> {
+  if (variants.length === 0) return null;
+  try {
+    const [byReferencia, byPaymentRef, ledger] = await Promise.all([
+      orders().where('referencia', 'in', variants).limit(10).get(),
+      orders().where('payment.reference', 'in', variants).limit(10).get(),
+      db.collection('bankLedger').where('reference', 'in', variants).limit(10).get(),
     ]);
 
-    const allDocs = [...byReferencia.docs, ...byPaymentRef.docs];
-    for (const doc of allDocs) {
+    for (const doc of [...byReferencia.docs, ...byPaymentRef.docs]) {
       if (doc.id === excludeOrderId) continue;
       const data = doc.data() as Partial<Order>;
-      if (data.status && PAID_STATES.includes(data.status as OrderStatus)) {
+      if (anyStatus || (data.status && PAID_STATES.includes(data.status as OrderStatus))) {
         return { id: doc.id, code: data.code ?? doc.id };
       }
     }
+    for (const doc of ledger.docs) {
+      const data = doc.data() as { orderId?: string; orderCode?: string };
+      // Cualquier asiento previo con esa referencia ya la consumió, incluso si
+      // pertenece a esta misma orden: conciliar otra vez duplicaría la caja.
+      return { id: data.orderId ?? doc.id, code: data.orderCode ?? '' };
+    }
   } catch (error) {
-    log.warn('Error al buscar órdenes en conflicto por referencia', {
-      reference: `***${reference.slice(-4)}`,
+    log.warn('Error al buscar usos previos de la referencia (fail-closed)', {
       error: error instanceof Error ? error.message : String(error),
     });
+    return { id: 'unknown', code: '' };
   }
   return null;
 }
 
-/**
- * Comprueba si la orden registra un fallo previo con el verificador (timeout o caída de red).
- */
-async function hadProviderErrorEvent(orderId: string, reference?: string): Promise<boolean> {
-  try {
-    const snap = await orders()
-      .doc(orderId)
-      .collection('events')
-      .where('type', '==', 'payment_provider_error')
-      .limit(5)
-      .get();
-    if (snap.empty) return false;
-    if (!reference) return true;
-    return snap.docs.some((d) => {
-      const data = d.data() as { data?: { reference?: string } };
-      return !data.data?.reference || data.data.reference === reference;
-    });
-  } catch {
-    return false;
-  }
+/** Compatibilidad: uso histórico limitado a órdenes ya pagadas. */
+async function findPaidOrderWithReference(
+  reference: string,
+  excludeOrderId: string,
+  allowLetters = false
+): Promise<{ id: string; code: string } | null> {
+  return findReferenceUsedElsewhere(
+    buildReferenceLookupVariants(reference, allowLetters),
+    excludeOrderId,
+    false
+  );
 }
+
+/**
+ * La única puerta legítima para conciliar un `is_new: false`: esta misma orden
+ * dejó `timeoutPendingRef` en el `catch` transitorio de un intento reciente.
+ */
+function hasFreshTimeoutPendingRef(
+  order: Order,
+  reference: string,
+  allowLetters: boolean
+): boolean {
+  const pending = order.payment?.timeoutPendingRef;
+  if (typeof pending !== 'string' || !pending.trim()) return false;
+  if (normalizeReference(pending, allowLetters) !== reference) return false;
+
+  const pendingAt = order.payment?.timeoutPendingAt;
+  if (!pendingAt || typeof pendingAt.toMillis !== 'function') return false;
+  const ageMs = Date.now() - pendingAt.toMillis();
+  return ageMs >= 0 && ageMs <= TIMEOUT_RECONCILE_WINDOW_MS;
+}
+
+/**
+ * Sólo un timeout / error transitorio de red o 5xx del verificador habilita la
+ * conciliación posterior de `is_new: false`. Errores de configuración o de
+ * formato JAMÁS cuentan.
+ */
+function isTransientProviderError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const e = error as { details?: Record<string, unknown>; message?: unknown };
+  const details = e.details;
+  if (details && typeof details === 'object') {
+    if (details.reason === 'unknown_user_bank') return false;
+    if ('transport' in details) return true;
+    if (typeof details.httpStatus === 'number' && details.httpStatus >= 500) return true;
+  }
+  return /timeout|timed out|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|fetch failed|comunicarnos/i.test(
+    String(e.message ?? '')
+  );
+}
+
+/** Campos a borrar de la orden cuando un pago se rechaza: nada queda "pre-aprobado". */
+function clearedPaymentRefFields() {
+  return {
+    reference: FieldValue.delete(),
+    timeoutPendingRef: FieldValue.delete(),
+    timeoutPendingAt: FieldValue.delete(),
+  };
+}
+
+const TIMEOUT_RECONCILE_WINDOW_MS = 60 * 60_000;
+
 
 export interface VerifyPaymentResult {
   order: Order;
@@ -1131,6 +1375,12 @@ export async function verifyPayment(
   }
 
   assertStoreNotInMaintenance(config, user);
+
+  const profile = await usersService.getProfile(user.uid).catch(() => null);
+  if (profile) {
+    usersService.assertNotBanned(profile);
+    await usersService.assertEmailVerified(user, profile);
+  }
 
   if (order.expiresAt.toMillis() < Date.now()) {
     await expireOrder(order);
@@ -1203,7 +1453,14 @@ export async function verifyPayment(
   }
   if (claim.kind === 'conflict') {
     await orders().doc(orderId).set(
-      { status: 'payment_rejected', payment: { reference }, updatedAt: now() },
+      {
+        status: 'payment_rejected',
+        payment: {
+          ...clearedPaymentRefFields(),
+          lastAttemptedReference: reference,
+        },
+        updatedAt: now(),
+      },
       { merge: true }
     );
     const reason = claim.sameOrder
@@ -1232,13 +1489,24 @@ export async function verifyPayment(
   } catch (error) {
     // El proveedor está caído o tardó más de 45 s: se libera el candado local
     // y se devuelve la orden a "esperando pago" para que el cliente pueda
-    // reintentar. Se guarda la referencia intentada para poder conciliar
-    // automáticamente si Pabilo sí la procesó en segundo plano.
-    await releaseReferenceLock(reference);
+    // reintentar. Sólo un timeout / error transitorio de red o 5xx deja
+    // `timeoutPendingRef`; es la única marca que luego permite conciliar un
+    // `is_new: false` de ESTA misma orden.
+    const transient = isTransientProviderError(error);
+    await releaseReferenceLock(reference, orderId);
     await orders().doc(orderId).set(
       {
         status: 'awaiting_payment',
-        payment: { lastAttemptedReference: reference },
+        payment: {
+          lastAttemptedReference: reference,
+          reference: FieldValue.delete(),
+          ...(transient
+            ? { timeoutPendingRef: reference, timeoutPendingAt: now() }
+            : {
+                timeoutPendingRef: FieldValue.delete(),
+                timeoutPendingAt: FieldValue.delete(),
+              }),
+        },
         updatedAt: now(),
       },
       { merge: true }
@@ -1246,9 +1514,11 @@ export async function verifyPayment(
     await addEvent({
       orderId,
       type: 'payment_provider_error',
-      message: 'No se pudo contactar al verificador de pagos. Se puede reintentar.',
+      message: transient
+        ? 'No se pudo contactar al verificador de pagos por un fallo temporal. Se puede reintentar.'
+        : 'No se pudo verificar el pago. Se puede reintentar.',
       status: 'awaiting_payment',
-      data: { reference },
+      data: { reference, transient },
     });
     throw error;
   }
@@ -1314,6 +1584,9 @@ export async function verifyPayment(
           reportedAmountBs,
           providerResponse: result.raw,
           paidBs: totalPagado,
+          lastAttemptedReference: FieldValue.delete(),
+          timeoutPendingRef: FieldValue.delete(),
+          timeoutPendingAt: FieldValue.delete(),
           partials: FieldValue.arrayUnion({
             reference,
             amountBs: abonado,
@@ -1378,34 +1651,30 @@ export async function verifyPayment(
     });
   }
 
-  // --- Conciliación de reintentos legítimos (`is_new: false`) ---
+  // --- Conciliación fail-closed de `is_new: false` ---
   //
-  // Si Pabilo encontró el pago (`result.found === true`) y el monto cubre la orden
-  // (`amountOk === true`), pero Pabilo devuelve `is_new === false` ("Pago móvil duplicado"):
-  //
-  // Esto ocurre cuando la petición anterior de ESTA MISMA ORDEN sufrió un corte
-  // de red o timeout local después de que Pabilo ya hubiera registrado el pago
-  // en su base de datos (habitual en horas pico con el BDV). Al reintentar,
-  // Pabilo ya tiene el movimiento guardado y devuelve `is_new: false`.
-  //
-  // Comprobamos si es seguro conciliarlo automáticamente:
-  //  1. Ninguna OTRA orden en la tienda ha usado esa referencia.
-  //  2. Esta orden es la misma que intentó pagarlo (reintento legítimo).
+  // Un `is_new: false` NUNCA se aprueba por sí solo. Sólo puede conciliarse si
+  // ESTA misma orden dejó `timeoutPendingRef` en el `catch` de un timeout /
+  // error transitorio reciente, y además ninguna variante de la referencia ni
+  // ningún candado canónico de Pabilo pertenece a otra orden. Cualquier otra
+  // situación es un intento de reutilizar una referencia ajena.
   let reconciledDuplicate = false;
   let conflictPaidOrder: { id: string; code: string } | null = null;
 
   if (result.found && amountOk && !result.isNew) {
-    conflictPaidOrder = await findPaidOrderWithReference(reference, orderId);
-
+    const variants = buildReferenceLookupVariants(reference, esBinancePay);
+    conflictPaidOrder = await findPaidOrderWithReference(reference, orderId, esBinancePay);
     if (!conflictPaidOrder) {
-      const isSelfRetry =
-        order.payment?.reference === reference ||
-        order.payment?.lastAttemptedReference === reference ||
-        (order.payment?.attempts ?? 0) > 1 ||
-        (await hadProviderErrorEvent(orderId, reference));
+      conflictPaidOrder = await findReferenceUsedElsewhere(variants, orderId, true);
+    }
 
-      if (isSelfRetry) {
-        log.info('Pago conciliado automáticamente tras reintento con Pabilo', {
+    if (!conflictPaidOrder && hasFreshTimeoutPendingRef(order, reference, esBinancePay)) {
+      const canonicalLockIds = extractPabiloCanonicalLockIds(result.raw, esBinancePay);
+      const foreignLock = await findForeignLock([...variants, ...canonicalLockIds], orderId);
+      if (foreignLock) {
+        conflictPaidOrder = foreignLock;
+      } else {
+        log.info('Pago conciliado automáticamente tras timeout transitorio de esta misma orden', {
           orderId,
           orderCode: order.code,
           reference: `***${reference.slice(-4)}`,
@@ -1419,14 +1688,14 @@ export async function verifyPayment(
   const paymentApproved = (result.isNew || reconciledDuplicate) && amountOk;
 
   if (!paymentApproved) {
-    await releaseReferenceLock(reference);
+    await releaseReferenceLock(reference, orderId);
 
     const reason = !result.found
       ? 'No encontramos ningún pago con esa referencia. Revisa que la hayas copiado completa.'
-      : conflictPaidOrder
+      : conflictPaidOrder?.code
         ? `Esa referencia ya fue utilizada en la orden ${conflictPaidOrder.code}.`
         : !result.isNew
-          ? 'Pabilo encontró el pago, pero indica que esa referencia ya había sido verificada en otra operación. Si pagaste recientemente, contacta al soporte.'
+          ? 'Esa referencia ya fue utilizada en otra operación. Si pagaste recientemente, contacta al soporte.'
           : amountCheck === null
             ? 'No pudimos leer el monto de ese pago. Escríbenos por WhatsApp y lo revisamos.'
             : `Ese pago es de ${esBinancePay ? `${result.reportedAmount!.toFixed(2)} USDT` : `${result.reportedAmount!.toFixed(2)} Bs`} y la orden es de ` +
@@ -1441,7 +1710,11 @@ export async function verifyPayment(
         // campo. Volver a escribir `...order.payment` pisaría `attempts` con el
         // valor que tenía ANTES del incremento de más arriba, dejando el
         // contador siempre en cero y anulando el tope de intentos.
-        payment: { reference, providerResponse: result.raw },
+        payment: {
+          ...clearedPaymentRefFields(),
+          lastAttemptedReference: reference,
+          providerResponse: result.raw,
+        },
         updatedAt: now(),
       },
       { merge: true }
@@ -1483,6 +1756,36 @@ export async function verifyPayment(
     });
   }
 
+  // Candados secundarios sobre el movimiento/referencia canónica devuelta por
+  // Pabilo (`pabilo_id_*` y `bank_ref_*`) antes de acreditar excedente o marcar
+  // pagada la orden. Se reservan juntos o no se reserva ninguno.
+  const canonicalLockIds = extractPabiloCanonicalLockIds(result.raw, esBinancePay);
+  const canonicalClaim = await claimPabiloMovementLocks(canonicalLockIds, order, reference);
+  if (canonicalClaim.kind === 'conflict') {
+    await releaseReferenceLock(reference, orderId);
+    const reason = canonicalClaim.conflictOrderCode
+      ? `Ese pago ya fue utilizado en la orden ${canonicalClaim.conflictOrderCode}.`
+      : 'Ese pago ya está asociado a otra orden.';
+    await orders().doc(orderId).set(
+      {
+        status: 'payment_rejected',
+        payment: {
+          ...clearedPaymentRefFields(),
+          lastAttemptedReference: reference,
+        },
+        updatedAt: now(),
+      },
+      { merge: true }
+    );
+    await addEvent({
+      orderId,
+      type: 'payment_duplicate',
+      message: reason,
+      status: 'payment_rejected',
+    });
+    throw paymentRejected(reason, { canRetry: true, expiresAt: nuevoVencimiento.toMillis() });
+  }
+
     // --- Cálculo del excedente de pago (Sobran bolívares / USDT) ---
     const surplusBs = round((amountCheck?.surplusBs ?? 0) * (esBinancePay ? order.pricing.rate : 1), 2);
     const surplusThresholdBs = (amountCheck?.alertAboveBs ?? 0) * (esBinancePay ? order.pricing.rate : 1);
@@ -1498,7 +1801,9 @@ export async function verifyPayment(
     let surplusCredited = false;
     let surplusTargetUid: string | null = null;
 
-    if (surplusUsd >= 0.01) {
+    // Regla P0: el excedente sólo se acredita en un pago estrictamente nuevo.
+    // Un `is_new: false` conciliado (o no) jamás mueve saldo a favor.
+    if (surplusUsd >= 0.01 && result.isNew === true && !reconciledDuplicate) {
       let targetUid: string | null = null;
 
       if (!order.uid.startsWith('whatsapp:')) {
@@ -1587,6 +1892,9 @@ export async function verifyPayment(
           reportedAmountBs,
           verifiedAt: now(),
           providerResponse: result.raw,
+          lastAttemptedReference: FieldValue.delete(),
+          timeoutPendingRef: FieldValue.delete(),
+          timeoutPendingAt: FieldValue.delete(),
           ...(surplusBs > 0
             ? {
                 surplusBs,
@@ -2027,6 +2335,9 @@ export async function payWithWallet(user: AuthUser, orderId: string): Promise<Or
   }
 
   const profile = await usersService.ensureProfile(user);
+  usersService.assertNotBanned(profile);
+  await usersService.assertEmailVerified(user, profile);
+
   if (round(profile.walletBalanceUsd ?? 0, 2) < dueUsd) {
     throw failedPrecondition(
       `Saldo insuficiente: necesitas $${dueUsd.toFixed(2)} RefillCoins y tienes $${round(profile.walletBalanceUsd ?? 0, 2).toFixed(2)}.`,
@@ -2133,6 +2444,56 @@ export async function retryDispatch(actor: AuthUser, orderId: string): Promise<O
 
   await dispatchService.dispatchOrder(orderId, { actorUid: actor.uid, isRetry: true });
   return getOrder(orderId);
+}
+
+/** Reintento individual de una única llamada de un combo desde el panel. */
+export async function retryDispatchCall(
+  actor: AuthUser,
+  orderId: string,
+  callIndex: number
+): Promise<{ order: Order; call: DispatchCallResult | null; message: string }> {
+  if (!Number.isInteger(callIndex) || callIndex < 0) {
+    throw invalidArgument('Índice de llamada inválido.');
+  }
+
+  const order = await getOrder(orderId);
+
+  if (order.fulfillment !== 'auto') {
+    throw failedPrecondition('Sólo las órdenes automáticas se pueden reintentar.');
+  }
+  if (
+    order.status === 'cancelled' ||
+    order.status === 'refunded' ||
+    order.status === 'completed' ||
+    Boolean(order.refundedAt) ||
+    order.pricing?.walletRefunded === true ||
+    !['in_review', 'failed', 'paid', 'dispatching'].includes(order.status)
+  ) {
+    throw failedPrecondition('Esta orden no está en un estado que permita reintentar.');
+  }
+
+  const outcome = await dispatchService.dispatchOrder(orderId, {
+    actorUid: actor.uid,
+    isRetry: true,
+    callIndex,
+  });
+
+  await audit.record({
+    action: audit.ACTIONS.ORDER_RETRIED,
+    actorUid: actor.uid,
+    actorEmail: actor.email,
+    targetType: 'order',
+    targetId: orderId,
+    summary: `Reintento individual de llamada #${callIndex + 1} de la orden ${order.code}.`,
+    data: { callIndex, status: outcome.status },
+  });
+
+  const updated = await getOrder(orderId);
+  return {
+    order: updated,
+    call: updated.dispatch.calls.find((c) => c.index === callIndex) ?? null,
+    message: outcome.message,
+  };
 }
 
 /** Cierre manual: el admin entregó el producto por fuera del API. */

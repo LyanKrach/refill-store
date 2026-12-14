@@ -84,14 +84,26 @@ const createOrderSchema = z.object({
   customerNote: z.string().trim().max(300).optional().nullable(),
 });
 
+const orderCreateUidLimit = rateLimit({
+  name: 'order_create_uid',
+  max: 5,
+  windowSeconds: 900,
+  keyResolver: (req) => req.user?.uid ?? clientIp(req) ?? 'anon',
+  message: 'Creaste muchas órdenes seguidas. Espera 15 minutos.',
+});
+
+const orderCreateIpLimit = rateLimit({
+  name: 'order_create_ip',
+  max: 10,
+  windowSeconds: 900,
+  keyResolver: (req) => clientIp(req) ?? 'anon',
+  message: 'Demasiadas órdenes desde esta conexión. Espera unos minutos.',
+});
+
 ordersRouter.post(
   '/',
-  rateLimit({
-    name: 'order_create',
-    max: 10,
-    windowSeconds: 300,
-    message: 'Creaste muchas órdenes seguidas. Espera unos minutos.',
-  }),
+  orderCreateUidLimit,
+  orderCreateIpLimit,
   asyncHandler(async (req, res) => {
     const user = currentUser(req);
     const currentConfig = await getConfig();
@@ -99,7 +111,10 @@ ordersRouter.post(
       throw maintenance(currentConfig.features.maintenanceMessage);
     }
     const body = parseBody(req, createOrderSchema);
-    const profile = await usersService.ensureProfile(user);
+    const profile = await usersService.ensureProfile(user, {
+      ip: clientIp(req),
+      userAgent: userAgent(req),
+    });
     const [game, product] = await Promise.all([
       catalog.getGame(body.gameId),
       catalog.getProduct(body.productId),
@@ -147,16 +162,15 @@ const topupSchema = z.object({
 
 ordersRouter.post(
   '/topup',
-  rateLimit({
-    name: 'order_topup',
-    max: 10,
-    windowSeconds: 300,
-    message: 'Creaste muchas recargas seguidas. Espera unos minutos.',
-  }),
+  orderCreateUidLimit,
+  orderCreateIpLimit,
   asyncHandler(async (req, res) => {
     const user = currentUser(req);
     const body = parseBody(req, topupSchema);
-    const profile = await usersService.ensureProfile(user);
+    const profile = await usersService.ensureProfile(user, {
+      ip: clientIp(req),
+      userAgent: userAgent(req),
+    });
 
     const order = await ordersService.createWalletTopupOrder(user, profile, {
       amountUsd: body.amountUsd,
@@ -348,13 +362,22 @@ const previewSchema = z.object({
 
 ordersRouter.post(
   '/preview',
-  rateLimit({ name: 'order_preview', max: 40, windowSeconds: 60 }),
+  rateLimit({
+    name: 'order_preview',
+    max: 20,
+    windowSeconds: 60,
+    keyResolver: (req) => clientIp(req) ?? req.user?.uid ?? 'anon',
+    message: 'Demasiadas previsualizaciones seguidas. Espera un momento.',
+  }),
   asyncHandler(async (req, res) => {
     const user = currentUser(req);
     const body = parseBody(req, previewSchema);
     const [config, profile, product] = await Promise.all([
       getConfig(),
-      usersService.ensureProfile(user),
+      usersService.ensureProfile(user, {
+        ip: clientIp(req),
+        userAgent: userAgent(req),
+      }),
       catalog.getProduct(body.productId),
     ]);
     if (isEffectiveMaintenanceActive(config) && !user.isStaff) {

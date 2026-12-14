@@ -81,6 +81,10 @@ export function AuthActionPage() {
 
         if (mode === 'verifyEmail') {
           await applyActionCode(auth, actionCode);
+          if (auth.currentUser) {
+            await auth.currentUser.reload().catch(() => undefined);
+            await auth.currentUser.getIdToken(true).catch(() => undefined);
+          }
           setScreen({
             kind: 'success',
             title: 'Correo confirmado',

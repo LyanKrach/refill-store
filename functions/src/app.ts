@@ -10,6 +10,7 @@ import cors from 'cors';
 import { parseAllowedOrigins } from './config/env';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 import { optionalAuth } from './middleware/auth';
+import { ipBlocklistMiddleware } from './middleware/ipBlocklist';
 import { publicRouter } from './routes/public.routes';
 import { whatsappSyncRouter } from './routes/whatsappSync.routes';
 import { ordersRouter } from './routes/orders.routes';
@@ -22,9 +23,41 @@ import { authRouter } from './routes/auth.routes';
 export function createApp() {
   const app = express();
 
-  // Cloud Functions y Hosting van delante: hace falta para leer la IP real.
-  app.set('trust proxy', true);
+  // Cloud Run añade un salto confiable delante de Express (no confiar en toda
+  // la cadena `X-Forwarded-For` controlada por el cliente).
+  app.set('trust proxy', 1);
   app.disable('x-powered-by');
+
+  // Los scripts directos (python-requests, curl) y el User-Agent genérico
+  // "Mozilla/5.0" se usaron para automatizar consultas de referencias. Los
+  // webhooks, la sincronización del bot y el health check quedan excluidos.
+  app.use((req, res, next) => {
+    const rawPath = req.path;
+    const path = rawPath.startsWith('/api/') ? rawPath.slice(4) : rawPath;
+    const excluded =
+      path === '/health' ||
+      path.startsWith('/health/') ||
+      path === '/orders/sync-whatsapp' ||
+      path.startsWith('/orders/sync-whatsapp/') ||
+      path === '/webhooks' ||
+      path.startsWith('/webhooks/');
+    if (excluded) return next();
+
+    const userAgent = String(req.get('user-agent') ?? '').trim();
+    const blocked =
+      /python-requests\//i.test(userAgent) ||
+      /curl\//i.test(userAgent) ||
+      userAgent === 'Mozilla/5.0';
+    if (!blocked) return next();
+
+    res.status(403).json({
+      ok: false,
+      error: {
+        code: 'forbidden',
+        message: 'User-Agent no permitido para esta operación.',
+      },
+    });
+  });
 
   app.use(
     cors({
@@ -60,6 +93,9 @@ export function createApp() {
       },
     })
   );
+
+  // Bloqueo dinámico por IP real (tras resolver proxies confiables, antes de Auth y rutas).
+  app.use(ipBlocklistMiddleware);
 
   // Adjunta el usuario si viene token; las rutas privadas lo exigen aparte.
   app.use(optionalAuth);

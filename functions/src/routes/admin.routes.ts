@@ -33,6 +33,7 @@ import { requireAuth, requireStaff, requireAdmin, currentUser } from '../middlew
 import { rateLimit } from '../middleware/rateLimit';
 import * as ordersService from '../services/orders';
 import * as usersService from '../services/users';
+import * as registrationRequestsService from '../services/registrationRequests';
 import * as catalog from '../services/catalog';
 import * as couponsService from '../services/coupons';
 import * as creatorsService from '../services/creators';
@@ -41,7 +42,6 @@ import * as rateService from '../services/rate';
 import * as audit from '../services/audit';
 import * as notificationsService from '../services/notifications';
 import * as pabilo from '../services/pabilo';
-import * as inefable from '../services/inefable';
 import * as fazercards from '../services/fazercards';
 import * as centralOne from '../services/centralOne';
 import { checkOrderProviderStatus, orderDeliveryDoc } from '../services/dispatch';
@@ -194,15 +194,7 @@ adminRouter.get(
 adminRouter.get(
   '/providers/status',
   asyncHandler(async (_req, res) => {
-    const [balance, fazerBalance, coBalance, pabiloHealth] = await Promise.all([
-      inefable.isInefableConfigured()
-        ? inefable.getBalance()
-        : Promise.resolve({
-            ok: false,
-            balanceUsd: null,
-            accountName: null,
-            message: 'Sin API key.',
-          }),
+    const [fazerBalance, coBalance, pabiloHealth] = await Promise.all([
       fazercards.isFazerCardsConfigured()
         ? fazercards.getBalance()
         : Promise.resolve({
@@ -220,11 +212,11 @@ adminRouter.get(
     ok(res, {
       pabilo: pabiloHealth,
       inefable: {
-        configured: inefable.isInefableConfigured(),
-        reachable: balance.ok,
-        balanceUsd: balance.balanceUsd,
-        accountName: balance.accountName,
-        message: balance.message,
+        configured: false,
+        reachable: false,
+        balanceUsd: null,
+        accountName: null,
+        message: 'Proveedor legado deshabilitado.',
       },
       fazercards: {
         configured: fazercards.isFazerCardsConfigured(),
@@ -585,6 +577,16 @@ adminRouter.post(
 );
 
 adminRouter.post(
+  '/orders/:id/retry-call',
+  asyncHandler(async (req, res) => {
+    const { id } = parseParams(req, idParam);
+    const { callIndex } = parseBody(req, z.object({ callIndex: z.number().int().min(0) }));
+    const result = await ordersService.retryDispatchCall(currentUser(req), id, callIndex);
+    ok(res, result);
+  })
+);
+
+adminRouter.post(
   '/orders/:id/complete',
   asyncHandler(async (req, res) => {
     const { id } = parseParams(req, idParam);
@@ -740,7 +742,7 @@ const gameSchema = z.object({
   shortName: z.string().trim().min(2).max(120).optional(),
   apiGameId: z.union([z.coerce.number().int(), z.string().trim().min(1).max(100)]),
   apiGameType: z.string().trim().min(1).max(40),
-  provider: z.enum(['inefable', 'fazercards', 'centralone']).optional(),
+  provider: z.enum(['fazercards', 'centralone', 'manual']).optional(),
   providerFamily: z.enum(['topup', 'gift_card', 'game_key']).optional(),
   requiresPlayerData: z.boolean().optional(),
   currencyLabel: z.string().trim().min(1).max(30),
@@ -844,7 +846,7 @@ adminRouter.post(
     assertValidPattern(body.playerIdPattern);
     assertValidPlayerFields(body.playerFields);
 
-    const provider = body.provider ?? 'inefable';
+    const provider = body.provider ?? 'centralone';
     const providerFamily =
       provider === 'fazercards' || provider === 'centralone' ? body.providerFamily ?? 'topup' : undefined;
     // Central One sólo vende recargas y gift cards: no hay keys de juego.
@@ -1040,7 +1042,7 @@ const productSchema = z.object({
   description: z.string().trim().max(2000).optional(),
   fulfillment: z.enum(['auto', 'manual']),
   kind: z.enum(['package', 'combo', 'special', 'level_up']),
-  provider: z.enum(['inefable', 'fazercards', 'centralone']).optional(),
+  provider: z.enum(['fazercards', 'centralone', 'manual']).optional(),
   manualFlow: z.enum(['notify', 'whatsapp', 'phone']).optional(),
   amount: z.coerce.number().int().min(0),
   bonus: z.coerce.number().int().min(0),
@@ -1058,7 +1060,7 @@ const productSchema = z.object({
           .union([z.coerce.number().int(), z.string().trim().min(1).max(100)])
           .nullable()
           .optional(),
-        provider: z.enum(['inefable', 'fazercards', 'centralone']).optional(),
+        provider: z.enum(['fazercards', 'centralone', 'manual']).optional(),
         // Claves de `target_payload` de Central One; `[]` = gift card.
         targetFields: targetFieldsSchema.optional(),
       })
@@ -1669,6 +1671,64 @@ adminRouter.post(
     });
 
     ok(res, { sent: true });
+  })
+);
+
+// ===========================================================================
+// Solicitudes de registro (cuentas no @gmail.com)
+// ===========================================================================
+
+adminRouter.get(
+  '/registration-requests',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const query = parseQuery(
+      req,
+      z.object({
+        status: z.enum(['pending', 'approved', 'rejected', 'all']).default('pending'),
+      })
+    );
+    const result = await registrationRequestsService.listRegistrationRequests({
+      status: query.status,
+    });
+    ok(res, result);
+  })
+);
+
+adminRouter.post(
+  '/registration-requests/:id/approve',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const { id } = parseParams(req, idParam);
+    const admin = currentUser(req);
+    const result = await registrationRequestsService.approveRegistrationRequest(
+      id,
+      admin,
+      clientIp(req)
+    );
+    ok(res, result);
+  })
+);
+
+adminRouter.post(
+  '/registration-requests/:id/reject',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const { id } = parseParams(req, idParam);
+    const body = parseBody(
+      req,
+      z.object({
+        blockIp: z.boolean().default(false),
+      })
+    );
+    const admin = currentUser(req);
+    const result = await registrationRequestsService.rejectRegistrationRequest(
+      id,
+      admin,
+      { blockIp: body.blockIp },
+      clientIp(req)
+    );
+    ok(res, result);
   })
 );
 

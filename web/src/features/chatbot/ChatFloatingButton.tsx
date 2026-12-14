@@ -52,7 +52,7 @@ export function ChatFloatingButton({ onClick }: ChatFloatingButtonProps) {
           <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75"></span>
           <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500"></span>
         </span>
-        Asistente Virtual
+        Rex IA
         <div className="absolute -bottom-1.5 right-4 h-3 w-3 rotate-45 border-b border-r border-emerald-500/30 bg-slate-900/90 backdrop-blur-sm transition-colors group-hover:bg-slate-800" />
       </div>
 
