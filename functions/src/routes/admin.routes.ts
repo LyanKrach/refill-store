@@ -60,6 +60,12 @@ import * as modalsService from '../services/modals';
 import * as chatbotService from '../services/chatbot';
 import { renderOrderEmail } from '../services/emailTemplates';
 import { CENTRAL_ONE_WEBHOOK_URL } from './webhooks.routes';
+import {
+  getPhoneLookupVariants,
+  isGuestWhatsappOrder,
+  normalizeWhatsappPhoneE164,
+} from '../lib/phone';
+import { getWhatsappGuestStatsForOrder } from '../services/whatsappSync';
 import { DEFAULT_PLAYER_FIELD } from '../types/models';
 import type {
   CentralOneStatus,
@@ -493,24 +499,37 @@ adminRouter.get(
   })
 );
 
-/** Búsqueda por código de orden, ID de jugador o referencia. */
+/** Búsqueda por código de orden, ID de jugador, referencia o teléfono. */
 adminRouter.get(
   '/orders/search',
   asyncHandler(async (req, res) => {
     const { q } = parseQuery(req, z.object({ q: z.string().trim().min(3).max(40) }));
     const term = q.trim();
+    const normalizedPhone = normalizeWhatsappPhoneE164(term);
+    const phoneVariants = getPhoneLookupVariants(term).slice(0, 10);
 
-    const [byCode, byPlayer, byReference] = await Promise.all([
+    const queries: Array<Promise<FirebaseFirestore.QuerySnapshot>> = [
       orders().where('code', '==', term.toUpperCase()).limit(10).get(),
       orders().where('playerId', '==', term).orderBy('createdAt', 'desc').limit(10).get(),
       orders()
         .where('payment.reference', '==', term.replace(/\D/g, ''))
         .limit(10)
         .get(),
-    ]);
+    ];
+    if (normalizedPhone) {
+      queries.push(
+        orders().where('customerPhoneNormalized', '==', normalizedPhone).limit(20).get()
+      );
+    }
+    if (phoneVariants.length > 0) {
+      queries.push(orders().where('clienteContacto', 'in', phoneVariants).limit(20).get());
+    }
+
+    const snapshots = await Promise.all(queries.map((p) => p.catch(() => null)));
 
     const found = new Map<string, Order>();
-    for (const snap of [byCode, byPlayer, byReference]) {
+    for (const snap of snapshots) {
+      if (!snap) continue;
       snap.docs.forEach((doc) => found.set(doc.id, { id: doc.id, ...doc.data() } as Order));
     }
 
@@ -523,8 +542,10 @@ adminRouter.get(
   asyncHandler(async (req, res) => {
     const { id } = parseParams(req, idParam);
     const [order, events] = await Promise.all([ordersService.getOrder(id), listEvents(id)]);
-    const [profile, game, delivery] = await Promise.all([
-      usersService.getProfileOrNull(order.uid),
+    const isGuest = isGuestWhatsappOrder(order);
+    const [profile, guestCustomerStats, game, delivery] = await Promise.all([
+      isGuest ? Promise.resolve(null) : usersService.getProfileOrNull(order.uid),
+      isGuest ? getWhatsappGuestStatsForOrder(order) : Promise.resolve(null),
       catalog.getGame(order.gameId).catch(() => null),
       orderDeliveryDoc(id)
         .get()
@@ -545,6 +566,7 @@ adminRouter.get(
       order,
       events,
       customer: profile,
+      guestCustomerStats,
       // Sin esto, una orden de Mobile Legends mostraría `zoneId: 2345` con la
       // clave interna en lugar de «Zone ID».
       playerFieldLabels: game
@@ -671,7 +693,7 @@ adminRouter.get(
         order.productName,
         order.fulfillment,
         order.playerId,
-        order.user.email ?? '',
+        order.user?.email ?? order.customerPhoneNormalized ?? order.clienteContacto ?? '',
         order.payment.reference ?? '',
         order.pricing.totalUsd,
         order.pricing.totalBs,

@@ -39,6 +39,7 @@ import {
 import { describeOrder } from '../lib/orderItem';
 import { buildManualOrderUrl, buildWhatsappUrl } from './whatsapp';
 import { resolveOrderLevelUpTiers } from '../lib/freeFireLevelUp';
+import { isGuestWhatsappOrder } from '../lib/phone';
 import { markFreeFireLevelUpOwned } from './ffProfileEnricher';
 import type {
   DispatchCallResult,
@@ -2073,7 +2074,7 @@ export async function finalizeDispatch(
   }
 
   const status = txOutcome.status;
-  const isWhatsappGuest = Boolean(order.uid?.startsWith('whatsapp:'));
+  const isWhatsappGuest = isGuestWhatsappOrder(order);
   const alreadyAccounted = txOutcome.current.metricsAccounted === true;
 
   // Aceptada y en curso: ni correo de entrega ni de fallo. La tarea programada
@@ -2123,7 +2124,7 @@ export async function finalizeDispatch(
             link: `/orden/${orderId}`,
           })
         : Promise.resolve(),
-      !alreadyAccounted
+      !alreadyAccounted && !isWhatsappGuest
         ? usersService.registerCompletedPurchase(order.uid, order.pricing.totalUsd)
         : Promise.resolve(),
       !alreadyAccounted

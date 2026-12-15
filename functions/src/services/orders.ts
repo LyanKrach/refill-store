@@ -57,6 +57,7 @@ import { isEffectiveMaintenanceActive } from '../lib/maintenance';
 import * as bankLedgerService from './bankLedger';
 import { buildManualOrderUrl } from './whatsapp';
 import { buildCallPlan } from './dispatch';
+import { isGuestWhatsappOrder } from '../lib/phone';
 import { resolveWebUserForWhatsappOrder } from './whatsappSync';
 import type { AuthUser } from '../middleware/auth';
 import type {
@@ -1806,7 +1807,7 @@ export async function verifyPayment(
     if (surplusUsd >= 0.01 && result.isNew === true && !reconciledDuplicate) {
       let targetUid: string | null = null;
 
-      if (!order.uid.startsWith('whatsapp:')) {
+      if (!isGuestWhatsappOrder(order) && !order.uid.startsWith('whatsapp:')) {
         targetUid = order.uid;
       } else {
         // Resolución de compradores de WhatsApp que ya tengan cuenta Web vinculada:
@@ -1982,7 +1983,7 @@ export async function verifyPayment(
               : [
                   `${order.user.email ?? 'Un cliente'} pagó ${reportedAmountBs?.toFixed(2)} ${esBinancePay ? 'USDT' : 'Bs'}`,
                   `para una orden de ${order.pricing.totalBs.toFixed(2)} Bs.`,
-                  `Sobran ${surplusBs.toFixed(2)} Bs: ${order.uid.startsWith('whatsapp:') ? 'cliente de WhatsApp sin cuenta web vinculada.' : 'puedes abonárselos al saldo desde su ficha.'}`,
+                  `Sobran ${surplusBs.toFixed(2)} Bs: ${isGuestWhatsappOrder(order) ? 'cliente de WhatsApp sin cuenta web vinculada.' : 'puedes abonárselos al saldo desde su ficha.'}`,
                 ].join(' '),
             link: `/admin/ordenes/${orderId}`,
             data: { code: order.code, surplusBs, surplusUsd, surplusCredited, reportedAmountBs },
@@ -2081,7 +2082,7 @@ async function executeOrderRefundTx(
     if (!orderSnap.exists) throw notFound('Orden no encontrada.');
 
     const current = { id: orderSnap.id, ...orderSnap.data() } as Order;
-    const isWhatsappGuest = current.uid.startsWith('whatsapp:');
+    const isWhatsappGuest = isGuestWhatsappOrder(current);
     const walletState = isWhatsappGuest
       ? null
       : await usersService.readWalletInTx(tx, current.uid, movementId);
@@ -2557,7 +2558,7 @@ export async function markCompleted(
   }
 
   const order = txResult.order;
-  const isWhatsappGuest = order.uid.startsWith('whatsapp:');
+  const isWhatsappGuest = isGuestWhatsappOrder(order);
 
   // El cliente recibe el mismo comprobante de entrega tanto si la despachó el
   // proveedor como si la completó el equipo a mano.
@@ -2581,7 +2582,7 @@ export async function markCompleted(
           link: `/orden/${orderId}`,
         })
       : Promise.resolve(),
-    !txResult.alreadyAccounted
+    !txResult.alreadyAccounted && !isWhatsappGuest
       ? usersService.registerCompletedPurchase(order.uid, order.pricing.totalUsd)
       : Promise.resolve(),
     !txResult.alreadyAccounted
@@ -2680,7 +2681,7 @@ export async function refundOrder(
       actor: actor ? 'admin' : 'system',
       actorUid: actor?.uid ?? null,
     }),
-    !order.uid.startsWith('whatsapp:')
+    !isGuestWhatsappOrder(order)
       ? notifications.notify({
           uid: order.uid,
           title: 'Orden cancelada y reembolsada',

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Download, Search, SlidersHorizontal } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -19,7 +19,11 @@ import type { Order } from '@/types/models';
 function OrderRow({ order }: { order: Order }) {
   const isWhatsapp = order.origen === 'WHATSAPP' || order.canal === 'WHATSAPP';
   const customerContact =
-    order.user.email ?? order.clienteContacto ?? order.contactPhone ?? 'Sin correo';
+    order.user?.email ??
+    order.customerPhoneNormalized ??
+    order.clienteContacto ??
+    order.contactPhone ??
+    'Sin correo';
 
   return (
     <Link
@@ -74,10 +78,18 @@ function OrderRow({ order }: { order: Order }) {
 export function AdminOrders() {
   useDocumentTitle('Panel · Órdenes');
   const [searchParams, setSearchParams] = useSearchParams();
+  const initialQuery = searchParams.get('q') ?? '';
 
-  const [term, setTerm] = useState('');
+  const [term, setTerm] = useState(initialQuery);
   const [showFilters, setShowFilters] = useState(false);
   const debouncedTerm = useDebouncedValue(term, 400);
+
+  useEffect(() => {
+    const qParam = searchParams.get('q') ?? '';
+    if (qParam && qParam !== term) {
+      setTerm(qParam);
+    }
+  }, [searchParams]);
 
   const status = searchParams.get('status') ?? '';
   const gameId = searchParams.get('gameId') ?? '';

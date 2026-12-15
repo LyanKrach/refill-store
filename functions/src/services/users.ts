@@ -20,6 +20,7 @@ import { log } from '../lib/logger';
 import { round } from '../lib/money';
 import * as stats from './stats';
 import * as tiers from '../lib/tiers';
+import { normalizeWhatsappPhoneE164 } from '../lib/phone';
 import { getConfig } from './settings';
 import { sendWelcomeEmail } from './welcomeEmail';
 import type { AuthUser } from '../middleware/auth';
@@ -67,12 +68,14 @@ function blankProfile(input: {
   timestamp: FirebaseFirestore.Timestamp;
 }): Omit<UserProfile, 'uid'> {
   const canonicalEmail = canonicalizeEmail(input.email);
+  const phoneNormalized = normalizeWhatsappPhoneE164(input.phone ?? null);
   return {
     email: input.email,
     ...(canonicalEmail ? { canonicalEmail } : {}),
     displayName: input.displayName,
     photoURL: input.photoURL,
     phone: input.phone ?? null,
+    phoneNormalized,
     role: input.role,
     banned: false,
     bannedReason: null,
@@ -195,6 +198,9 @@ export async function ensureProfile(
     if (profile.banned === undefined) patch.banned = false;
     if (profile.bannedReason === undefined) patch.bannedReason = null;
     if (profile.phone === undefined) patch.phone = null;
+    if (profile.phoneNormalized === undefined) {
+      patch.phoneNormalized = normalizeWhatsappPhoneE164(profile.phone ?? null);
+    }
     if (!profile.stats) {
       patch.stats = { totalOrders: 0, completedOrders: 0, totalSpentUsd: 0, lastOrderAt: null };
     }
@@ -332,7 +338,12 @@ export async function approveProfile(input: {
       updatedAt: timestamp,
     };
     if (input.displayName && !current.displayName) patch.displayName = input.displayName;
-    if (input.phone && !current.phone) patch.phone = input.phone;
+    if (input.phone && !current.phone) {
+      patch.phone = input.phone;
+      patch.phoneNormalized = normalizeWhatsappPhoneE164(input.phone);
+    } else if (current.phone && current.phoneNormalized === undefined) {
+      patch.phoneNormalized = normalizeWhatsappPhoneE164(current.phone);
+    }
     await ref.set(patch, { merge: true });
     return { ...current, ...(patch as Partial<UserProfile>) };
   }
@@ -357,7 +368,8 @@ export async function getProfile(uid: string): Promise<UserProfile> {
   return { uid: snap.id, ...snap.data() } as UserProfile;
 }
 
-export async function getProfileOrNull(uid: string): Promise<UserProfile | null> {
+export async function getProfileOrNull(uid: string | null | undefined): Promise<UserProfile | null> {
+  if (!uid || uid.startsWith('whatsapp:')) return null;
   const snap = await users().doc(uid).get();
   return snap.exists ? ({ uid: snap.id, ...snap.data() } as UserProfile) : null;
 }
@@ -408,7 +420,7 @@ export const REFERRAL_REWARD_USD = 0.3;
 
 /** Acumula la compra en las estadísticas del usuario y recalcula su nivel. */
 export async function registerCompletedPurchase(
-  uid: string,
+  uid: string | null | undefined,
   amountUsd: number
 ): Promise<void> {
   if (!uid || uid.startsWith('whatsapp:')) return;
@@ -459,7 +471,7 @@ export async function registerCompletedPurchase(
   }
 }
 
-export async function registerCreatedOrder(uid: string): Promise<void> {
+export async function registerCreatedOrder(uid: string | null | undefined): Promise<void> {
   if (!uid || uid.startsWith('whatsapp:')) return;
 
   await users()

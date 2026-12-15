@@ -283,6 +283,12 @@ export function useAdminOrderSearch(term: string) {
   });
 }
 
+export interface GuestCustomerStats {
+  completedOrders: number;
+  totalSpentUsd: number;
+  phoneNormalized: string | null;
+}
+
 export function useAdminOrder(orderId: string | undefined) {
   return useQuery({
     queryKey: QUERY_KEYS.adminOrder(orderId ?? ''),
@@ -291,6 +297,7 @@ export function useAdminOrder(orderId: string | undefined) {
         order: Order;
         events: OrderEvent[];
         customer: UserProfile | null;
+        guestCustomerStats?: GuestCustomerStats | null;
         playerFieldLabels: PlayerFieldLabel[];
       }>(`/admin/orders/${orderId}`),
     enabled: Boolean(orderId),

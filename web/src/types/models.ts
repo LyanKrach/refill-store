@@ -411,6 +411,13 @@ export interface Order {
   deliveredCodes?: string[];
   whatsappUrl: string | null;
   contactPhone: string | null;
+  customerPhone?: string | null;
+  customerPhoneNormalized?: string | null;
+  customerEmail?: string | null;
+  customerName?: string | null;
+  customerSource?: 'web' | 'whatsapp_registered' | 'whatsapp_guest';
+  isGuestWhatsapp?: boolean;
+  whatsappRawJid?: string | null;
   status: OrderStatus;
   reviewDeadline?: TimestampLike | null;
   providerError?: string | null;

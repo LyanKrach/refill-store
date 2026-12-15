@@ -154,11 +154,41 @@ export function AdminOrderDetail() {
     return <ErrorState title="Orden no encontrada" message="Revisa el enlace e intenta de nuevo." />;
   }
 
-  const { order, events, customer } = data;
+  const { order, events, customer, guestCustomerStats } = data;
   const playerFields = data.playerFieldLabels ?? [];
   const walletApplied = order.pricing.walletAppliedUsd ?? 0;
   const isWhatsapp = order.origen === 'WHATSAPP' || order.canal === 'WHATSAPP';
-  const whatsappContact = order.clienteContacto ?? order.contactPhone ?? null;
+  const whatsappContact =
+    order.customerPhoneNormalized ??
+    order.customerPhone ??
+    order.clienteContacto ??
+    order.contactPhone ??
+    null;
+  const isWhatsappGuest = Boolean(
+    order.isGuestWhatsapp ||
+      order.customerSource === 'whatsapp_guest' ||
+      !order.uid ||
+      order.uid.startsWith('whatsapp:') ||
+      (isWhatsapp && order.userId === null) ||
+      (isWhatsapp && !customer)
+  );
+  const rawGuestName = (order.customerName ?? order.user?.displayName ?? '').trim();
+  const safeGuestName =
+    rawGuestName &&
+    rawGuestName.toLowerCase() !== 'administrador' &&
+    rawGuestName.toLowerCase() !== 'admin' &&
+    rawGuestName.toLowerCase() !== 'soporterefillstore@gmail.com'
+      ? rawGuestName
+      : 'Cliente WhatsApp';
+  const guestPhone =
+    guestCustomerStats?.phoneNormalized ??
+    (whatsappContact && !whatsappContact.includes('@lid') ? whatsappContact : null);
+  const guestStats = guestCustomerStats ?? {
+    completedOrders: order.status === 'completed' ? 1 : 0,
+    totalSpentUsd:
+      order.status === 'completed' ? (order.pricing?.totalUsd ?? order.montoUsd ?? 0) : 0,
+    phoneNormalized: guestPhone,
+  };
   // Los de la orden si ya se completó; si no, los que ya trajo cada llamada
   // (un combo de gift cards puede quedar a medias con códigos ya entregados).
   const deliveredCodes =
@@ -392,25 +422,33 @@ export function AdminOrderDetail() {
           <dl className="space-y-2 text-sm">
             <div className="flex justify-between gap-3">
               <dt className="text-slate-400">Correo</dt>
-              <dd className="truncate text-white">{order.user.email ?? '—'}</dd>
+              <dd className="truncate text-white">
+                {isWhatsappGuest ? 'Sin cuenta web (WhatsApp)' : (order.user?.email ?? '—')}
+              </dd>
             </div>
             <div className="flex justify-between gap-3">
               <dt className="text-slate-400">Nombre</dt>
-              <dd className="truncate text-white">{order.user.displayName ?? '—'}</dd>
+              <dd className="truncate text-white">
+                {isWhatsappGuest ? safeGuestName : (order.user?.displayName ?? '—')}
+              </dd>
             </div>
-            {whatsappContact && (
+            {(whatsappContact || isWhatsappGuest) && (
               <div className="flex items-center justify-between gap-3">
                 <dt className="text-slate-400">Teléfono / WhatsApp</dt>
                 <dd className="flex items-center gap-2">
-                  <span className="tabular text-white">{whatsappContact}</span>
-                  <button
-                    type="button"
-                    onClick={() => void copy(whatsappContact, 'phone')}
-                    className="rounded p-1 text-slate-500 hover:text-white"
-                    aria-label="Copiar teléfono"
-                  >
-                    <Copy className="h-3.5 w-3.5" aria-hidden />
-                  </button>
+                  <span className="tabular text-white">
+                    {guestPhone ?? whatsappContact ?? 'Sin teléfono'}
+                  </span>
+                  {(guestPhone ?? whatsappContact) && (
+                    <button
+                      type="button"
+                      onClick={() => void copy((guestPhone ?? whatsappContact)!, 'phone')}
+                      className="rounded p-1 text-slate-500 hover:text-white"
+                      aria-label="Copiar teléfono"
+                    >
+                      <Copy className="h-3.5 w-3.5" aria-hidden />
+                    </button>
+                  )}
                 </dd>
               </div>
             )}
@@ -458,7 +496,7 @@ export function AdminOrderDetail() {
                 </div>
               );
             })}
-            {customer && (
+            {!isWhatsappGuest && customer ? (
               <>
                 <div className="flex justify-between gap-3">
                   <dt className="text-slate-400">Órdenes completadas</dt>
@@ -477,7 +515,30 @@ export function AdminOrderDetail() {
                   </Link>
                 </div>
               </>
-            )}
+            ) : isWhatsappGuest ? (
+              <>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-slate-400">Órdenes completadas</dt>
+                  <dd className="tabular text-white">{guestStats.completedOrders}</dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt className="text-slate-400">Total gastado</dt>
+                  <dd className="tabular text-white">{formatUsd(guestStats.totalSpentUsd)}</dd>
+                </div>
+                <div className="pt-2">
+                  {guestPhone ? (
+                    <Link
+                      to={`${ROUTES.adminOrders}?q=${encodeURIComponent(guestPhone)}`}
+                      className="text-xs font-semibold text-neon-crimson hover:underline"
+                    >
+                      Ver órdenes de este teléfono →
+                    </Link>
+                  ) : (
+                    <span className="text-xs text-slate-400">Cliente sin ficha web</span>
+                  )}
+                </div>
+              </>
+            ) : null}
           </dl>
         </Card>
 

@@ -5,7 +5,7 @@ import { FieldValue } from 'firebase-admin/firestore';
 import { users, tickets, now } from '../config/firebase';
 import { asyncHandler, clientIp, ok, parseBody, parseParams, parseQuery, userAgent } from '../lib/http';
 import { failedPrecondition, forbidden, invalidArgument, notFound } from '../lib/errors';
-import { normalizePhone } from '../lib/phone';
+import { getPhoneLookupVariants, normalizePhone, normalizeWhatsappPhoneE164 } from '../lib/phone';
 import { requireAuth, currentUser } from '../middleware/auth';
 import { rateLimit } from '../middleware/rateLimit';
 import * as usersService from '../services/users';
@@ -84,19 +84,29 @@ meRouter.patch(
     if (body.phone !== undefined) {
       if (body.phone === null || body.phone.trim() === '') {
         patch.phone = null;
+        patch.phoneNormalized = null;
       } else {
-        const normalized = normalizePhone(body.phone);
+        const normalized = normalizeWhatsappPhoneE164(body.phone) ?? normalizePhone(body.phone);
         if (!normalized) {
           throw invalidArgument('Número de teléfono inválido.');
         }
 
-        const existing = await users().where('phone', '==', normalized).limit(2).get();
-        const isDuplicate = existing.docs.some((doc) => doc.id !== user.uid);
+        const variants = getPhoneLookupVariants(normalized);
+        const [byNormalized, byLegacyPhone] = await Promise.all([
+          users().where('phoneNormalized', '==', normalized).limit(2).get(),
+          variants.length > 0
+            ? users().where('phone', 'in', variants.slice(0, 10)).limit(2).get()
+            : users().where('phone', '==', normalized).limit(2).get(),
+        ]);
+        const isDuplicate = [...byNormalized.docs, ...byLegacyPhone.docs].some(
+          (doc) => doc.id !== user.uid
+        );
         if (isDuplicate) {
           throw failedPrecondition('Este número de teléfono ya está registrado en otra cuenta.');
         }
 
         patch.phone = normalized;
+        patch.phoneNormalized = normalizeWhatsappPhoneE164(normalized);
       }
     }
     if (body.preferences) {

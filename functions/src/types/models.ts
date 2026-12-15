@@ -648,6 +648,13 @@ export interface Order {
   whatsappUrl: string | null;
   /** Teléfono que dejó el cliente, cuando el producto usa el flujo `phone`. */
   contactPhone: string | null;
+  customerPhone?: string | null;
+  customerPhoneNormalized?: string | null;
+  customerEmail?: string | null;
+  customerName?: string | null;
+  customerSource?: 'web' | 'whatsapp_registered' | 'whatsapp_guest';
+  isGuestWhatsapp?: boolean;
+  whatsappRawJid?: string | null;
   /**
    * Correos ya enviados al cliente por esta orden.
    *
@@ -749,6 +756,7 @@ export interface UserProfile {
   displayName: string | null;
   photoURL: string | null;
   phone: string | null;
+  phoneNormalized?: string | null;
   role: UserRole;
   banned: boolean;
   bannedReason: string | null;

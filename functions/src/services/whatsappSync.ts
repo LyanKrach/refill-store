@@ -27,6 +27,7 @@ import {
 import { syncSecretKey } from '../config/env';
 import { failedPrecondition, invalidArgument, unauthenticated } from '../lib/errors';
 import { normalizeReference, slugify } from '../lib/ids';
+import { getPhoneLookupVariants, isLidIdentifier, normalizeWhatsappPhoneE164 } from '../lib/phone';
 import { log } from '../lib/logger';
 import { round } from '../lib/money';
 import { resolveManualCatalogCost } from './manualCatalogCosts';
@@ -87,6 +88,9 @@ export const whatsappSyncPayloadSchema = z.object({
   canal: z.enum(['WHATSAPP', 'WEB']).default('WHATSAPP'),
   origen: z.enum(['WHATSAPP', 'WEB']).default('WHATSAPP'),
   clienteContacto: z.string().optional().default(''),
+  clienteNombre: z.string().nullable().optional(),
+  customerName: z.string().nullable().optional(),
+  chatJid: z.string().nullable().optional(),
   juego: z.string().min(1),
   gameId: z.string().optional(),
   paqueteNombre: z.string().min(1),
@@ -195,48 +199,146 @@ export async function verifySyncSecret(headerSecret: string | undefined): Promis
   }
 }
 
+export const ADMIN_FALLBACK_UID = 'R54P6h2PuIVLNlpqBCmoNYUJ5gH3';
+export const ADMIN_FALLBACK_EMAIL = 'soporterefillstore@gmail.com';
+
+export function isAdminUserProfile(
+  user: (Partial<UserProfile> & { uid?: string | null }) | null | undefined
+): boolean {
+  if (!user) return false;
+  if (user.role === 'admin') return true;
+  if (user.uid === ADMIN_FALLBACK_UID) return true;
+  const email = String(user.email ?? '').trim().toLowerCase();
+  return email === ADMIN_FALLBACK_EMAIL;
+}
+
+function sanitizeGuestCustomerName(
+  candidates: Array<string | null | undefined>
+): string {
+  for (const raw of candidates) {
+    const clean = String(raw ?? '').trim();
+    if (!clean) continue;
+    const low = clean.toLowerCase();
+    if (
+      low === 'administrador' ||
+      low === 'admin' ||
+      low === ADMIN_FALLBACK_EMAIL ||
+      low === 'desconocido'
+    ) {
+      continue;
+    }
+    return clean;
+  }
+  return 'Cliente WhatsApp';
+}
+
+export function extractOrderPhoneNormalized(order: Partial<Order> | null | undefined): string | null {
+  if (!order) return null;
+  const uidPhone =
+    typeof order.uid === 'string' && order.uid.startsWith('whatsapp:')
+      ? order.uid.slice('whatsapp:'.length)
+      : null;
+  const rawCandidates = [
+    order.customerPhoneNormalized,
+    order.customerPhone,
+    order.contactPhone,
+    order.clienteContacto,
+    uidPhone,
+  ];
+  for (const raw of rawCandidates) {
+    const normalized = normalizeWhatsappPhoneE164(raw);
+    if (normalized) return normalized;
+  }
+  return null;
+}
+
+export interface WhatsappGuestStats {
+  completedOrders: number;
+  totalSpentUsd: number;
+  phoneNormalized: string | null;
+}
+
+export async function getWhatsappGuestStatsForOrder(
+  order: Partial<Order> & { id?: string }
+): Promise<WhatsappGuestStats> {
+  const phoneNormalized = extractOrderPhoneNormalized(order);
+  const currentUsd = round(Number(order.pricing?.totalUsd ?? order.montoUsd ?? 0) || 0, 2);
+  if (!phoneNormalized) {
+    const completed = order.status === 'completed';
+    return {
+      completedOrders: completed ? 1 : 0,
+      totalSpentUsd: completed ? currentUsd : 0,
+      phoneNormalized: null,
+    };
+  }
+
+  const variants = getPhoneLookupVariants(phoneNormalized).slice(0, 10);
+  const queries: Array<Promise<FirebaseFirestore.QuerySnapshot>> = [
+    orders().where('customerPhoneNormalized', '==', phoneNormalized).get(),
+    orders().where('uid', '==', `whatsapp:${phoneNormalized}`).get(),
+  ];
+  if (variants.length > 0) {
+    queries.push(orders().where('clienteContacto', 'in', variants).get());
+  }
+
+  const snapshots = await Promise.all(queries.map((q) => q.catch(() => null)));
+  const seen = new Map<string, Partial<Order>>();
+
+  for (const snap of snapshots) {
+    if (!snap) continue;
+    for (const doc of snap.docs) {
+      if (!seen.has(doc.id)) {
+        seen.set(doc.id, doc.data() as Partial<Order>);
+      }
+    }
+  }
+  if (order.id && !seen.has(order.id)) {
+    seen.set(order.id, order);
+  }
+
+  let completedOrders = 0;
+  let totalSpentUsd = 0;
+  for (const ord of seen.values()) {
+    const ordPhone = extractOrderPhoneNormalized(ord);
+    if (ordPhone !== phoneNormalized) continue;
+    if (ord.status !== 'completed') continue;
+    completedOrders += 1;
+    totalSpentUsd = round(totalSpentUsd + (Number(ord.pricing?.totalUsd ?? ord.montoUsd ?? 0) || 0), 2);
+  }
+
+  return {
+    completedOrders,
+    totalSpentUsd,
+    phoneNormalized,
+  };
+}
+
 export interface NormalizedWhatsappPhone {
   e164: string;
   local: string | null;
   digits: string;
   candidates: string[];
+  isValid?: boolean;
+  isLid?: boolean;
 }
 
 /**
  * Normaliza un JID o teléfono de WhatsApp (`584141234567@s.whatsapp.net`,
  * `0414-1234567`, `+58 414 1234567`) al formato venezolano E.164 (`+584...`)
- * y nacional (`04...`).
+ * y nacional (`04...`). Rechaza explícitamente `@lid` o valores vacíos.
  */
 export function normalizeWhatsappPhone(raw: string | null | undefined): NormalizedWhatsappPhone {
-  if (!raw) {
-    return { e164: '', local: null, digits: '', candidates: [] };
+  const isLid = isLidIdentifier(raw);
+  const e164 = normalizeWhatsappPhoneE164(raw);
+  if (!e164) {
+    return { e164: '', local: null, digits: '', candidates: [], isValid: false, isLid };
   }
 
-  const withoutDomain = String(raw).trim().split('@')[0] ?? '';
-  const digits = withoutDomain.replace(/\D/g, '');
-  if (!digits) {
-    return { e164: '', local: null, digits: '', candidates: [] };
-  }
+  const digits = e164.slice(1);
+  const local = e164.startsWith('+58') && e164.length === 13 ? `0${e164.slice(3)}` : null;
+  const candidates = getPhoneLookupVariants(e164);
 
-  let e164 = `+${digits}`;
-  let local: string | null = null;
-
-  if (digits.startsWith('58') && digits.length === 12) {
-    e164 = `+${digits}`;
-    local = `0${digits.slice(2)}`;
-  } else if (digits.startsWith('04') && digits.length === 11) {
-    e164 = `+58${digits.slice(1)}`;
-    local = digits;
-  } else if (/^4(12|14|16|22|24|26)\d{7}$/.test(digits)) {
-    e164 = `+58${digits}`;
-    local = `0${digits}`;
-  }
-
-  const candidates = Array.from(
-    new Set([e164, local, digits, local ? `+58${local.slice(1)}` : null].filter(Boolean) as string[])
-  );
-
-  return { e164, local, digits, candidates };
+  return { e164, local, digits, candidates, isValid: true, isLid: false };
 }
 
 /**
@@ -319,31 +421,63 @@ function inferGameId(juego: string, explicitGameId?: string): string {
 /**
  * Busca si el comprador de WhatsApp tiene cuenta registrada en la Web App
  * coincidiendo por teléfono normalizado (`+58...` / `04...`) o por `playerId`.
+ * Nunca hace fallback a cuentas de administrador ni usa `explicitUserId` de admin.
  */
 export async function resolveWebUserForWhatsappOrder(params: {
   explicitUserId?: string | null;
   phoneRaw?: string | null;
   playerId?: string | null;
 }): Promise<UserProfile | null> {
+  const phone = normalizeWhatsappPhone(params.phoneRaw);
+  const normalizedPhone = phone.e164 || null;
+
   if (params.explicitUserId && !params.explicitUserId.startsWith('whatsapp:')) {
     const explicitSnap = await users().doc(params.explicitUserId).get();
     if (explicitSnap.exists) {
-      return { uid: explicitSnap.id, ...(explicitSnap.data() as Omit<UserProfile, 'uid'>) };
+      const explicitUser = {
+        uid: explicitSnap.id,
+        ...(explicitSnap.data() as Omit<UserProfile, 'uid'>),
+      };
+      if (!isAdminUserProfile(explicitUser)) {
+        const userPhone = normalizeWhatsappPhoneE164(
+          explicitUser.phoneNormalized ?? explicitUser.phone ?? null
+        );
+        if (!normalizedPhone || !userPhone || userPhone === normalizedPhone) {
+          return explicitUser;
+        }
+      }
     }
   }
 
-  const phone = normalizeWhatsappPhone(params.phoneRaw);
-  if (phone.candidates.length > 0) {
+  if (normalizedPhone && phone.candidates.length > 0) {
     const queryCandidates = phone.candidates.slice(0, 10);
-    const byPhone = await users().where('phone', 'in', queryCandidates).limit(1).get();
-    if (!byPhone.empty) {
-      const doc = byPhone.docs[0];
-      return { uid: doc.id, ...(doc.data() as Omit<UserProfile, 'uid'>) };
+    const [byPhoneNorm, byLegacyPhone] = await Promise.all([
+      users().where('phoneNormalized', '==', normalizedPhone).limit(5).get(),
+      users().where('phone', 'in', queryCandidates).limit(5).get(),
+    ]);
+    const matchedDocs = [...byPhoneNorm.docs, ...byLegacyPhone.docs];
+    const nonAdmin = matchedDocs.find((doc) => {
+      const candidate = { uid: doc.id, ...(doc.data() as Omit<UserProfile, 'uid'>) };
+      return !isAdminUserProfile(candidate);
+    });
+    if (nonAdmin) {
+      return { uid: nonAdmin.id, ...(nonAdmin.data() as Omit<UserProfile, 'uid'>) };
     }
   }
 
   const cleanPlayerId = (params.playerId ?? '').trim();
   if (cleanPlayerId) {
+    const isAcceptablePlayerMatch = (candidate: UserProfile): boolean => {
+      if (isAdminUserProfile(candidate)) return false;
+      if (normalizedPhone) {
+        const candidatePhone = normalizeWhatsappPhoneE164(
+          candidate.phoneNormalized ?? candidate.phone ?? null
+        );
+        if (candidatePhone && candidatePhone !== normalizedPhone) return false;
+      }
+      return true;
+    };
+
     // 1) Subcolección `users/{uid}/playerIds` si collectionGroup está disponible
     const dbWithGroup = db as FirebaseFirestore.Firestore & {
       collectionGroup?: (collectionId: string) => FirebaseFirestore.Query;
@@ -353,14 +487,17 @@ export async function resolveWebUserForWhatsappOrder(params: {
         const groupSnap = await dbWithGroup
           .collectionGroup('playerIds')
           .where('playerId', '==', cleanPlayerId)
-          .limit(3)
+          .limit(5)
           .get();
         for (const pDoc of groupSnap.docs) {
           const parentUserRef = pDoc.ref?.parent?.parent;
           if (parentUserRef) {
             const uSnap = await parentUserRef.get();
             if (uSnap.exists) {
-              return { uid: uSnap.id, ...(uSnap.data() as Omit<UserProfile, 'uid'>) };
+              const candidate = { uid: uSnap.id, ...(uSnap.data() as Omit<UserProfile, 'uid'>) };
+              if (isAcceptablePlayerMatch(candidate)) {
+                return candidate;
+              }
             }
           }
         }
@@ -371,15 +508,22 @@ export async function resolveWebUserForWhatsappOrder(params: {
       }
     }
 
-    // 2) Historial de órdenes Web autenticadas con el mismo `playerId`
+    // 2) Historial de órdenes Web autenticadas con el mismo `playerId` (excluyendo admins)
     try {
-      const ordSnap = await orders().where('playerId', '==', cleanPlayerId).limit(5).get();
+      const ordSnap = await orders().where('playerId', '==', cleanPlayerId).limit(10).get();
       for (const ordDoc of ordSnap.docs) {
         const ordData = ordDoc.data() as Partial<Order>;
-        if (ordData.uid && !ordData.uid.startsWith('whatsapp:')) {
+        if (
+          ordData.uid &&
+          !ordData.uid.startsWith('whatsapp:') &&
+          ordData.uid !== ADMIN_FALLBACK_UID
+        ) {
           const uSnap = await users().doc(ordData.uid).get();
           if (uSnap.exists) {
-            return { uid: uSnap.id, ...(uSnap.data() as Omit<UserProfile, 'uid'>) };
+            const candidate = { uid: uSnap.id, ...(uSnap.data() as Omit<UserProfile, 'uid'>) };
+            if (isAcceptablePlayerMatch(candidate)) {
+              return candidate;
+            }
           }
         }
       }
@@ -631,12 +775,18 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
     explicitCode,
   });
   const orderId = existingResolution?.orderId || explicitOrderId || `wa_${cleanRef}`;
-  const phone = normalizeWhatsappPhone(input.clienteContacto);
-  const clienteContacto = phone.e164 || input.clienteContacto.trim();
+  const rawContactInput = input.clienteContacto || input.chatJid || '';
+  const phone = normalizeWhatsappPhone(rawContactInput);
+  const normalizedPhone = phone.e164 || null;
+  const clienteContacto = normalizedPhone ?? '';
+  const rawWhatsappJid =
+    phone.isLid || input.chatJid || (!normalizedPhone && rawContactInput.trim())
+      ? String(input.chatJid || rawContactInput).trim()
+      : null;
 
   const matchedUser = await resolveWebUserForWhatsappOrder({
     explicitUserId: input.userId,
-    phoneRaw: input.clienteContacto,
+    phoneRaw: rawContactInput,
     playerId: input.playerId,
   });
 
@@ -731,14 +881,46 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
       }
     }
 
-    const effectiveUid =
-      matchedUser?.uid ??
-      (existing?.uid && !existing.uid.startsWith('whatsapp:')
-        ? existing.uid
-        : `whatsapp:${clienteContacto || effectiveRef}`);
-    const isRegisteredUser = !effectiveUid.startsWith('whatsapp:');
-    const userRef = isRegisteredUser ? users().doc(effectiveUid) : null;
-    const userSnap = userRef ? await tx.get(userRef) : null;
+    let effectiveUid: string;
+    let userRef: FirebaseFirestore.DocumentReference | null = null;
+    let userSnap: FirebaseFirestore.DocumentSnapshot | null = null;
+
+    if (matchedUser && !isAdminUserProfile(matchedUser)) {
+      effectiveUid = matchedUser.uid;
+      userRef = users().doc(effectiveUid);
+      userSnap = await tx.get(userRef);
+    } else if (
+      existing?.uid &&
+      !existing.uid.startsWith('whatsapp:') &&
+      existing.uid !== ADMIN_FALLBACK_UID
+    ) {
+      const existingUserRef = users().doc(existing.uid);
+      const existingUserSnap = await tx.get(existingUserRef);
+      const existingUserData = existingUserSnap.exists
+        ? ({ uid: existingUserSnap.id, ...existingUserSnap.data() } as Partial<UserProfile>)
+        : null;
+      if (existingUserData && !isAdminUserProfile(existingUserData)) {
+        effectiveUid = existing.uid;
+        userRef = existingUserRef;
+        userSnap = existingUserSnap;
+      } else {
+        effectiveUid = `whatsapp:${normalizedPhone || effectiveRef}`;
+      }
+    } else {
+      effectiveUid = `whatsapp:${normalizedPhone || effectiveRef}`;
+    }
+
+    const existingUserDoc = userSnap?.exists
+      ? ({ uid: userSnap.id, ...userSnap.data() } as Partial<UserProfile>)
+      : null;
+    const isRegisteredUser =
+      !effectiveUid.startsWith('whatsapp:') &&
+      Boolean(existingUserDoc && !isAdminUserProfile(existingUserDoc));
+    if (!isRegisteredUser) {
+      effectiveUid = `whatsapp:${normalizedPhone || effectiveRef}`;
+      userRef = null;
+      userSnap = null;
+    }
 
     const timestamp = now();
     const createdAt = existing?.createdAt ?? timestamp;
@@ -932,22 +1114,30 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
         ? null
         : (input.providerError ?? input.errorMessage ?? existing?.providerError ?? null);
 
-    const userSnapshot = userSnap?.exists
-      ? {
-          email: (userSnap.data()?.email as string | null) ?? matchedUser?.email ?? null,
-          displayName:
-            (userSnap.data()?.displayName as string | null) ??
-            matchedUser?.displayName ??
-            (clienteContacto ? `WhatsApp ${clienteContacto}` : 'Cliente WhatsApp'),
-          photoURL: (userSnap.data()?.photoURL as string | null) ?? matchedUser?.photoURL ?? null,
-        }
-      : {
-          email: existing?.user?.email ?? null,
-          displayName:
-            existing?.user?.displayName ??
-            (clienteContacto ? `WhatsApp ${clienteContacto}` : 'Cliente WhatsApp'),
-          photoURL: existing?.user?.photoURL ?? null,
-        };
+    const safeGuestName = sanitizeGuestCustomerName([
+      input.customerName,
+      input.clienteNombre,
+      existing?.customerName,
+      existing?.user?.displayName,
+    ]);
+
+    const userSnapshot =
+      isRegisteredUser && userSnap?.exists
+        ? {
+            email: (userSnap.data()?.email as string | null) ?? matchedUser?.email ?? null,
+            displayName:
+              (userSnap.data()?.displayName as string | null) ??
+              matchedUser?.displayName ??
+              safeGuestName,
+            photoURL: (userSnap.data()?.photoURL as string | null) ?? matchedUser?.photoURL ?? null,
+          }
+        : {
+            email: null,
+            displayName: safeGuestName,
+            photoURL: null,
+          };
+
+    const preservedRawJid = rawWhatsappJid ?? existing?.whatsappRawJid ?? null;
 
     const orderDoc: Omit<Order, 'id'> = {
       code,
@@ -957,6 +1147,13 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
       canal: 'WHATSAPP',
       origen: 'WHATSAPP',
       clienteContacto,
+      customerPhone: normalizedPhone,
+      customerPhoneNormalized: normalizedPhone,
+      customerEmail: isRegisteredUser ? (userSnapshot.email ?? null) : null,
+      customerName: userSnapshot.displayName ?? safeGuestName,
+      customerSource: isRegisteredUser ? 'whatsapp_registered' : 'whatsapp_guest',
+      isGuestWhatsapp: !isRegisteredUser,
+      ...(preservedRawJid ? { whatsappRawJid: preservedRawJid } : {}),
       juego: input.juego,
       paqueteNombre: input.paqueteNombre,
       productIds: targetProductIds,
@@ -1000,7 +1197,7 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
         profitUsd: finalGananciaNetaUsd,
       },
       creator: existing?.creator ?? null,
-      contactPhone: clienteContacto || null,
+      contactPhone: normalizedPhone,
       emailsSent: existing?.emailsSent ?? [],
       payment: {
         method: 'pagomovil_bdv',
@@ -1065,7 +1262,7 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
     }
 
     let computedTier: string | null = null;
-    if (shouldAccountNow && userRef && userSnap?.exists && montoUsd > 0) {
+    if (shouldAccountNow && isRegisteredUser && userRef && userSnap?.exists && montoUsd > 0) {
       const userData = userSnap.data() as Partial<UserProfile>;
       const prevSpent = Number(userData.stats?.totalSpentUsd ?? 0);
       const newSpent = round(prevSpent + montoUsd, 2);
