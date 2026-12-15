@@ -129,7 +129,8 @@ export function GameTile({
         <div className="flex items-center justify-between gap-2.5 p-3.5 sm:p-4">
           <div className="min-w-0 flex-1">
             <h3
-              className="line-clamp-2 min-h-[2.5rem] text-sm sm:text-base font-bold leading-snug text-white"
+              className="card-title line-clamp-2 min-h-[2.5rem] text-sm sm:text-base font-bold leading-snug text-white"
+              style={{ color: 'var(--card-title, #ffffff)' }}
               title={cleanGameTitle(game.name)}
             >
               {cleanGameTitle(game.name)}

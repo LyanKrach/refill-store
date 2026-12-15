@@ -149,10 +149,18 @@ export function PackageCard({
         )}
         <div className="min-w-0 flex-1">
           {showOfferName ? (
-            <p className="line-clamp-2 text-xs sm:text-sm font-bold leading-tight text-white">{product.name}</p>
+            <p
+              className="card-title line-clamp-2 text-xs sm:text-sm font-bold leading-tight text-white"
+              style={{ color: 'var(--card-title, #ffffff)' }}
+            >
+              {product.name}
+            </p>
           ) : (
             <>
-              <p className="text-xl font-black leading-none text-white">
+              <p
+                className="card-title text-xl font-black leading-none text-white"
+                style={{ color: 'var(--card-title, #ffffff)' }}
+              >
                 {product.amount.toLocaleString('es-VE')}
               </p>
               {product.bonus > 0 && (

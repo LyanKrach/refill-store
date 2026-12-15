@@ -93,7 +93,12 @@ export function ProductCard({ product, game, currencyIcon, className }: ProductC
         )}
 
         <div className="min-w-0 flex-1">
-          <h3 className="text-sm font-bold leading-tight text-white">{product.name}</h3>
+          <h3
+            className="card-title text-sm font-bold leading-tight text-white"
+            style={{ color: 'var(--card-title, #ffffff)' }}
+          >
+            {product.name}
+          </h3>
           {product.kind !== 'special' && product.bonus > 0 && (
             <p className="mt-0.5 text-xs text-slate-400">
               Total {total.toLocaleString('es-VE')} {game?.currencyLabel ?? ''}
