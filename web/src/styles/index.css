@@ -229,8 +229,44 @@
   }
 }
 
+@keyframes app-cta-shake {
+  0%,
+  84%,
+  100% {
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+  }
+  87% {
+    transform: translate3d(-2px, 0, 0) rotate(-3deg) scale(1.03);
+  }
+  90% {
+    transform: translate3d(2px, 0, 0) rotate(3deg) scale(1.03);
+  }
+  93% {
+    transform: translate3d(-2px, 0, 0) rotate(-2.2deg) scale(1.03);
+  }
+  96% {
+    transform: translate3d(2px, 0, 0) rotate(2deg) scale(1.02);
+  }
+  98% {
+    transform: translate3d(-1px, 0, 0) rotate(-1deg) scale(1.01);
+  }
+}
+
+.app-cta-shake {
+  animation: app-cta-shake 5s ease-in-out infinite;
+  will-change: transform;
+}
+
+.app-cta-shake:hover {
+  animation-play-state: paused;
+}
+
 /* Quien prefiere menos movimiento no debería sufrir la animación de fondo. */
 @media (prefers-reduced-motion: reduce) {
+  .app-cta-shake {
+    animation: none !important;
+  }
+
   *,
   *::before,
   *::after {

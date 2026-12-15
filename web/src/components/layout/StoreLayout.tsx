@@ -4,14 +4,18 @@ import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
   AlertTriangle,
   Bell,
+  FileText,
   Gamepad2,
+  HelpCircle,
   Home,
+  Instagram,
   LayoutDashboard,
   LogOut,
   Mail,
   Receipt,
   ShieldCheck,
   User as UserIcon,
+  UserX,
   X,
   Menu,
   LifeBuoy,
@@ -189,6 +193,8 @@ function Header({ onOpenMenu }: { onOpenMenu: () => void }) {
   );
 }
 
+const PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=com.refillstore.app';
+
 function GooglePlayIcon({ className }: { className?: string }) {
   return (
     <svg
@@ -235,13 +241,13 @@ function CategoryNav() {
       className="sticky top-14 z-30 border-b border-base-600/60 bg-base-900/90 backdrop-blur-lg"
       aria-label="Catálogo"
     >
-      <div className="mx-auto flex max-w-6xl items-center gap-2 overflow-x-auto px-4 py-2 no-scrollbar">
+      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-center gap-2 px-3 py-2 sm:flex-nowrap sm:justify-start sm:px-4">
         {links.map((link) => (
           <NavLink
             key={link.to}
             to={link.to}
             className={({ isActive }) => cn(
-              'shrink-0 rounded-full border px-4 py-1.5 text-xs font-bold transition',
+              'shrink-0 rounded-full border px-3 py-1.5 text-xs font-bold transition sm:px-4',
               isActive
                 ? 'border-neon-red bg-neon-red/15 text-white'
                 : 'border-base-600 bg-base-800/70 text-slate-300 hover:border-neon-red/50 hover:text-white'
@@ -252,11 +258,11 @@ function CategoryNav() {
         ))}
 
         <a
-          href="https://play.google.com/store/apps/details?id=com.refillstore.app"
+          href={PLAY_STORE_URL}
           target="_blank"
           rel="noopener noreferrer"
           title="Descargar app oficial en Google Play"
-          className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-base-600 bg-base-800/70 px-4 py-1.5 text-xs font-bold text-slate-300 transition hover:border-neon-red/50 hover:bg-base-800 hover:text-white sm:ml-auto"
+          className="app-cta-shake inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-base-600 bg-base-800/70 px-3 py-1.5 text-xs font-bold text-slate-300 transition hover:border-neon-red/50 hover:bg-base-800 hover:text-white sm:ml-auto sm:px-4"
         >
           <GooglePlayIcon className="h-3.5 w-3.5 shrink-0" />
           <span>Descargar App</span>
@@ -486,7 +492,7 @@ function Footer() {
 
   return (
     <footer className="mt-16 border-t border-base-600/70 bg-base-900/50">
-      <div className="mx-auto max-w-6xl px-4 py-8">
+      <div className="mx-auto max-w-6xl px-4 pb-44 pt-8 md:pb-24">
         <div className="flex flex-col gap-6 sm:flex-row sm:items-start sm:justify-between">
           <div className="max-w-xs">
             <Link to={ROUTES.home} aria-label="Refill Store">
@@ -497,54 +503,90 @@ function Footer() {
             </p>
           </div>
 
-          <div className="grid grid-cols-2 gap-8 text-sm">
+          <div className="grid grid-cols-2 gap-6 text-sm sm:gap-8">
             <div>
-              <p className="mb-2 font-semibold text-white">Tienda</p>
-              <ul className="space-y-1.5 text-slate-400">
+              <p className="mb-2.5 font-semibold text-white">Tienda</p>
+              <ul className="space-y-2 text-slate-400">
                 <li>
-                  <Link to={ROUTES.home} className="hover:text-white">
-                    Inicio
+                  <Link
+                    to={ROUTES.home}
+                    className="group inline-flex items-center gap-2 transition-colors hover:text-white"
+                  >
+                    <Home className="h-3.5 w-3.5 shrink-0 text-slate-500 transition-colors group-hover:text-white" aria-hidden />
+                    <span>Inicio</span>
                   </Link>
                 </li>
                 <li>
-                  <Link to={ROUTES.orders} className="hover:text-white">
-                    Mis órdenes
+                  <Link
+                    to={ROUTES.orders}
+                    className="group inline-flex items-center gap-2 transition-colors hover:text-white"
+                  >
+                    <Receipt className="h-3.5 w-3.5 shrink-0 text-slate-500 transition-colors group-hover:text-white" aria-hidden />
+                    <span>Mis órdenes</span>
                   </Link>
                 </li>
                 <li>
-                  <Link to={ROUTES.faq} className="hover:text-white">
-                    Preguntas frecuentes
+                  <Link
+                    to={ROUTES.faq}
+                    className="group inline-flex items-center gap-2 transition-colors hover:text-white"
+                  >
+                    <HelpCircle className="h-3.5 w-3.5 shrink-0 text-slate-500 transition-colors group-hover:text-white" aria-hidden />
+                    <span>Preguntas frecuentes</span>
                   </Link>
                 </li>
                 <li>
-                  <Link to={ROUTES.privacy} className="hover:text-white">
-                    Política de privacidad
+                  <Link
+                    to={ROUTES.privacy}
+                    className="group inline-flex items-center gap-2 transition-colors hover:text-white"
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-slate-500 transition-colors group-hover:text-white" aria-hidden />
+                    <span>Política de privacidad</span>
                   </Link>
                 </li>
                 <li>
-                  <Link to={ROUTES.terms} className="hover:text-white">
-                    Términos y condiciones
+                  <Link
+                    to={ROUTES.terms}
+                    className="group inline-flex items-center gap-2 transition-colors hover:text-white"
+                  >
+                    <FileText className="h-3.5 w-3.5 shrink-0 text-slate-500 transition-colors group-hover:text-white" aria-hidden />
+                    <span>Términos y condiciones</span>
                   </Link>
                 </li>
                 <li>
-                  <Link to={ROUTES.accountDeletion} className="hover:text-white">
-                    Eliminar mi cuenta
+                  <Link
+                    to={ROUTES.accountDeletion}
+                    className="group inline-flex items-center gap-2 transition-colors hover:text-white"
+                  >
+                    <UserX className="h-3.5 w-3.5 shrink-0 text-slate-500 transition-colors group-hover:text-white" aria-hidden />
+                    <span>Eliminar mi cuenta</span>
                   </Link>
                 </li>
               </ul>
             </div>
             <div>
-              <p className="mb-2 font-semibold text-white">Contacto</p>
-              <ul className="space-y-1.5 text-slate-400">
+              <p className="mb-2.5 font-semibold text-white">Contacto</p>
+              <ul className="space-y-2 text-slate-400">
+                <li>
+                  <a
+                    href={PLAY_STORE_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="group inline-flex items-center gap-2 transition-colors hover:text-white"
+                  >
+                    <GooglePlayIcon className="h-3.5 w-3.5 shrink-0 opacity-85 transition-opacity group-hover:opacity-100" />
+                    <span>App para Android</span>
+                  </a>
+                </li>
                 {showWhatsapp && config?.supportUrl && (
                   <li>
                     <a
                       href={config.supportUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="hover:text-white"
+                      className="group inline-flex items-center gap-2 transition-colors hover:text-white"
                     >
-                      WhatsApp
+                      <MessageCircle className="h-3.5 w-3.5 shrink-0 text-slate-500 transition-colors group-hover:text-white" aria-hidden />
+                      <span>WhatsApp</span>
                     </a>
                   </li>
                 )}
@@ -554,9 +596,10 @@ function Footer() {
                       href={buildTelegramSupportUrl(config)}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="hover:text-white"
+                      className="group inline-flex items-center gap-2 transition-colors hover:text-white"
                     >
-                      Telegram (Bot 24/7)
+                      <Send className="h-3.5 w-3.5 shrink-0 text-slate-500 transition-colors group-hover:text-white" aria-hidden />
+                      <span>Telegram (Bot 24/7)</span>
                     </a>
                   </li>
                 )}
@@ -566,15 +609,20 @@ function Footer() {
                       href={`https://instagram.com/${config.contact.instagram.replace('@', '')}`}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="hover:text-white"
+                      className="group inline-flex items-center gap-2 transition-colors hover:text-white"
                     >
-                      Instagram
+                      <Instagram className="h-3.5 w-3.5 shrink-0 text-slate-500 transition-colors group-hover:text-white" aria-hidden />
+                      <span>Instagram</span>
                     </a>
                   </li>
                 )}
                 <li>
-                  <a href={`mailto:${config?.contact?.email || 'soporte@recargasrefillstore.com'}`} className="hover:text-white">
-                    {config?.contact?.email || 'soporte@recargasrefillstore.com'}
+                  <a
+                    href={`mailto:${config?.contact?.email || 'soporte@recargasrefillstore.com'}`}
+                    className="group inline-flex items-center gap-2 break-all text-xs transition-colors hover:text-white sm:text-sm"
+                  >
+                    <Mail className="h-3.5 w-3.5 shrink-0 text-slate-500 transition-colors group-hover:text-white" aria-hidden />
+                    <span>{config?.contact?.email || 'soporte@recargasrefillstore.com'}</span>
                   </a>
                 </li>
               </ul>
