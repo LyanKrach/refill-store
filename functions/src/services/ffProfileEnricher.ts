@@ -35,8 +35,124 @@ export interface EnrichedFreeFireProfile {
   ownedLevelUpTiers?: FreeFireLevelUpTier[];
 }
 
-const DEFAULT_TIMEOUT_MS = 1500;
+const DEFAULT_TIMEOUT_MS = 5000;
+const RETRY_TIMEOUT_MS = 2200;
+const RETRY_DELAY_MS = 200;
 const MARK_OWNED_TIMEOUT_MS = 2000;
+const PROFILE_CACHE_TTL_MS = 90_000;
+const MAX_CACHE_ENTRIES = 500;
+
+interface CacheEntry {
+  profile: EnrichedFreeFireProfile;
+  expiresAt: number;
+}
+
+const profileCache = new Map<string, CacheEntry>();
+
+function getCachedProfile(key: string): EnrichedFreeFireProfile | null {
+  const entry = profileCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    profileCache.delete(key);
+    return null;
+  }
+  return entry.profile;
+}
+
+function setCachedProfile(key: string, profile: EnrichedFreeFireProfile): void {
+  if (profileCache.size >= MAX_CACHE_ENTRIES) {
+    const firstKey = profileCache.keys().next().value;
+    if (firstKey) profileCache.delete(firstKey);
+  }
+  profileCache.set(key, {
+    profile,
+    expiresAt: Date.now() + PROFILE_CACHE_TTL_MS,
+  });
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+interface FetchProfileResult {
+  profile: EnrichedFreeFireProfile | null;
+  retryable: boolean;
+  status: number | null;
+  errorMessage: string | null;
+  elapsedMs: number;
+}
+
+async function fetchProfileOnce(
+  url: string,
+  apiKey: string,
+  timeoutMs: number
+): Promise<FetchProfileResult> {
+  const startedAt = Date.now();
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        ...(apiKey ? { 'x-api-key': apiKey } : {}),
+      },
+      signal: controller.signal,
+    });
+    const elapsedMs = Date.now() - startedAt;
+
+    if (!res.ok) {
+      return {
+        profile: null,
+        retryable: res.status >= 500,
+        status: res.status,
+        errorMessage: `http_${res.status}`,
+        elapsedMs,
+      };
+    }
+
+    const data = (await res.json()) as {
+      ok?: boolean;
+      profile?: EnrichedFreeFireProfile | null;
+    };
+
+    if (!data?.ok || !data.profile) {
+      return {
+        profile: null,
+        retryable: false,
+        status: res.status,
+        errorMessage: 'empty_profile',
+        elapsedMs,
+      };
+    }
+
+    return {
+      profile: {
+        ...data.profile,
+        csRank: data.profile.csRank ?? null,
+        csRankingPoints: data.profile.csRankingPoints ?? null,
+        ownedLevelUpTiers: normalizeLevelUpTierList(data.profile.ownedLevelUpTiers),
+      },
+      retryable: false,
+      status: res.status,
+      errorMessage: null,
+      elapsedMs,
+    };
+  } catch (err) {
+    const elapsedMs = Date.now() - startedAt;
+    const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+    return {
+      profile: null,
+      retryable: true,
+      status: null,
+      errorMessage: message,
+      elapsedMs,
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 export async function fetchEnrichedFreeFireProfile(
   uid: string,
@@ -44,52 +160,46 @@ export async function fetchEnrichedFreeFireProfile(
 ): Promise<EnrichedFreeFireProfile | null> {
   const baseUrl = (process.env.FF_PROFILE_SERVICE_URL || '').replace(/\/+$/, '');
   const apiKey = process.env.FF_PROFILE_API_KEY || '';
+  const cleanUid = (uid || '').trim();
 
-  if (!baseUrl || !/^\d{5,15}$/.test(uid.trim())) {
+  if (!baseUrl || !/^\d{5,15}$/.test(cleanUid)) {
     return null;
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(
-    () => controller.abort(),
-    options?.timeoutMs ?? DEFAULT_TIMEOUT_MS
-  );
-
-  try {
-    const query = options?.regionHint
-      ? `?region=${encodeURIComponent(options.regionHint)}`
-      : '';
-    const res = await fetch(
-      `${baseUrl}/api/ff/profile/${encodeURIComponent(uid.trim())}${query}`,
-      {
-        method: 'GET',
-        headers: {
-          Accept: 'application/json',
-          ...(apiKey ? { 'x-api-key': apiKey } : {}),
-        },
-        signal: controller.signal,
-      }
-    );
-
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      ok?: boolean;
-      profile?: EnrichedFreeFireProfile | null;
-    };
-
-    if (!data?.ok || !data.profile) return null;
-
-    return {
-      ...data.profile,
-      csRank: data.profile.csRank ?? null,
-      csRankingPoints: data.profile.csRankingPoints ?? null,
-      ownedLevelUpTiers: normalizeLevelUpTierList(data.profile.ownedLevelUpTiers),
-    };
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timeout);
+  const regionHint = options?.regionHint?.trim().toUpperCase() || '';
+  const cacheKey = `${cleanUid}:${regionHint || 'AUTO'}`;
+  const cached = getCachedProfile(cacheKey);
+  if (cached) {
+    return cached;
   }
+
+  const query = options?.regionHint
+    ? `?region=${encodeURIComponent(options.regionHint)}`
+    : '';
+  const url = `${baseUrl}/api/ff/profile/${encodeURIComponent(cleanUid)}${query}`;
+
+  let attempts = 1;
+  let result = await fetchProfileOnce(url, apiKey, options?.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+
+  if (!result.profile && result.retryable) {
+    attempts = 2;
+    await sleep(RETRY_DELAY_MS);
+    result = await fetchProfileOnce(url, apiKey, RETRY_TIMEOUT_MS);
+  }
+
+  if (result.profile) {
+    setCachedProfile(cacheKey, result.profile);
+    return result.profile;
+  }
+
+  log.warn('No se pudo obtener perfil enriquecido de Free Fire', {
+    uid: cleanUid,
+    status: result.status,
+    error: result.errorMessage,
+    elapsedMs: result.elapsedMs,
+    attempts,
+  });
+  return null;
 }
 
 export async function markFreeFireLevelUpOwned(params: {

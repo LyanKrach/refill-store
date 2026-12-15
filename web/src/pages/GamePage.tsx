@@ -176,8 +176,19 @@ export function GamePage() {
   const [validatingPlayer, setValidatingPlayer] = useState(false);
   const verifyAbortRef = useRef<AbortController | null>(null);
   const verifyTimerRef = useRef<number | null>(null);
+  const profileRetryAbortRef = useRef<AbortController | null>(null);
+  const profileRetryTimerRef = useRef<number | null>(null);
   const lastVerifiedKeyRef = useRef('');
   const verifyPlayerIdRef = useRef<(auto?: boolean) => Promise<void>>(async () => {});
+
+  const clearPendingProfileRetry = () => {
+    if (profileRetryTimerRef.current !== null) {
+      window.clearTimeout(profileRetryTimerRef.current);
+      profileRetryTimerRef.current = null;
+    }
+    profileRetryAbortRef.current?.abort();
+    profileRetryAbortRef.current = null;
+  };
 
   const game = catalog.data?.game;
   const isRobloxUser = isRobloxUserGame(game);
@@ -431,6 +442,7 @@ export function GamePage() {
     setPlayerValues({});
     setPlayerValidation(null);
     setChangeIdOpen(false);
+    clearPendingProfileRetry();
     lastVerifiedKeyRef.current = '';
     setRoblox2FaConfirmed(false);
     setLevelUpConfirmed(false);
@@ -509,8 +521,11 @@ export function GamePage() {
     setRoblox2FaConfirmed(false);
     setLevelUpConfirmed(false);
     setChangeIdOpen(false);
+    clearPendingProfileRetry();
     lastVerifiedKeyRef.current = '';
   }, [game?.id]);
+
+  useEffect(() => () => clearPendingProfileRetry(), []);
 
   // Si al verificar el jugador el paquete elegido resulta no elegible (Capa 1 o Capa 2),
   // se deselecciona automáticamente y se informa con un toast claro.
@@ -722,6 +737,7 @@ export function GamePage() {
       verifyTimerRef.current = null;
     }
     verifyAbortRef.current?.abort();
+    clearPendingProfileRetry();
     const controller = new AbortController();
     verifyAbortRef.current = controller;
 
@@ -758,15 +774,49 @@ export function GamePage() {
         return;
       }
       const values = { ...playerValues };
+      const verifiedKey = validationKey(values);
       setPlayerValidation({
         values,
         playerName: result.playerName,
         region: result.region,
         profile: result.profile ?? null,
       });
-      lastVerifiedKeyRef.current = validationKey(values);
+      lastVerifiedKeyRef.current = verifiedKey;
       if (isFreeFireGame) {
         setChangeIdOpen(false);
+        // Si el perfil enriquecido llegó nulo en la primera consulta (ej. frío
+        // del worker), hace un único reintento silencioso en segundo plano para
+        // hidratar la tarjeta completa sin dejar atrapado al jugador en modo básico.
+        if (!result.profile && result.status !== 'unverified') {
+          const retryGameId = game.id;
+          profileRetryTimerRef.current = window.setTimeout(async () => {
+            profileRetryTimerRef.current = null;
+            const retryController = new AbortController();
+            profileRetryAbortRef.current = retryController;
+            try {
+              const retryResult = await api.post<{
+                valid: boolean;
+                profile?: EnrichedFreeFireProfile | null;
+              }>(`/games/${encodeURIComponent(retryGameId)}/validate-player`, payload, {
+                signal: retryController.signal,
+              });
+              if (retryController.signal.aborted || !retryResult.valid || !retryResult.profile) {
+                return;
+              }
+              setPlayerValidation((prev) =>
+                prev && validationKey(prev.values) === verifiedKey
+                  ? { ...prev, profile: retryResult.profile ?? null }
+                  : prev
+              );
+            } catch {
+              // Silencioso: la tarjeta básica sigue operativa.
+            } finally {
+              if (profileRetryAbortRef.current === retryController) {
+                profileRetryAbortRef.current = null;
+              }
+            }
+          }, 1200);
+        }
       }
       if (result.status === 'unverified') {
         if (!auto) {
@@ -922,6 +972,7 @@ export function GamePage() {
                     setPlayerValues(next);
                     if (validationKey(next) !== lastVerifiedKeyRef.current) {
                       lastVerifiedKeyRef.current = '';
+                      clearPendingProfileRetry();
                     }
                     if (playerValidation) {
                       const hasChanged = fields.some(
@@ -995,10 +1046,15 @@ export function GamePage() {
                           type="button"
                           onClick={() => {
                             // Un acceso guardado trae el ID y sus campos extra.
-                            setPlayerValues({
+                            const nextValues = {
                               ...(saved.playerFields ?? {}),
                               [primaryField.key]: saved.playerId,
-                            });
+                            };
+                            setPlayerValues(nextValues);
+                            if (validationKey(nextValues) !== lastVerifiedKeyRef.current) {
+                              setPlayerValidation(null);
+                              clearPendingProfileRetry();
+                            }
                             lastVerifiedKeyRef.current = '';
                             setTouched(true);
                           }}
