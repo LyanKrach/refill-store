@@ -10,7 +10,7 @@
  * transferir). El precio en dólares queda de apoyo.
  */
 import { motion } from 'framer-motion';
-import { Check, MessageCircle, Star, Zap } from 'lucide-react';
+import { Check, Lock, MessageCircle, Star, Zap } from 'lucide-react';
 import { CurrencyIcon } from '@/components/common/CurrencyIcon';
 import { formatBs, formatProductBadge, formatUsd } from '@/lib/format';
 import { cn, hexToRgb } from '@/lib/utils';
@@ -81,8 +81,9 @@ export function PackageCard({
       data-selected={selected}
       aria-pressed={selected}
       className={cn(
-        'neon-card sheen flex w-full flex-col p-3 text-left',
-        isDisabled ? 'cursor-not-allowed opacity-50' : 'hover:-translate-y-0.5'
+        'neon-card flex w-full flex-col p-3 text-left',
+        isDisabled ? 'cursor-not-allowed [&::before]:hidden' : 'sheen hover:-translate-y-0.5',
+        soldOut && 'opacity-45'
       )}
       style={
         {
@@ -94,7 +95,7 @@ export function PackageCard({
       {/* Distintivo en la esquina: si tiene un badge propio (ej: COMBO, POPULAR, X EN STOCK),
           se muestra ese badge único para no saturar ni tapar el título con múltiples etiquetas. */}
       {(displayBadge || product.featured) && (
-        <span className="absolute right-0 top-2 z-10 flex items-center">
+        <span className={cn('absolute right-0 top-2 z-10 flex items-center', isBlocked && 'opacity-50')}>
           {displayBadge ? (
             <span
               className="rounded-l-full px-2 py-0.5 text-[9px] font-black uppercase tracking-wider text-white shadow-sm"
@@ -124,7 +125,13 @@ export function PackageCard({
       )}
 
       {/* Cantidad de moneda del juego */}
-      <div className={cn("mb-2 flex items-start gap-2 pt-3", (displayBadge || product.featured) && "pt-5")}>
+      <div
+        className={cn(
+          'mb-2 flex items-start gap-2 pt-3',
+          (displayBadge || product.featured) && 'pt-5',
+          isBlocked && 'opacity-45'
+        )}
+      >
         {/* Un pase o una tarjeta no entregan monedas del juego, así que pintar
             ahí el diamante confunde: si el producto trae su propia imagen, esa
             manda. */}
@@ -161,7 +168,7 @@ export function PackageCard({
       </div>
 
       {/* Precio */}
-      <div className="mt-auto">
+      <div className={cn('mt-auto', isBlocked && 'opacity-45')}>
         <p className="text-base font-extrabold leading-tight tabular text-white">
           {formatBs(product.priceBs)}
         </p>
@@ -175,48 +182,42 @@ export function PackageCard({
         </p>
       </div>
 
-      <span
-        className={cn(
-          'mt-2 inline-flex items-center gap-1 self-start rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide',
-          isManual ? 'bg-green-500/15 text-green-300' : 'bg-neon-red/15 text-neon-crimson'
-        )}
-      >
-        {isManual ? (
-          <>
-            <MessageCircle className="h-2.5 w-2.5" aria-hidden />
-            {product.manualFlow === 'whatsapp' ? 'WhatsApp' : 'Manual'}
-          </>
-        ) : (
-          <>
-            <Zap className="h-2.5 w-2.5" aria-hidden />
-            Instantáneo
-          </>
-        )}
-      </span>
+      {isBlocked && disabledBadge ? (
+        <span
+          className={cn(
+            'mt-2 inline-flex w-fit max-w-full items-center gap-1 self-start rounded-full border px-2 py-0.5 text-[9.5px] font-bold tracking-wide',
+            disabledKind === 'owned'
+              ? 'border-[rgba(239,68,68,0.40)] bg-[rgba(239,68,68,0.14)] text-[#FCA5A5]'
+              : 'border-[rgba(245,158,11,0.35)] bg-[rgba(245,158,11,0.12)] text-[#FBBF24]'
+          )}
+        >
+          <Lock className="h-2.5 w-2.5 shrink-0" aria-hidden />
+          <span className="truncate">{disabledBadge}</span>
+        </span>
+      ) : (
+        <span
+          className={cn(
+            'mt-2 inline-flex items-center gap-1 self-start rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide',
+            isManual ? 'bg-green-500/15 text-green-300' : 'bg-neon-red/15 text-neon-crimson'
+          )}
+        >
+          {isManual ? (
+            <>
+              <MessageCircle className="h-2.5 w-2.5" aria-hidden />
+              {product.manualFlow === 'whatsapp' ? 'WhatsApp' : 'Manual'}
+            </>
+          ) : (
+            <>
+              <Zap className="h-2.5 w-2.5" aria-hidden />
+              Instantáneo
+            </>
+          )}
+        </span>
+      )}
 
       {soldOut && (
         <span className="absolute inset-0 z-10 flex items-center justify-center rounded-2xl bg-base-900/70 text-xs font-bold text-red-300">
           AGOTADO
-        </span>
-      )}
-
-      {isBlocked && disabledBadge && (
-        <span
-          className={cn(
-            'absolute inset-0 z-10 flex items-center justify-center rounded-2xl bg-base-950/75 px-2 text-center text-[11px] font-extrabold uppercase tracking-wide',
-            disabledKind === 'owned' ? 'text-amber-300' : 'text-sky-200'
-          )}
-        >
-          <span
-            className={cn(
-              'rounded-full border px-2.5 py-1 shadow-sm',
-              disabledKind === 'owned'
-                ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
-                : 'border-sky-400/45 bg-sky-500/20 text-sky-100'
-            )}
-          >
-            {disabledBadge}
-          </span>
         </span>
       )}
     </motion.button>
