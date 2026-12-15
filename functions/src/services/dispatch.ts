@@ -38,6 +38,8 @@ import {
 } from './catalog';
 import { describeOrder } from '../lib/orderItem';
 import { buildManualOrderUrl, buildWhatsappUrl } from './whatsapp';
+import { resolveOrderLevelUpTiers } from '../lib/freeFireLevelUp';
+import { markFreeFireLevelUpOwned } from './ffProfileEnricher';
 import type {
   DispatchCallResult,
   Game,
@@ -1150,6 +1152,8 @@ export async function dispatchOrder(
         failure = cleanMsg;
         if (callProvider === 'centralone') {
           const outcome = result as CentralOneCallOutcome;
+          call.failureCode = outcome.failureCode ?? null;
+          call.failureAction = outcome.failureAction ?? null;
           await pauseProductsForCentralOneFailure(order, call.packageId, {
             code: outcome.failureCode,
             action: outcome.failureAction,
@@ -2141,6 +2145,23 @@ export async function finalizeDispatch(
       }),
     ]);
 
+    const levelUpInfo = resolveOrderLevelUpTiers(order, calls);
+    if (levelUpInfo.isLevelUp && order.playerId) {
+      const tiersToMark =
+        levelUpInfo.succeededTiers.length > 0
+          ? levelUpInfo.succeededTiers
+          : levelUpInfo.allTiers;
+      if (tiersToMark.length > 0) {
+        // Capa 4: aprendizaje automático en segundo plano (nunca rompe la orden si falla).
+        void markFreeFireLevelUpOwned({
+          uid: order.playerId,
+          tiers: tiersToMark,
+          reason: 'order_completed',
+          orderCode: order.code,
+        }).catch(() => false);
+      }
+    }
+
     const hadWalletRefund = Boolean(
       txOutcome.current.pricing?.walletRefunded === true || txOutcome.current.refundedAt
     );
@@ -2197,6 +2218,72 @@ export async function finalizeDispatch(
       }
     }
   } else {
+    const entregados = calls.filter((c) => c.status === 'success');
+    const levelUpInfo = resolveOrderLevelUpTiers(order, calls);
+
+    if (levelUpInfo.isLevelUp && order.playerId) {
+      const tiersToMark = Array.from(
+        new Set([...levelUpInfo.succeededTiers, ...levelUpInfo.notEligibleTiers])
+      ).sort((a, b) => a - b);
+      if (tiersToMark.length > 0) {
+        void markFreeFireLevelUpOwned({
+          uid: order.playerId,
+          tiers: tiersToMark,
+          reason:
+            levelUpInfo.notEligibleTiers.length > 0
+              ? 'provider_not_eligible'
+              : 'order_completed',
+          orderCode: order.code,
+        }).catch(() => false);
+      }
+    }
+
+    // Capa 4: si Central One rechazó un paquete Aumento de Nivel por límite/ya comprado
+    // y no hubo entregas parciales ni llamadas en curso, reembolsamos al saldo de forma
+    // idempotente (sin duplicar abonos) y evitamos pasarlo a revisión manual.
+    if (
+      levelUpInfo.isLevelUp &&
+      levelUpInfo.hasNotEligibleFailure &&
+      entregados.length === 0 &&
+      !anyProcessing
+    ) {
+      try {
+        const ordersMod = await import('./orders');
+        const refundedOrder = await ordersMod.refundOrder(
+          orderId,
+          'Paquete Aumento de Nivel ya adquirido o no elegible en la cuenta (reembolso automático)',
+          { toWallet: true }
+        );
+        if (refundedOrder.status === 'cancelled') {
+          await audit.record({
+            action: audit.ACTIONS.ORDER_DISPATCH_FAILED,
+            actorUid: options.actorUid ?? null,
+            targetType: 'order',
+            targetId: orderId,
+            summary: `Orden ${order.code} reembolsada automáticamente: paquete Aumento de Nivel ya adquirido o no elegible.`,
+            data: {
+              playerId: order.playerId,
+              notEligibleTiers: levelUpInfo.notEligibleTiers,
+              error: failure,
+            },
+          });
+          log.info('Orden Level Up reembolsada automáticamente por not_eligible', {
+            orderId,
+            code: order.code,
+            playerId: order.playerId,
+            notEligibleTiers: levelUpInfo.notEligibleTiers,
+          });
+          return refundedOrder.status;
+        }
+      } catch (err) {
+        log.error('Fallo al ejecutar reembolso automático de Level Up; continúa a revisión manual', {
+          orderId,
+          code: order.code,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
     await sendOrderEmail('dispatch_failed', orderId);
 
     await addEvent({
@@ -2207,7 +2294,6 @@ export async function finalizeDispatch(
     });
 
     const providerUpper = (order.provider ?? 'inefable').toUpperCase();
-    const entregados = calls.filter((c) => c.status === 'success');
     const fallidos = calls.filter((c) => c.status !== 'success');
     const entregadosTxt =
       entregados.length > 0
@@ -2644,6 +2730,8 @@ async function resolveCentralOneCall(order: Order, call: DispatchCallResult): Pr
     );
     call.providerStatus = detail.lineStatus || detail.orderStatus;
     call.providerResponse = detail.raw;
+    call.failureCode = detail.failureCode ?? null;
+    call.failureAction = detail.failureAction ?? null;
     state.keyClosed = true;
     state.errorCode = detail.failureCode ?? 'failed';
     state.pendingReason = null;
@@ -2720,6 +2808,8 @@ async function retryCentralOneCall(order: Order, state: CentralOneCallState): Pr
   } else {
     state.status = 'error';
     state.error = sanitizeProviderError(result.message, result.httpStatus);
+    state.failureCode = result.failureCode ?? state.errorCode ?? null;
+    state.failureAction = result.failureAction ?? null;
     await pauseProductsForCentralOneFailure(order, state.packageId, {
       code: result.failureCode ?? state.errorCode,
       action: result.failureAction,
@@ -3236,6 +3326,8 @@ export async function checkOrderProviderStatus(
             );
             call.providerOrderId = pOrderId;
             call.providerStatus = coResult.lineStatus || coResult.orderStatus;
+            call.failureCode = coResult.failureCode ?? null;
+            call.failureAction = coResult.failureAction ?? null;
             callChanged = true;
             await pauseProductsForCentralOneFailure(order, call.packageId, {
               code: coResult.failureCode,

@@ -57,6 +57,7 @@ import { ROUTES } from '@/lib/constants';
 import { readCreatorCode } from '@/lib/creatorCode';
 import { cn, hexToRgb } from '@/lib/utils';
 import { playUiPop } from '@/lib/uiSounds';
+import { getLevelUpEligibility } from '@/lib/freeFireLevelUp';
 import { resolveRegionInfo, extractPackageRegionNotice, compareCatalogGames } from '@/lib/regions';
 import type { PricePreview, PublicProduct } from '@/types/models';
 
@@ -163,6 +164,7 @@ export function GamePage() {
   const [helpOpen, setHelpOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [roblox2FaConfirmed, setRoblox2FaConfirmed] = useState(false);
+  const [levelUpConfirmed, setLevelUpConfirmed] = useState(false);
   const [robloxRulesAcked, setRobloxRulesAcked] = useState<boolean>(() => readRobloxRulesAck());
   const [robloxRulesModalChecked, setRobloxRulesModalChecked] = useState(false);
   const [playerValidation, setPlayerValidation] = useState<{
@@ -431,12 +433,33 @@ export function GamePage() {
     setChangeIdOpen(false);
     lastVerifiedKeyRef.current = '';
     setRoblox2FaConfirmed(false);
+    setLevelUpConfirmed(false);
     setTouched(false);
     navigate(ROUTES.game(gameId));
   };
 
+  const verifiedProfileForInput = playerIdVerified ? playerValidation?.profile ?? null : null;
+  const selectedLevelUpEligibility = useMemo(
+    () => (isFreeFireGame ? getLevelUpEligibility(selected, verifiedProfileForInput) : { blocked: false, kind: null, badge: null, reason: null }),
+    [isFreeFireGame, selected, verifiedProfileForInput]
+  );
+  const isSelectedLevelUpEligible = Boolean(
+    isFreeFireGame && selected?.kind === 'level_up' && !selectedLevelUpEligibility.blocked
+  );
+  const levelUpMissingConfirm = isSelectedLevelUpEligible && !levelUpConfirmed;
+
   const selectProduct = (product: PublicProduct) => {
-    if (selectedProductId !== product.id) playUiPop();
+    const eligibility = isFreeFireGame
+      ? getLevelUpEligibility(product, verifiedProfileForInput)
+      : { blocked: false, kind: null, badge: null, reason: null };
+    if (eligibility.blocked) {
+      toast.error(eligibility.reason || 'Este paquete no está disponible para este ID.');
+      return;
+    }
+    if (selectedProductId !== product.id) {
+      playUiPop();
+      setLevelUpConfirmed(false);
+    }
     const next = new URLSearchParams(searchParams);
     if (selectedProductId === product.id) next.delete('pkg');
     else next.set('pkg', product.id);
@@ -484,9 +507,38 @@ export function GamePage() {
 
   useEffect(() => {
     setRoblox2FaConfirmed(false);
+    setLevelUpConfirmed(false);
     setChangeIdOpen(false);
     lastVerifiedKeyRef.current = '';
   }, [game?.id]);
+
+  // Si al verificar el jugador el paquete elegido resulta no elegible (Capa 1 o Capa 2),
+  // se deselecciona automáticamente y se informa con un toast claro.
+  useEffect(() => {
+    if (!isFreeFireGame || !selected || !selectedLevelUpEligibility.blocked) return;
+    setLevelUpConfirmed(false);
+    setQuantity(1);
+    const next = new URLSearchParams(searchParams);
+    next.delete('pkg');
+    setSearchParams(next, { replace: true });
+    toast.error(
+      selectedLevelUpEligibility.reason ||
+        'Este paquete de Aumento de Nivel no está disponible para el ID verificado.'
+    );
+  }, [
+    isFreeFireGame,
+    selected,
+    selectedLevelUpEligibility.blocked,
+    selectedLevelUpEligibility.reason,
+    searchParams,
+    setSearchParams,
+  ]);
+
+  // Al cambiar el ID verificado se resetea la confirmación explícita de compra única.
+  const currentPrimaryId = primaryField ? (playerValues[primaryField.key] ?? '').trim() : '';
+  useEffect(() => {
+    setLevelUpConfirmed(false);
+  }, [currentPrimaryId]);
 
   useEffect(() => {
     if (!game?.id) return;
@@ -560,6 +612,8 @@ export function GamePage() {
     !idIsValid ||
     !roblox2FaActiveSelected ||
     (requiresFazerValidation && !playerIdVerified) ||
+    selectedLevelUpEligibility.blocked ||
+    levelUpMissingConfirm ||
     roblox2FaMissingConfirm;
   const disabledReason = !selected
     ? undefined
@@ -569,9 +623,13 @@ export function GamePage() {
         ? 'Selecciona "Sí, la tengo activa" en la verificación en 2 pasos para continuar'
         : requiresFazerValidation && !playerIdVerified
           ? `Verifica tu ID de ${validationName} para continuar`
-          : roblox2FaMissingConfirm
-            ? 'Confirma el aviso de verificación en 2 pasos para continuar'
-            : undefined;
+          : selectedLevelUpEligibility.blocked
+            ? selectedLevelUpEligibility.reason || 'Paquete no disponible para esta cuenta'
+            : levelUpMissingConfirm
+              ? 'Confirma que esta cuenta nunca ha comprado este paquete de Aumento de Nivel'
+              : roblox2FaMissingConfirm
+                ? 'Confirma el aviso de verificación en 2 pasos para continuar'
+                : undefined;
 
   const startCheckout = () => {
     if (!selected) return;
@@ -607,11 +665,26 @@ export function GamePage() {
       return;
     }
 
-    if (!selected || !idIsValid || !roblox2FaActiveSelected || roblox2FaMissingConfirm) {
+    if (
+      !selected ||
+      !idIsValid ||
+      !roblox2FaActiveSelected ||
+      roblox2FaMissingConfirm ||
+      selectedLevelUpEligibility.blocked ||
+      levelUpMissingConfirm
+    ) {
       setTouched(true);
       if (!idIsValid) {
         toast.error(`Necesitamos tu ${missingLabel || primaryField.label} para continuar.`);
         document.getElementById(`compra-${primaryField.key}`)?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'center',
+        });
+      } else if (selectedLevelUpEligibility.blocked) {
+        toast.error(selectedLevelUpEligibility.reason || 'Este paquete no está disponible para este ID.');
+      } else if (levelUpMissingConfirm) {
+        toast.error('Confirma que esta cuenta nunca ha comprado este paquete de Aumento de Nivel.');
+        document.getElementById('compra-levelup-confirm')?.scrollIntoView({
           behavior: 'smooth',
           block: 'center',
         });
@@ -1136,20 +1209,54 @@ export function GamePage() {
           ) : (
             <AnimatePresence mode="popLayout">
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4">
-                {visible.map((product, index) => (
-                  <PackageCard
-                    key={product.id}
-                    product={product}
-                    game={game}
-                    index={index}
-                    selected={product.id === selectedProductId}
-                    onSelect={() => selectProduct(product)}
-                  />
-                ))}
+                {visible.map((product, index) => {
+                  const eligibility = isFreeFireGame
+                    ? getLevelUpEligibility(product, verifiedProfileForInput)
+                    : { blocked: false, kind: null, badge: null, reason: null };
+                  return (
+                    <PackageCard
+                      key={product.id}
+                      product={product}
+                      game={game}
+                      index={index}
+                      selected={product.id === selectedProductId}
+                      disabledBadge={eligibility.badge}
+                      disabledReason={eligibility.reason}
+                      disabledKind={eligibility.kind}
+                      onSelect={() => selectProduct(product)}
+                    />
+                  );
+                })}
               </div>
             </AnimatePresence>
           )}
         </section>
+
+        {isSelectedLevelUpEligible && (
+          <div
+            id="compra-levelup-confirm"
+            className="mx-1 mt-4 rounded-2xl border border-amber-500/35 bg-amber-500/10 p-3.5 text-xs text-amber-100"
+          >
+            <p className="mb-2 font-semibold text-amber-200">
+              Compra única por ID de jugador: si la cuenta ya reclamó este pase antes en Free Fire, el proveedor rechazará la recarga.
+            </p>
+            <label
+              htmlFor="compra-levelup-confirm-checkbox"
+              className="flex cursor-pointer select-none items-start gap-2.5 leading-relaxed text-slate-100"
+            >
+              <input
+                id="compra-levelup-confirm-checkbox"
+                type="checkbox"
+                checked={levelUpConfirmed}
+                onChange={(event) => setLevelUpConfirmed(event.target.checked)}
+                className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-amber-400/60 bg-base-800 accent-[#f03030] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60"
+              />
+              <span>
+                Confirmo que esta cuenta nunca ha comprado este paquete de Aumento de Nivel (compra única por ID)
+              </span>
+            </label>
+          </div>
+        )}
 
         {user && selected && (
           <WalletMixControl

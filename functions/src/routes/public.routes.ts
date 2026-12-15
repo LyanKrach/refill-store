@@ -468,11 +468,20 @@ publicRouter.post(
       })
     );
 
-    const result = await centralOne.validatePlayerId({
-      gameSlug: body.gameSlug,
-      playerId: body.playerId,
-      serverId: body.serverId ?? undefined,
-    });
+    const isFreeFire = centralOne.normalizeGameSlug(body.gameSlug) === 'free-fire';
+    const [validationSettled, enrichedSettled] = await Promise.allSettled([
+      centralOne.validatePlayerId({
+        gameSlug: body.gameSlug,
+        playerId: body.playerId,
+        serverId: body.serverId ?? undefined,
+      }),
+      isFreeFire ? fetchEnrichedFreeFireProfile(body.playerId) : Promise.resolve(null),
+    ]);
+    if (validationSettled.status === 'rejected') throw validationSettled.reason;
+
+    const result = validationSettled.value;
+    const enrichedProfile =
+      isFreeFire && enrichedSettled.status === 'fulfilled' ? enrichedSettled.value : null;
 
     ok(res, {
       status: result.status,
@@ -480,6 +489,7 @@ publicRouter.post(
       message: result.message,
       supported: result.supported,
       cached: result.cached,
+      ...(isFreeFire ? { profile: enrichedProfile } : {}),
     });
   })
 );

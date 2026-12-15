@@ -25,12 +25,26 @@ interface PackageCardProps {
   selected: boolean;
   onSelect: () => void;
   index?: number;
+  disabledBadge?: string | null;
+  disabledReason?: string | null;
+  disabledKind?: 'owned' | 'level' | null;
 }
 
-export function PackageCard({ product, game, selected, onSelect, index = 0 }: PackageCardProps) {
+export function PackageCard({
+  product,
+  game,
+  selected,
+  onSelect,
+  index = 0,
+  disabledBadge,
+  disabledReason,
+  disabledKind,
+}: PackageCardProps) {
   const accent = game.accentColor || '#F03030';
   const displayBadge = formatProductBadge(product);
   const soldOut = product.stock !== null && product.stock <= 0;
+  const isBlocked = !soldOut && Boolean(disabledBadge);
+  const isDisabled = soldOut || isBlocked;
   const isManual = product.fulfillment === 'manual';
   const hasDiscount = product.compareAtUsd !== null && product.compareAtUsd > product.priceUsd;
   const effectiveImageUrl =
@@ -60,14 +74,15 @@ export function PackageCard({ product, game, selected, onSelect, index = 0 }: Pa
       initial={{ opacity: 0, y: 16 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ delay: Math.min(index * 0.035, 0.4), duration: 0.28 }}
-      whileTap={soldOut ? undefined : { scale: 0.97 }}
-      onClick={soldOut ? undefined : onSelect}
-      disabled={soldOut}
+      whileTap={isDisabled ? undefined : { scale: 0.97 }}
+      onClick={isDisabled ? undefined : onSelect}
+      disabled={isDisabled}
+      title={disabledReason || undefined}
       data-selected={selected}
       aria-pressed={selected}
       className={cn(
         'neon-card sheen flex w-full flex-col p-3 text-left',
-        soldOut ? 'cursor-not-allowed opacity-45' : 'hover:-translate-y-0.5'
+        isDisabled ? 'cursor-not-allowed opacity-50' : 'hover:-translate-y-0.5'
       )}
       style={
         {
@@ -182,6 +197,26 @@ export function PackageCard({ product, game, selected, onSelect, index = 0 }: Pa
       {soldOut && (
         <span className="absolute inset-0 z-10 flex items-center justify-center rounded-2xl bg-base-900/70 text-xs font-bold text-red-300">
           AGOTADO
+        </span>
+      )}
+
+      {isBlocked && disabledBadge && (
+        <span
+          className={cn(
+            'absolute inset-0 z-10 flex items-center justify-center rounded-2xl bg-base-950/75 px-2 text-center text-[11px] font-extrabold uppercase tracking-wide',
+            disabledKind === 'owned' ? 'text-amber-300' : 'text-sky-200'
+          )}
+        >
+          <span
+            className={cn(
+              'rounded-full border px-2.5 py-1 shadow-sm',
+              disabledKind === 'owned'
+                ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
+                : 'border-sky-400/45 bg-sky-500/20 text-sky-100'
+            )}
+          >
+            {disabledBadge}
+          </span>
         </span>
       )}
     </motion.button>

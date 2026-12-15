@@ -455,6 +455,9 @@ export interface DispatchCallResult {
   /** Referencia del proveedor: es lo que se cita al reclamar una entrega. */
   providerReference: string | null;
   error: string | null;
+  /** Código y acción de fallo reportados por Central One (ej. `not_eligible` / `do_not_retry`). */
+  failureCode?: string | null;
+  failureAction?: string | null;
   /**
    * Código HTTP y cuerpo crudo de la última respuesta del proveedor.
    *

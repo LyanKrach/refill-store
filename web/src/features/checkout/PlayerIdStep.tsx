@@ -25,6 +25,8 @@ import {
 import { useSavedPlayerIds, useDeletePlayerId } from '@/hooks/useAccount';
 import { usePricePreview } from '@/hooks/useOrders';
 import { WalletMixControl } from '@/features/checkout/WalletMixControl';
+import { getLevelUpEligibility } from '@/lib/freeFireLevelUp';
+import type { EnrichedFreeFireProfile } from '@/components/PlayerProfileCard';
 import { useAuth } from '@/providers/AuthProvider';
 import { formatBs, formatUsd, formatRefillCoins } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -101,6 +103,7 @@ export function PlayerIdStep({
   const { user } = useAuth();
   const [touched, setTouched] = useState(false);
   const [termsAccepted, setTermsAccepted] = useState(false);
+  const [levelUpConfirmed, setLevelUpConfirmed] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [preview, setPreview] = useState<PricePreview | null>(null);
 
@@ -109,11 +112,13 @@ export function PlayerIdStep({
     playerName: string | null;
     message: string | null;
     validatedKey: string | null;
+    profile: EnrichedFreeFireProfile | null;
   }>({
     status: 'idle',
     playerName: null,
     message: null,
     validatedKey: null,
+    profile: null,
   });
 
   const savedIds = useSavedPlayerIds();
@@ -136,6 +141,19 @@ export function PlayerIdStep({
   const currentKey = `${playerId}|${serverId}`;
   const isVerifiedForCurrentInput = validation.validatedKey === currentKey;
   const currentStatus = isVerifiedForCurrentInput ? validation.status : 'idle';
+  const currentProfile = isVerifiedForCurrentInput ? validation.profile : null;
+
+  const isFreeFireGame = /free[\s-]?fire/i.test(`${game.id} ${game.name}`);
+  const levelUpEligibility = useMemo(
+    () => (isFreeFireGame ? getLevelUpEligibility(product, currentProfile) : { blocked: false, kind: null, badge: null, reason: null }),
+    [isFreeFireGame, product, currentProfile]
+  );
+  const isLevelUpProduct = isFreeFireGame && product.kind === 'level_up';
+  const levelUpMissingConfirm = isLevelUpProduct && !levelUpEligibility.blocked && !levelUpConfirmed;
+
+  useEffect(() => {
+    setLevelUpConfirmed(false);
+  }, [currentKey, product.id]);
 
   const verifyAccount = async (): Promise<{ ok: boolean; playerName: string | null }> => {
     if (!isSupportedVerificationGame(game.id, game.name) || !requiresPlayerData) {
@@ -164,19 +182,28 @@ export function PlayerIdStep({
         playerName: string | null;
         message?: string;
         supported: boolean;
+        profile?: EnrichedFreeFireProfile | null;
       }>('/public/validate-player', {
         gameSlug: game.id,
         playerId,
         serverId: serverId || undefined,
       });
 
+      const returnedProfile = res.profile ?? null;
       if (res.status === 'valid') {
         setValidation({
           status: 'valid',
           playerName: res.playerName,
           message: null,
           validatedKey: currentKey,
+          profile: returnedProfile,
         });
+        const eligibility = isFreeFireGame
+          ? getLevelUpEligibility(product, returnedProfile)
+          : { blocked: false, kind: null, badge: null, reason: null };
+        if (eligibility.blocked) {
+          return { ok: false, playerName: res.playerName };
+        }
         return { ok: true, playerName: res.playerName };
       }
 
@@ -187,6 +214,7 @@ export function PlayerIdStep({
           message:
             res.message || 'La cuenta no existe para este juego. Revisa tu ID antes de pagar.',
           validatedKey: currentKey,
+          profile: null,
         });
         return { ok: false, playerName: null };
       }
@@ -197,6 +225,7 @@ export function PlayerIdStep({
         playerName: null,
         message: res.message || 'No fue posible verificar el nombre en este momento.',
         validatedKey: currentKey,
+        profile: returnedProfile,
       });
       return { ok: true, playerName: null };
     } catch {
@@ -206,6 +235,7 @@ export function PlayerIdStep({
         playerName: null,
         message: 'No fue posible verificar el nombre en este momento.',
         validatedKey: currentKey,
+        profile: null,
       });
       return { ok: true, playerName: null };
     }
@@ -233,7 +263,7 @@ export function PlayerIdStep({
 
   const handleContinueClick = async () => {
     setTouched(true);
-    if (!isValid || !termsAccepted) return;
+    if (!isValid || !termsAccepted || levelUpEligibility.blocked || levelUpMissingConfirm) return;
 
     if (isSupportedVerificationGame(game.id, game.name) && requiresPlayerData) {
       if (currentStatus === 'invalid') {
@@ -598,6 +628,34 @@ export function PlayerIdStep({
         )}
       </div>
 
+      {isLevelUpProduct && levelUpEligibility.blocked && (
+        <div className="mb-4 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-200">
+          <p className="font-bold text-amber-100">
+            {levelUpEligibility.badge}: no disponible para este ID
+          </p>
+          <p className="mt-0.5 text-amber-200/90">{levelUpEligibility.reason}</p>
+        </div>
+      )}
+
+      {isLevelUpProduct && !levelUpEligibility.blocked && (
+        <div className="mb-4 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-100">
+          <p className="mb-2 font-semibold text-amber-200">
+            Compra única por ID de jugador: si la cuenta ya reclamó este pase antes en Free Fire, el proveedor rechazará la recarga.
+          </p>
+          <label className="flex cursor-pointer select-none items-start gap-2.5 text-slate-100">
+            <input
+              type="checkbox"
+              checked={levelUpConfirmed}
+              onChange={(event) => setLevelUpConfirmed(event.target.checked)}
+              className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-amber-400/60 bg-base-800 accent-[#f03030] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60"
+            />
+            <span>
+              Confirmo que esta cuenta nunca ha comprado este paquete de Aumento de Nivel (compra única por ID)
+            </span>
+          </label>
+        </div>
+      )}
+
       <label className="mb-4 flex cursor-pointer select-none items-start gap-2.5 rounded-xl border border-base-600 bg-base-900/60 px-3 py-2.5 text-xs leading-relaxed text-slate-300">
         <input
           type="checkbox"
@@ -642,7 +700,14 @@ export function PlayerIdStep({
         <Button
           size="lg"
           fullWidth
-          disabled={!isValid || !termsAccepted || currentStatus === 'invalid' || validation.status === 'checking'}
+          disabled={
+            !isValid ||
+            !termsAccepted ||
+            currentStatus === 'invalid' ||
+            validation.status === 'checking' ||
+            levelUpEligibility.blocked ||
+            levelUpMissingConfirm
+          }
           loading={submitting || validation.status === 'checking'}
           onClick={handleContinueClick}
         >

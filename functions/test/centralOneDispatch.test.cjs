@@ -480,8 +480,18 @@ test('Central One Dispatch & Post-Order Lifecycle', async (t) => {
     assert.ok(updated.reviewDeadline.toMillis() > Date.now());
   });
 
-  await t.test('3. Manejo de error not_eligible / do_not_retry reporta mensaje claro y no reintenta', async () => {
+  await t.test('3. Manejo de error not_eligible / do_not_retry en Level Up reembolsa idempotente y marca mark-owned', async () => {
     const orderId = 'ord-co-not-eligible';
+    const prevFfUrl = process.env.FF_PROFILE_SERVICE_URL;
+    const prevFfKey = process.env.FF_PROFILE_API_KEY;
+    process.env.FF_PROFILE_SERVICE_URL = 'http://127.0.0.1:4999';
+    process.env.FF_PROFILE_API_KEY = 'test-ff-secret';
+
+    store.set(`users/user-co-test`, {
+      email: 'gamer@example.com',
+      displayName: 'Gamer',
+      walletBalanceUsd: 1.0,
+    });
 
     store.set(`products/ff-co-nivel-15`, {
       name: 'Paquete de mejora de nivel - Nivel 15',
@@ -523,7 +533,21 @@ test('Central One Dispatch & Post-Order Lifecycle', async (t) => {
       }
     });
 
+    const markOwnedCalls = [];
     global.fetch = async (url, options = {}) => {
+      const urlStr = String(url);
+      if (urlStr.endsWith('/api/ff/levelup/mark-owned')) {
+        markOwnedCalls.push({
+          headers: options.headers,
+          body: JSON.parse(options.body),
+        });
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true }),
+        };
+      }
+
       return {
         ok: false,
         status: 400,
@@ -537,15 +561,41 @@ test('Central One Dispatch & Post-Order Lifecycle', async (t) => {
       };
     };
 
-    const res = await dispatchService.dispatchOrder(orderId, { actor: 'system' });
-    assert.equal(res.status, 'in_review');
+    try {
+      const res = await dispatchService.dispatchOrder(orderId, { actor: 'system' });
+      assert.equal(res.status, 'cancelled');
 
-    const saved = store.get(`orders/${orderId}`);
-    assert.equal(saved.dispatch.calls[0].status, 'error');
-    assert.match(
-      saved.dispatch.calls[0].error,
-      /no es elegible para este nivel/i
-    );
+      const saved = store.get(`orders/${orderId}`);
+      assert.equal(saved.dispatch.calls[0].status, 'error');
+      assert.match(
+        saved.dispatch.calls[0].error,
+        /no es elegible para este nivel/i
+      );
+
+      // Reembolso automático acreditado exactamente una vez ($1.00 + $0.60 = $1.60)
+      const userDoc = store.get(`users/user-co-test`);
+      assert.equal(userDoc.walletBalanceUsd, 1.6);
+      assert.ok(store.get(`users/user-co-test/wallet/refund_${orderId}`));
+
+      // Idempotencia estricta: segundo intento de reembolso no duplica abono
+      await ordersService.refundOrder(orderId, 'doble intento');
+      assert.equal(store.get(`users/user-co-test`).walletBalanceUsd, 1.6);
+
+      // Aprendizaje automático al VPS via POST /api/ff/levelup/mark-owned
+      assert.equal(markOwnedCalls.length, 1);
+      assert.equal(markOwnedCalls[0].headers['x-api-key'], 'test-ff-secret');
+      assert.deepEqual(markOwnedCalls[0].body, {
+        uid: '7008181939',
+        tiers: [15],
+        reason: 'provider_not_eligible',
+        orderCode: 'RF-CO-03',
+      });
+    } finally {
+      if (prevFfUrl === undefined) delete process.env.FF_PROFILE_SERVICE_URL;
+      else process.env.FF_PROFILE_SERVICE_URL = prevFfUrl;
+      if (prevFfKey === undefined) delete process.env.FF_PROFILE_API_KEY;
+      else process.env.FF_PROFILE_API_KEY = prevFfKey;
+    }
   });
 
   await t.test('4. buildCallPlan: cada llamada expandida es UNA unidad y congela targetFields', async () => {

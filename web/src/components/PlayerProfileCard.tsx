@@ -27,6 +27,7 @@ export interface EnrichedFreeFireProfile {
     fallbackUrl: string;
   } | null;
   signature: string | null;
+  ownedLevelUpTiers?: number[];
 }
 
 interface PlayerProfileCardProps {
