@@ -1908,3 +1908,143 @@ test('Roblox por usuario: normaliza U18 -> -18 en mapCentralOneCatalog sin alter
   const otherGame = mapping.games.find((g) => g.id === 'co-topup-otro-juego-global');
   assert.equal(otherGame.offers[0].label, '100 Coins (U18)');
 });
+
+test('isFreeFireNoBonusVariant excluye únicamente paquetes sin bono de Free Fire LATAM', () => {
+  const noBonusNames = [
+    '100 diamantes sin bono',
+    '210 diamantes sin bono',
+    '310 diamantes sin bono',
+    '520 diamantes sin bono',
+    '530 diamantes sin bono',
+    '1060 diamantes sin bono',
+    '2180 diamantes sin bono',
+    '2200 diamantes sin bono',
+    '5600 diamantes sin bono',
+  ];
+  for (const name of noBonusNames) {
+    assert.equal(
+      sync.isFreeFireNoBonusVariant({
+        familyName: 'Free Fire',
+        name,
+        sku: 'C1-TEST',
+        region: 'LATAM',
+      }),
+      true,
+      `Debe excluir "${name}"`
+    );
+  }
+
+  assert.equal(
+    sync.isFreeFireNoBonusVariant({
+      familyName: 'Free Fire',
+      name: '100 Diamonds',
+      description: 'Package without bonus',
+      region: 'LATAM',
+    }),
+    true
+  );
+  assert.equal(
+    sync.isFreeFireNoBonusVariant({
+      familyName: 'Free Fire',
+      name: '100 Diamonds no bonus',
+      region: 'LATAM',
+    }),
+    true
+  );
+
+  // Paquetes con +10%, Pases, Tarjetas, Subida de nivel, Evo y otros juegos/regiones no se excluyen.
+  const allowed = [
+    { familyName: 'Free Fire', name: '110 Diamantes', region: 'LATAM' },
+    { familyName: 'Free Fire', name: '341 Diamantes', region: 'LATAM' },
+    { familyName: 'Free Fire', name: '572 Diamantes', region: 'LATAM' },
+    { familyName: 'Free Fire', name: '1.166 Diamantes', region: 'LATAM' },
+    { familyName: 'Free Fire', name: '2.398 Diamantes', region: 'LATAM' },
+    { familyName: 'Free Fire', name: '6.160 Diamantes', region: 'LATAM' },
+    { familyName: 'Free Fire', name: 'Pase Booyah', region: 'LATAM' },
+    { familyName: 'Free Fire', name: 'Tarjeta Semanal', region: 'LATAM' },
+    { familyName: 'Free Fire', name: 'Tarjeta Mensual', region: 'LATAM' },
+    { familyName: 'Free Fire', name: 'Aumento de nivel - 6', region: 'LATAM' },
+    { familyName: 'Free Fire', name: '10 Fragmentos de arma Evo', region: 'LATAM' },
+    { familyName: 'Free Fire', name: '50 Cajas de fragmentos Evo', region: 'LATAM' },
+    { familyName: 'Free Fire', name: '100 diamantes sin bono', region: 'BR' },
+    { familyName: 'Mobile Legends', name: '100 diamantes sin bono', region: 'LATAM' },
+  ];
+  for (const input of allowed) {
+    assert.equal(sync.isFreeFireNoBonusVariant(input), false, `No debe excluir "${input.name}" (${input.familyName}/${input.region})`);
+  }
+});
+
+test('mapCentralOneCatalog + planCentralOneCombos excluyen los 9 sin bono y mantienen los 6 con bono, extras y combos', () => {
+  const noBonusSpecs = [
+    ['nb-100', 'C1-3BV5ZXHG', '100 diamantes sin bono', '0.7332'],
+    ['nb-210', 'C1-DNS8YV6M', '210 diamantes sin bono', '1.9831'],
+    ['nb-310', 'C1-503HKYBW', '310 diamantes sin bono', '2.1964'],
+    ['nb-520', 'C1-0KZEVQ11', '520 diamantes sin bono', '3.6595'],
+    ['nb-530', 'C1-49MY7QTR', '530 diamantes sin bono', '4.9577'],
+    ['nb-1060', 'C1-MXT1D5YK', '1060 diamantes sin bono', '6.9025'],
+    ['nb-2180', 'C1-Q4DM1NRS', '2180 diamantes sin bono', '13.8374'],
+    ['nb-2200', 'C1-N54HQ779', '2200 diamantes sin bono', '19.8204'],
+    ['nb-5600', 'C1-5R3VMFKB', '5600 diamantes sin bono', '35.2274'],
+  ];
+  const bonusSpecs = [
+    ['b-110', 'C1-1VV8KDEM', '110 Diamantes', '0.7052'],
+    ['b-341', 'C1-XRYZEHKP', '341 Diamantes', '2.1237'],
+    ['b-572', 'C1-VV2BJ3S8', '572 Diamantes', '3.4881'],
+    ['b-1166', 'C1-6K7C1XZG', '1.166 Diamantes', '6.6755'],
+    ['b-2398', 'C1-1Y48D5A7', '2.398 Diamantes', '13.1938'],
+    ['b-6160', 'C1-NRND5B5N', '6.160 Diamantes', '33.6048'],
+  ];
+  const extraSpecs = [
+    ['lvl-6', 'C1-FWA2MCGD', 'Level Up 6', '0.2523'],
+    ['sp-booyah', 'FF-RP-BOOYAH-NORTE', 'Pase Booyah', '1.8000'],
+    ['sp-semanal', 'C1-SEMANAL', 'Tarjeta Semanal', '1.4000'],
+    ['sp-evo', 'C1-EVO', '10 Fragmentos de arma Evo', '0.2409'],
+  ];
+
+  const catalog = [...noBonusSpecs, ...bonusSpecs, ...extraSpecs].map(([product_id, sku, name, reseller_price]) =>
+    item({
+      product_id,
+      sku,
+      name,
+      reseller_price,
+      product_family_id: 'free-fire',
+      product_family_name: 'Free Fire',
+      region: 'LATAM',
+    })
+  );
+
+  const mapping = sync.mapCentralOneCatalog(catalog);
+  assert.equal(mapping.skipped.free_fire_no_bonus, 9);
+
+  const ffGame = mapping.games.find((g) => g.id === 'co-topup-free-fire-latam');
+  assert.ok(ffGame);
+  const pkgOffers = ffGame.offers.filter((o) => o.kind === 'package');
+  assert.deepEqual(
+    pkgOffers.map((o) => o.productId),
+    ['b-110', 'b-341', 'b-572', 'b-1166', 'b-2398', 'b-6160']
+  );
+  assert.equal(
+    ffGame.offers.some((o) => /sin\s+bono/i.test(o.label)),
+    false
+  );
+  assert.ok(ffGame.offers.some((o) => o.productId === 'lvl-6' && o.kind === 'level_up'));
+  assert.ok(ffGame.offers.some((o) => o.productId === 'sp-booyah' && o.kind === 'special'));
+  assert.ok(ffGame.offers.some((o) => o.productId === 'sp-semanal' && o.kind === 'special'));
+  assert.ok(ffGame.offers.some((o) => o.productId === 'sp-evo' && o.kind === 'special'));
+
+  const comboPlan = sync.planCentralOneCombos({
+    plan: ffGame,
+    specs: sync.FREE_FIRE_LATAM_COMBO_SPECS,
+    targetGameId: ffGame.id,
+    existingProducts: new Map(),
+    pricing: { marginPercent: 30, roundToUsd: 0.01 },
+    timestamp: 'ts',
+  });
+  assert.equal(comboPlan.combos.length, 6);
+  const bonusIds = new Set(bonusSpecs.map(([id]) => id));
+  for (const combo of comboPlan.combos) {
+    for (const call of combo.calls) {
+      assert.ok(bonusIds.has(call.packageId), `Combo ${combo.id} debe usar sólo SKUs +10%, encontró ${call.packageId}`);
+    }
+  }
+});

@@ -147,6 +147,29 @@ export function isFreeFireSouthVariant(input: {
   return /(?:^|[^A-Z])SUR(?:[^A-Z]|$)/.test(source) || /LATAM[\s_-]*SOUTH/.test(source);
 }
 
+const FREE_FIRE_NO_BONUS_RE = /\bsin\s+bono\b|\bno\s+bonus\b|\bwithout\s+bonus\b/i;
+
+/**
+ * Excluye de Free Fire LATAM los paquetes marcados como "sin bono" (100, 210,
+ * 310, 520, 530, 1060, 2180, 2200, 5600), ya que entregan menos diamantes y
+ * cuestan más que sus equivalentes con +10% de bono.
+ */
+export function isFreeFireNoBonusVariant(input: {
+  familyName: string;
+  name: string;
+  sku?: string;
+  region?: string;
+  description?: string | null;
+}): boolean {
+  const familyName = input.familyName ?? '';
+  const name = input.name ?? '';
+  if (!FREE_FIRE_NAME.test(`${familyName} ${name}`)) return false;
+  const region = input.region ?? '';
+  if (region !== 'LATAM' && !/\bLATAM\b/i.test(`${familyName} ${name} ${region}`)) return false;
+  const source = `${name} ${input.sku ?? ''} ${input.description ?? ''} ${familyName}`;
+  return FREE_FIRE_NO_BONUS_RE.test(source);
+}
+
 // ---------------------------------------------------------------------------
 // Ids y textos
 // ---------------------------------------------------------------------------
@@ -964,6 +987,19 @@ export function mapCentralOneCatalog(
       })
     ) {
       skip('free_fire_sur');
+      continue;
+    }
+    // Free Fire LATAM: descartar variantes "sin bono" antes de agrupar y planificar combos.
+    if (
+      isFreeFireNoBonusVariant({
+        familyName,
+        name: String(item.name ?? ''),
+        sku: String(item.sku ?? ''),
+        region,
+        description: text((item as { description?: unknown }).description),
+      })
+    ) {
+      skip('free_fire_no_bonus');
       continue;
     }
     // Regiones visibles por familia (antes de los demás filtros) para decidir
