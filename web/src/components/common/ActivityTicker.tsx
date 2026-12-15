@@ -40,7 +40,7 @@ export function ActivityTicker() {
   const loop = [...items, ...items];
 
   return (
-    <div className="relative w-full max-w-full overflow-hidden border-y border-base-600/60 bg-base-900/70 py-2">
+    <div className="activity-ticker-bar relative w-full max-w-full overflow-hidden border-y border-base-600/60 bg-base-900/70 py-2">
       <div className="marquee-mask overflow-hidden">
         <ul className="flex w-max animate-marquee items-center gap-8 whitespace-nowrap px-4 hover:[animation-play-state:paused]">
           {loop.map((item, index) => (
@@ -49,7 +49,7 @@ export function ActivityTicker() {
               className="flex shrink-0 items-center gap-2 text-xs text-slate-400"
             >
               <Zap className="h-3 w-3 text-emerald-400" aria-hidden />
-              <span className="font-semibold text-slate-200">{item.who}</span>
+              <span className="activity-ticker-who font-semibold text-slate-200">{item.who}</span>
               <span>recargó</span>
               <span className={`font-semibold ${ACCENTS[item.gameId] ?? 'text-neon-crimson'}`}>
                 {item.product}

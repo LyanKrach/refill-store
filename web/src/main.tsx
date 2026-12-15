@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'react-hot-toast';
 import { App } from './App';
+import { ThemeProvider } from '@/context/ThemeContext';
 import { AuthProvider } from '@/providers/AuthProvider';
 import { ConfigProvider } from '@/providers/ConfigProvider';
 import { ApiError } from '@/lib/api';
@@ -61,30 +62,33 @@ const queryClient = new QueryClient({
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <QueryClientProvider client={queryClient}>
-      <AuthProvider>
-        <ConfigProvider>
-          <App />
-          <Toaster
-            position="top-center"
-            containerStyle={{ top: 70 }}
-            toastOptions={{
-              duration: 4000,
-              style: {
-                background: '#171724',
-                color: '#E2E8F0',
-                border: '1px solid #2A2A3F',
-                borderRadius: '14px',
-                fontSize: '14px',
-                maxWidth: '92vw',
-              },
-              success: { iconTheme: { primary: '#22C55E', secondary: '#0A0A11' } },
-              error: { iconTheme: { primary: '#EF4444', secondary: '#0A0A11' }, duration: 6000 },
-            }}
-          />
-        </ConfigProvider>
-      </AuthProvider>
-    </QueryClientProvider>
+    <ThemeProvider>
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>
+          <ConfigProvider>
+            <App />
+            <Toaster
+              position="top-center"
+              containerStyle={{ top: 70 }}
+              toastOptions={{
+                duration: 4000,
+                style: {
+                  background: 'var(--bg-surface)',
+                  color: 'var(--text-primary)',
+                  border: '1px solid var(--border-subtle)',
+                  boxShadow: 'var(--shadow-card)',
+                  borderRadius: '14px',
+                  fontSize: '14px',
+                  maxWidth: '92vw',
+                },
+                success: { iconTheme: { primary: '#22C55E', secondary: '#FFFFFF' } },
+                error: { iconTheme: { primary: '#EF4444', secondary: '#FFFFFF' }, duration: 6000 },
+              }}
+            />
+          </ConfigProvider>
+        </AuthProvider>
+      </QueryClientProvider>
+    </ThemeProvider>
   </StrictMode>
 );
 

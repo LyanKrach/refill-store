@@ -8,6 +8,24 @@
     />
     <meta name="theme-color" content="#07070C" />
     <meta name="color-scheme" content="dark" />
+    <script>
+      (function () {
+        try {
+          var isLight = localStorage.getItem('refill_theme') === 'light';
+          var root = document.documentElement;
+          root.dataset.theme = isLight ? 'light' : 'dark';
+          root.classList.toggle('dark', !isLight);
+          if (isLight) {
+            var themeMeta = document.querySelector('meta[name="theme-color"]');
+            if (themeMeta) themeMeta.setAttribute('content', '#F4F6FA');
+            var schemeMeta = document.querySelector('meta[name="color-scheme"]');
+            if (schemeMeta) schemeMeta.setAttribute('content', 'light');
+          }
+        } catch (e) {
+          document.documentElement.dataset.theme = 'dark';
+        }
+      })();
+    </script>
 
     <!-- SEO Canónico & Título -->
     <title>Refill Store | Recargas Free Fire, Mobile Legends, Robux y Gift Cards en Venezuela</title>

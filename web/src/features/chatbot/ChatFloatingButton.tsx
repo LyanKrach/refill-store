@@ -46,14 +46,14 @@ export function ChatFloatingButton({ onClick }: ChatFloatingButtonProps) {
     >
       {/* Píldora invitacional */}
       <div
-        className="group relative flex origin-bottom items-center gap-2 rounded-full border border-emerald-500/30 bg-slate-900/90 px-3 py-1.5 text-xs font-medium text-emerald-50 shadow-lg backdrop-blur-sm transition-all duration-300 hover:-translate-y-0.5 hover:bg-slate-800 animate-in fade-in slide-in-from-bottom-4 zoom-in-95 pointer-events-none"
+        className="group relative flex origin-bottom items-center gap-2 rounded-full border border-emerald-500/40 bg-base-800/95 px-3 py-1.5 text-xs font-medium text-white shadow-lg backdrop-blur-sm transition-all duration-300 hover:-translate-y-0.5 hover:bg-base-700 animate-in fade-in slide-in-from-bottom-4 zoom-in-95 pointer-events-none"
       >
         <span className="relative flex h-2 w-2">
           <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75"></span>
           <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500"></span>
         </span>
         Rex IA
-        <div className="absolute -bottom-1.5 right-4 h-3 w-3 rotate-45 border-b border-r border-emerald-500/30 bg-slate-900/90 backdrop-blur-sm transition-colors group-hover:bg-slate-800" />
+        <div className="absolute -bottom-1.5 right-4 h-3 w-3 rotate-45 border-b border-r border-emerald-500/40 bg-base-800/95 backdrop-blur-sm transition-colors group-hover:bg-base-700" />
       </div>
 
       {/* Botón principal */}

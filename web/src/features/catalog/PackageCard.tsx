@@ -98,13 +98,14 @@ export function PackageCard({
         <span className={cn('absolute right-0 top-2 z-10 flex items-center', isBlocked && 'opacity-50')}>
           {displayBadge ? (
             <span
+              data-keep-white="true"
               className="rounded-l-full px-2 py-0.5 text-[9px] font-black uppercase tracking-wider text-white shadow-sm"
               style={{ backgroundColor: accent }}
             >
               {displayBadge}
             </span>
           ) : product.featured ? (
-            <span className="flex items-center gap-0.5 rounded-l-full bg-amber-400 px-2 py-0.5 text-[9px] font-black uppercase tracking-wider text-base-900 shadow-sm">
+            <span className="flex items-center gap-0.5 rounded-l-full bg-amber-400 px-2 py-0.5 text-[9px] font-black uppercase tracking-wider text-slate-950 shadow-sm">
               <Star className="h-2.5 w-2.5 fill-current" aria-hidden />
               Destacado
             </span>
@@ -187,8 +188,8 @@ export function PackageCard({
           className={cn(
             'mt-2 inline-flex w-fit max-w-full items-center gap-1 self-start rounded-full border px-2 py-0.5 text-[9.5px] font-bold tracking-wide',
             disabledKind === 'owned'
-              ? 'border-[rgba(239,68,68,0.40)] bg-[rgba(239,68,68,0.14)] text-[#FCA5A5]'
-              : 'border-[rgba(245,158,11,0.35)] bg-[rgba(245,158,11,0.12)] text-[#FBBF24]'
+              ? 'border-red-500/40 bg-red-500/15 text-red-300'
+              : 'border-amber-500/35 bg-amber-500/15 text-amber-300'
           )}
         >
           <Lock className="h-2.5 w-2.5 shrink-0" aria-hidden />

@@ -123,3 +123,159 @@ export function HeroArt({ className }: { className?: string }) {
     </div>
   );
 }
+
+/**
+ * Marca de agua vectorial para el hero en Modo Claro.
+ * Mantiene el icono de audífonos gamer y líneas de circuito en trazos limpios
+ * sobre fondo blanco/coral sin manchas oscuras.
+ */
+export function HeroArtLight({ className }: { className?: string }) {
+  return (
+    <div
+      className={cn('pointer-events-none absolute inset-0 overflow-hidden', className)}
+      aria-hidden
+    >
+      {/* Patrón de cuadrícula sutil en el lado derecho */}
+      <svg
+        className="absolute inset-0 h-full w-full opacity-[0.45]"
+        xmlns="http://www.w3.org/2000/svg"
+      >
+        <defs>
+          <pattern id="hero-light-grid" width="44" height="44" patternUnits="userSpaceOnUse">
+            <path
+              d="M 44 0 L 0 0 0 44"
+              fill="none"
+              stroke="rgba(15, 23, 42, 0.045)"
+              strokeWidth="1"
+            />
+          </pattern>
+          <radialGradient id="hero-light-grid-fade" cx="78%" cy="45%" r="55%">
+            <stop offset="0%" stopColor="white" stopOpacity="1" />
+            <stop offset="100%" stopColor="white" stopOpacity="0" />
+          </radialGradient>
+          <mask id="hero-light-grid-mask">
+            <rect width="100%" height="100%" fill="url(#hero-light-grid-fade)" />
+          </mask>
+        </defs>
+        <rect
+          width="100%"
+          height="100%"
+          fill="url(#hero-light-grid)"
+          mask="url(#hero-light-grid-mask)"
+        />
+      </svg>
+
+      {/* Halo coral suave detrás del emblema vectorial */}
+      <div className="absolute -right-12 top-1/2 h-80 w-80 -translate-y-1/2 rounded-full bg-[#F03030]/[0.08] blur-3xl sm:right-6 sm:h-[420px] sm:w-[420px]" />
+
+      {/* Ilustración vectorial de audífonos gamer + circuito en trazos limpios */}
+      <svg
+        viewBox="0 0 460 360"
+        fill="none"
+        xmlns="http://www.w3.org/2000/svg"
+        className="absolute -right-10 top-1/2 h-[290px] w-[370px] -translate-y-1/2 opacity-[0.14] sm:right-4 sm:h-[360px] sm:w-[460px] sm:opacity-[0.16]"
+      >
+        {/* Líneas de circuito */}
+        <g stroke="#0F172A" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" opacity="0.55">
+          <path d="M24 96 H94 L118 72 H148" />
+          <circle cx="24" cy="96" r="3.5" fill="#F03030" stroke="none" />
+          <path d="M36 254 H102 L126 278 H168" />
+          <circle cx="36" cy="254" r="3.5" fill="#0F172A" stroke="none" />
+          <path d="M342 74 H396 L422 48" />
+          <circle cx="422" cy="48" r="3.5" fill="#F03030" stroke="none" />
+          <path d="M352 246 H408 L434 272" />
+          <circle cx="434" cy="272" r="3.5" fill="#0F172A" stroke="none" />
+        </g>
+
+        {/* Arco de diadema */}
+        <path
+          d="M126 196 V152 C126 92 175 44 235 44 C295 44 344 92 344 152 V196"
+          stroke="#F03030"
+          strokeWidth="12"
+          strokeLinecap="round"
+        />
+        <path
+          d="M144 188 V152 C144 102 185 62 235 62 C285 62 326 102 326 152 V188"
+          stroke="#0F172A"
+          strokeWidth="3"
+          strokeDasharray="8 8"
+          strokeLinecap="round"
+          opacity="0.5"
+        />
+
+        {/* Auricular izquierdo */}
+        <rect
+          x="98"
+          y="164"
+          width="38"
+          height="84"
+          rx="18"
+          stroke="#F03030"
+          strokeWidth="8"
+          fill="rgba(240, 48, 48, 0.08)"
+        />
+        <rect x="86" y="184" width="12" height="44" rx="6" fill="#0F172A" opacity="0.65" />
+
+        {/* Auricular derecho */}
+        <rect
+          x="334"
+          y="164"
+          width="38"
+          height="84"
+          rx="18"
+          stroke="#F03030"
+          strokeWidth="8"
+          fill="rgba(240, 48, 48, 0.08)"
+        />
+        <rect x="372" y="184" width="12" height="44" rx="6" fill="#0F172A" opacity="0.65" />
+
+        {/* Micrófono */}
+        <path
+          d="M348 248 C342 288 308 306 264 306"
+          stroke="#F03030"
+          strokeWidth="7"
+          strokeLinecap="round"
+        />
+        <rect x="242" y="297" width="26" height="18" rx="9" fill="#0F172A" opacity="0.7" />
+
+        {/* Lentes gamer */}
+        <rect
+          x="156"
+          y="132"
+          width="68"
+          height="52"
+          rx="14"
+          stroke="#0F172A"
+          strokeWidth="6"
+        />
+        <rect
+          x="246"
+          y="132"
+          width="68"
+          height="52"
+          rx="14"
+          stroke="#0F172A"
+          strokeWidth="6"
+        />
+        <path d="M224 154 H246" stroke="#0F172A" strokeWidth="6" strokeLinecap="round" />
+
+        {/* Cruceta D-pad izquierda */}
+        <path
+          d="M190 144 V172 M176 158 H204"
+          stroke="#F03030"
+          strokeWidth="6"
+          strokeLinecap="round"
+        />
+
+        {/* Botones derecha */}
+        <circle cx="280" cy="146" r="4.5" fill="#F03030" />
+        <circle cx="280" cy="170" r="4.5" fill="#0F172A" opacity="0.75" />
+        <circle cx="268" cy="158" r="4.5" fill="#0F172A" opacity="0.75" />
+        <circle cx="292" cy="158" r="4.5" fill="#F03030" />
+
+        {/* Línea de boca */}
+        <rect x="212" y="220" width="46" height="9" rx="4.5" fill="#0F172A" opacity="0.65" />
+      </svg>
+    </div>
+  );
+}

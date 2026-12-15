@@ -12,8 +12,10 @@ import {
   LayoutDashboard,
   LogOut,
   Mail,
+  Moon,
   Receipt,
   ShieldCheck,
+  Sun,
   User as UserIcon,
   UserX,
   X,
@@ -31,6 +33,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import toast from 'react-hot-toast';
 import { authErrorMessage, useAuth } from '@/providers/AuthProvider';
 import { useConfig } from '@/providers/ConfigProvider';
+import { useTheme } from '@/context/ThemeContext';
 import { BrandMark, BrandLockup } from '@/components/common/Brand';
 import { ROUTES } from '@/lib/constants';
 import { cn, initials, isImageUrl } from '@/lib/utils';
@@ -275,6 +278,7 @@ function CategoryNav() {
 function AccountDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { user, me, isStaff, signOut } = useAuth();
   const { config } = useConfig();
+  const { isLight, toggleTheme } = useTheme();
   const { showWhatsapp, showTelegram } = getActiveSupportChannels(config);
 
   const tour = useRechargeTour();
@@ -389,6 +393,44 @@ function AccountDrawer({ open, onClose }: { open: boolean; onClose: () => void }
             </div>
           )}
         </nav>
+
+        <div className="border-t border-base-600 px-4 py-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-3">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-base-700 text-neon-crimson">
+                {isLight ? (
+                  <Sun className="h-4 w-4" aria-hidden />
+                ) : (
+                  <Moon className="h-4 w-4" aria-hidden />
+                )}
+              </span>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-white">Modo claro</p>
+                <p className="text-xs text-slate-400">{isLight ? 'Claro' : 'Oscuro'}</p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={isLight}
+              aria-label="Cambiar entre modo oscuro y modo claro"
+              onClick={toggleTheme}
+              className={cn(
+                'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neon-red/60',
+                isLight ? 'border-neon-red bg-neon-red' : 'border-base-500 bg-base-500'
+              )}
+            >
+              <span
+                aria-hidden
+                className={cn(
+                  'pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200',
+                  isLight ? 'translate-x-[22px]' : 'translate-x-1'
+                )}
+              />
+            </button>
+          </div>
+        </div>
 
         <div className="safe-bottom space-y-2 border-t border-base-600 p-3">
           <Button
@@ -856,7 +898,7 @@ function EmailVerificationBanner() {
             type="button"
             onClick={handleCheck}
             disabled={resending || checking}
-            className="rounded-lg bg-amber-400 px-2.5 py-1 text-[11px] font-bold text-base-900 transition hover:bg-amber-300 disabled:opacity-50"
+            className="rounded-lg bg-amber-400 px-2.5 py-1 text-[11px] font-bold text-slate-950 transition hover:bg-amber-300 disabled:opacity-50"
           >
             {checking ? 'Verificando...' : 'Ya verifiqué, actualizar'}
           </button>

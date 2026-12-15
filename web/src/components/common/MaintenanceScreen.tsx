@@ -28,6 +28,7 @@ export function MaintenanceScreen() {
 
   return (
     <div
+      data-surface="dark"
       className="relative flex min-h-dvh w-full items-center justify-center overflow-hidden bg-[#0b0b0e] px-4 py-10 text-slate-200"
       style={{
         backgroundImage:

@@ -5,29 +5,28 @@ export default {
   theme: {
     extend: {
       colors: {
-        // Fondo en capas: la app es dark-only por diseño (Gamer Mode).
+        // Fondo en capas con tokens CSS para soportar modo oscuro (default) y modo claro opcional.
         base: {
-          DEFAULT: '#07070C',
-          900: '#0A0A11',
-          800: '#101019',
-          700: '#171724',
-          600: '#1F1F30',
-          500: '#2A2A3F',
+          DEFAULT: 'rgb(var(--rgb-base) / <alpha-value>)',
+          900: 'rgb(var(--rgb-base-900) / <alpha-value>)',
+          800: 'rgb(var(--rgb-base-800) / <alpha-value>)',
+          700: 'rgb(var(--rgb-base-700) / <alpha-value>)',
+          600: 'rgb(var(--rgb-base-600) / <alpha-value>)',
+          500: 'rgb(var(--rgb-base-500) / <alpha-value>)',
         },
         // Paleta tomada del logotipo: el rojo #F03030 es el color dominante del
         // rótulo y del casco; el azul #3018F0 es el de la cruceta y la boca.
         neon: {
           /** Rojo exacto de la marca. Para superficies y rellenos. */
           red: '#F03030',
-          /** Rojo aclarado: es el que se usa como TEXTO sobre fondo oscuro,
-              porque el rojo puro se queda corto de contraste en tamaños chicos. */
-          crimson: '#FF5A52',
+          /** Rojo adaptado por tema: legible como texto en oscuro (#FF5A52) y claro (#C81E1E). */
+          crimson: 'rgb(var(--rgb-neon-crimson) / <alpha-value>)',
           /** Rojo apagado, para bordes y sombras. */
           ember: '#B01B1B',
           /** Azul del logotipo. Acento secundario. */
           blue: '#3018F0',
-          /** Azul aclarado, legible como texto sobre oscuro. */
-          ice: '#5B8CFF',
+          /** Azul adaptado por tema, legible como texto sobre ambos fondos. */
+          ice: 'rgb(var(--rgb-neon-ice) / <alpha-value>)',
           lime: '#A3E635',
         },
         brand: {
@@ -44,9 +43,9 @@ export default {
         mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace'],
       },
       boxShadow: {
-        glow: '0 0 24px -4px rgba(240, 48, 48, 0.5)',
-        'glow-blue': '0 0 24px -4px rgba(48, 24, 240, 0.45)',
-        card: '0 8px 30px -12px rgba(0, 0, 0, 0.7)',
+        glow: 'var(--shadow-glow)',
+        'glow-blue': 'var(--shadow-glow-blue)',
+        card: 'var(--shadow-card)',
       },
       backgroundImage: {
         'grid-fade':

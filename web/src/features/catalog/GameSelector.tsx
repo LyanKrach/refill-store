@@ -88,6 +88,7 @@ export function GameSelector({ games, selectedId, onSelect, onEnd, hasMore = fal
                 type="button"
                 onClick={() => onSelect(game.id)}
                 data-selected={selected}
+                data-surface="dark"
                 aria-pressed={selected}
                 className="neon-card sheen group relative block aspect-square w-[116px] overflow-hidden p-0 text-left sm:w-[152px]"
                 style={

@@ -68,7 +68,7 @@ function SafeIcon({
   if (!src) {
     return (
       <div
-        className={`${className} flex items-center justify-center bg-[#1b1b26] text-xs font-bold text-white/80`}
+        className={`${className} flex items-center justify-center bg-base-700 text-xs font-bold text-slate-200`}
       >
         {fallbackText}
       </div>
@@ -146,7 +146,7 @@ export const PlayerProfileCard: React.FC<PlayerProfileCardProps> = ({
 
   return (
     <div
-      className={`rounded-2xl border border-neon-red/35 bg-gradient-to-b from-base-800 via-base-900 to-[#090910] p-3.5 text-white shadow-[0_10px_28px_-14px_rgba(240,48,48,0.35)] ${className}`}
+      className={`rounded-2xl border border-neon-red/35 bg-gradient-to-b from-base-800 via-base-900 to-base-900 p-3.5 text-white shadow-[0_10px_28px_-14px_rgba(240,48,48,0.35)] ${className}`}
     >
       {/* Cabecera: Avatar + Nombre + Nivel + Región + Editar */}
       <div className="flex items-center gap-3">

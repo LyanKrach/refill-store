@@ -35,6 +35,7 @@ export function GameCard({ game, productCount, minPriceUsd }: GameCardProps) {
 
         {/* Badge de Región */}
         <span
+          data-surface="dark"
           className={`absolute left-2.5 top-2.5 z-10 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold shadow-md backdrop-blur-sm border ${
             regionInfo.isRegionRestricted
               ? 'bg-amber-950/95 text-amber-300 border-amber-500/50'
@@ -58,7 +59,10 @@ export function GameCard({ game, productCount, minPriceUsd }: GameCardProps) {
           />
         )}
 
-        <span className="absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white backdrop-blur border border-white/10">
+        <span
+          data-surface="dark"
+          className="absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white backdrop-blur border border-white/10"
+        >
           <Zap className="h-3 w-3" aria-hidden />
           Entrega inmediata
         </span>
@@ -68,7 +72,6 @@ export function GameCard({ game, productCount, minPriceUsd }: GameCardProps) {
         <div className="min-w-0 flex-1">
           <h3
             className="line-clamp-2 text-base sm:text-lg font-bold leading-snug text-white"
-            style={{ color: '#ffffff' }}
             title={cleanGameTitle(game.name)}
           >
             {cleanGameTitle(game.name)}

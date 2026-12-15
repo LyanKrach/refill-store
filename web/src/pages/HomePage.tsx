@@ -17,11 +17,12 @@ import {
 import { useCatalog } from '@/hooks/useCatalog';
 import { useConfig } from '@/providers/ConfigProvider';
 import { useAuth } from '@/providers/AuthProvider';
+import { useTheme } from '@/context/ThemeContext';
 import { useDocumentTitle } from '@/hooks/useMisc';
 import { ActivityTicker } from '@/components/common/ActivityTicker';
 import { CurrencyIcon } from '@/components/common/CurrencyIcon';
 import { AnimatedBackground, CountUp } from '@/components/common/Decor';
-import { HeroArt } from '@/components/common/Brand';
+import { HeroArt, HeroArtLight } from '@/components/common/Brand';
 import { Skeleton, ErrorState, EmptyState, OrderStatusBadge } from '@/components/ui/Feedback';
 import { ROUTES } from '@/lib/constants';
 import { formatBs, formatRelative } from '@/lib/format';
@@ -86,6 +87,7 @@ export function GameTile({
 
           {/* Badge de Región (Esquina superior izquierda) */}
           <span
+            data-surface="dark"
             className={`absolute left-2.5 top-2.5 z-10 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold shadow-md backdrop-blur-sm border ${
               regionInfo.isRegionRestricted
                 ? 'bg-amber-950/95 text-amber-300 border-amber-500/50'
@@ -109,7 +111,10 @@ export function GameTile({
             </span>
           )}
 
-          <span className="absolute right-2.5 top-2.5 z-10 inline-flex items-center gap-1 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white backdrop-blur border border-white/10">
+          <span
+            data-surface="dark"
+            className="absolute right-2.5 top-2.5 z-10 inline-flex items-center gap-1 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white backdrop-blur border border-white/10"
+          >
             {game.providerFamily === 'gift_card' ? (
               <Gift className="h-3 w-3 text-emerald-300" aria-hidden />
             ) : game.providerFamily === 'game_key' ? (
@@ -125,7 +130,6 @@ export function GameTile({
           <div className="min-w-0 flex-1">
             <h3
               className="line-clamp-2 min-h-[2.5rem] text-sm sm:text-base font-bold leading-snug text-white"
-              style={{ color: '#ffffff' }}
               title={cleanGameTitle(game.name)}
             >
               {cleanGameTitle(game.name)}
@@ -155,72 +159,88 @@ export function GameTile({
 
 function Hero() {
   const { config } = useConfig();
+  const { isLight } = useTheme();
 
   return (
-    <section className="relative overflow-hidden">
-      {/* El arte de marca va detrás; la rejilla animada sólo lo acompaña por
-          debajo, para que no compita con el emblema. */}
-      <HeroArt className="h-[440px] sm:h-[620px]" />
-      <AnimatedBackground className="h-[440px] opacity-40 sm:h-[620px]" />
-
-      <div className="relative mx-auto max-w-6xl px-4 pb-10 pt-10 sm:pt-16">
-        <motion.div
-          initial={{ opacity: 0, y: 18 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.45 }}
-          className="max-w-2xl"
+    <section className="relative">
+      <div className="hero-banner-wrapper">
+        <div
+          className="hero-banner-stage relative overflow-hidden"
+          data-surface={isLight ? undefined : 'dark'}
         >
-          <span className="inline-flex items-center gap-2 rounded-full border border-neon-red/30 bg-neon-red/10 px-3 py-1 text-xs font-bold uppercase tracking-wider text-neon-crimson">
-            <span className="relative flex h-1.5 w-1.5">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-              <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            </span>
-            Entrega automática 24/7
-          </span>
+          {/* El arte de marca va detrás; en modo claro usa marca de agua vectorial limpia. */}
+          {isLight ? (
+            <HeroArtLight className="h-full" />
+          ) : (
+            <>
+              <HeroArt className="h-full" />
+              <AnimatedBackground className="h-full opacity-40" />
+            </>
+          )}
 
-          <h1 className="mt-4 text-4xl font-black leading-[1.05] tracking-tight sm:text-6xl">
-            Recarga tus juegos
-            <br />
-            <span className="gradient-text text-glow">en segundos</span>
-          </h1>
-
-          <p className="mt-4 max-w-lg text-base text-slate-400 sm:text-lg">
-            {config?.tagline ??
-              'Recargas de juegos y gift cards para Latinoamérica, con pago verificado y entrega digital.'}
-          </p>
-
-          <div className="mt-7 flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={() => {
-                document.getElementById('juegos')?.scrollIntoView({ behavior: 'smooth' });
-              }}
-              className="group inline-flex h-14 items-center gap-2.5 rounded-2xl bg-brand-gradient px-7 text-base font-black text-white shadow-glow transition active:scale-[0.98]"
+          <div className="hero-banner-inner relative mx-auto max-w-6xl px-4 pb-10 pt-10 sm:pb-12 sm:pt-16">
+            <motion.div
+              initial={{ opacity: 0, y: 18 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.45 }}
+              className="max-w-2xl"
             >
-              Ver catálogo
-              <ArrowRight
-                className="h-5 w-5 transition-transform group-hover:translate-x-1"
-                aria-hidden
-              />
-            </button>
+              <span className="hero-status-pill inline-flex items-center gap-2 rounded-full border border-neon-red/30 bg-neon-red/10 px-3 py-1 text-xs font-bold uppercase tracking-wider text-neon-crimson">
+                <span className="relative flex h-1.5 w-1.5">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                  <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                </span>
+                Entrega automática 24/7
+              </span>
 
-            {config && (
-              <div className="inline-flex h-14 items-center gap-2.5 rounded-2xl border border-base-600 bg-base-800/70 px-5 backdrop-blur">
-                <Wallet2 className="h-5 w-5 text-emerald-400" aria-hidden />
-                <div className="leading-tight">
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                    Tasa del día
-                  </p>
-                  <p className="text-sm font-bold tabular text-white">
-                    <CountUp value={config.rate} format={(value) => formatBs(value)} />
-                  </p>
-                </div>
+              <h1 className="mt-4 text-4xl font-black leading-[1.05] tracking-tight sm:text-6xl">
+                Recarga tus juegos
+                <br />
+                <span className="gradient-text text-glow">en segundos</span>
+              </h1>
+
+              <p className="mt-4 max-w-lg text-base text-slate-400 sm:text-lg">
+                {config?.tagline ??
+                  'Recargas de juegos y gift cards para Latinoamérica, con pago verificado y entrega digital.'}
+              </p>
+
+              <div className="mt-7 flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  data-keep-white="true"
+                  onClick={() => {
+                    document.getElementById('juegos')?.scrollIntoView({ behavior: 'smooth' });
+                  }}
+                  className="group inline-flex h-14 items-center gap-2.5 rounded-2xl bg-brand-gradient px-7 text-base font-black text-white shadow-glow transition active:scale-[0.98]"
+                >
+                  Ver catálogo
+                  <ArrowRight
+                    className="h-5 w-5 transition-transform group-hover:translate-x-1"
+                    aria-hidden
+                  />
+                </button>
+
+                {config && (
+                  <div className="hero-rate-card inline-flex h-14 items-center gap-2.5 rounded-2xl border border-base-600 bg-base-800/70 px-5 backdrop-blur">
+                    <Wallet2 className="h-5 w-5 text-emerald-400" aria-hidden />
+                    <div className="leading-tight">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                        Tasa del día
+                      </p>
+                      <p className="text-sm font-bold tabular text-white">
+                        <CountUp value={config.rate} format={(value) => formatBs(value)} />
+                      </p>
+                    </div>
+                  </div>
+                )}
               </div>
-            )}
+            </motion.div>
           </div>
-        </motion.div>
+        </div>
+      </div>
 
-        <div className="mt-12 grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <div className="relative mx-auto max-w-6xl px-4 pb-10 pt-6 sm:pt-8">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           {[
             {
               icon: Clock,

@@ -49,6 +49,7 @@ export function ProductCard({ product, game, currencyIcon, className }: ProductC
         <span className="absolute right-0 top-3 flex flex-col items-end gap-1">
           {displayBadge && (
             <span
+              data-keep-white="true"
               className="rounded-l-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white"
               style={{ backgroundColor: accent }}
             >
@@ -56,7 +57,7 @@ export function ProductCard({ product, game, currencyIcon, className }: ProductC
             </span>
           )}
           {product.featured && (
-            <span className="flex items-center gap-0.5 rounded-l-full bg-amber-400 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-base-900">
+            <span className="flex items-center gap-0.5 rounded-l-full bg-amber-400 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-slate-950">
               <Star className="h-2.5 w-2.5 fill-current" aria-hidden />
               Destacado
             </span>

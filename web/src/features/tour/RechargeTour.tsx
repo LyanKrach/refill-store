@@ -428,7 +428,10 @@ function TourOverlay({ direction }: { direction: { current: 1 | -1 } }) {
             aria-hidden
           >
             {/* Pulso sutil en el borde del contenedor activo en lugar del emoji gigante */}
-            <span className="absolute -top-2.5 right-3 inline-flex items-center gap-1.5 rounded-full border border-rose-400/50 bg-rose-600/95 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white shadow-[0_0_12px_rgba(244,63,94,0.6)]">
+            <span
+              data-surface="dark"
+              className="absolute -top-2.5 right-3 inline-flex items-center gap-1.5 rounded-full border border-rose-400/50 bg-rose-600/95 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white shadow-[0_0_12px_rgba(244,63,94,0.6)]"
+            >
               <span className="relative flex h-1.5 w-1.5">
                 <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-white opacity-80" />
                 <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-white" />
@@ -443,6 +446,7 @@ function TourOverlay({ direction }: { direction: { current: 1 | -1 } }) {
 
       <div
         ref={cardRef}
+        data-surface="dark"
         role="region"
         aria-label="Guía para recargar"
         className={cn(
