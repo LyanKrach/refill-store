@@ -14,7 +14,8 @@ export interface EnrichedFreeFireProfile {
   likes: number;
   rank: number | null;
   rankPoints: number | null;
-  csRank: number | null;
+  csRank?: number | null;
+  csRankingPoints?: number | null;
   primeLevel: number | null;
   avatarId: number | null;
   avatarUrl: string | null;
@@ -80,6 +81,8 @@ export async function fetchEnrichedFreeFireProfile(
 
     return {
       ...data.profile,
+      csRank: data.profile.csRank ?? null,
+      csRankingPoints: data.profile.csRankingPoints ?? null,
       ownedLevelUpTiers: normalizeLevelUpTierList(data.profile.ownedLevelUpTiers),
     };
   } catch {

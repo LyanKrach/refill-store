@@ -1,5 +1,11 @@
 // refill-store/web/src/components/PlayerProfileCard.tsx
 import React, { useEffect, useState } from 'react';
+import {
+  RANK_TIER_STYLES,
+  decodeBrRank,
+  decodeDeRank,
+} from '../lib/freeFireRanks';
+import { FreeFireRankEmblem } from './FreeFireRankEmblem';
 
 export interface EnrichedFreeFireProfile {
   uid: string;
@@ -11,6 +17,7 @@ export interface EnrichedFreeFireProfile {
   rank: number | null;
   rankPoints: number | null;
   csRank: number | null;
+  csRankingPoints?: number | null;
   primeLevel: number | null;
   avatarId: number | null;
   avatarUrl: string | null;
@@ -134,9 +141,8 @@ export const PlayerProfileCard: React.FC<PlayerProfileCardProps> = ({
   const formattedLikes = profile.likes > 0
     ? profile.likes.toLocaleString('es-VE')
     : null;
-  const formattedRankPoints = profile.rankPoints && profile.rankPoints > 0
-    ? profile.rankPoints.toLocaleString('es-VE')
-    : null;
+  const brRank = decodeBrRank(profile.rank, profile.rankPoints);
+  const deRank = decodeDeRank(profile.csRank, profile.csRankingPoints);
 
   return (
     <div
@@ -218,10 +224,22 @@ export const PlayerProfileCard: React.FC<PlayerProfileCardProps> = ({
                 👑 Prime {profile.primeLevel}
               </span>
             )}
-            {profile.rank && (
-              <span className="rounded-md border border-neon-red/30 bg-neon-red/10 px-2 py-0.5 font-semibold text-brand-soft">
-                🏆 Rango {profile.rank}
-                {formattedRankPoints ? ` · ${formattedRankPoints} pts` : ''}
+            {brRank && (
+              <span
+                title={brRank.tooltip}
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-semibold ${RANK_TIER_STYLES[brRank.tier].pillClassName}`}
+              >
+                <FreeFireRankEmblem tier={brRank.tier} mode="br" />
+                <span>{brRank.shortBadgeLabel}</span>
+              </span>
+            )}
+            {deRank && (
+              <span
+                title={deRank.tooltip}
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-semibold ${RANK_TIER_STYLES[deRank.tier].pillClassName}`}
+              >
+                <FreeFireRankEmblem tier={deRank.tier} mode="de" />
+                <span>{deRank.shortBadgeLabel}</span>
               </span>
             )}
             {formattedLikes && (
