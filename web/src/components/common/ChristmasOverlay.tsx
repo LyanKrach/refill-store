@@ -77,7 +77,7 @@ export function useChristmasFx() {
 export function SantaHatIcon({ className }: { className?: string }) {
   return (
     <svg
-      viewBox="0 0 24 24"
+      viewBox="2.5 4 19.5 16"
       fill="none"
       aria-hidden="true"
       className={className}
