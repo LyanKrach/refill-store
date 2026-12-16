@@ -65,7 +65,7 @@ function Logo() {
       <span className="relative inline-flex shrink-0">
         <BrandMark size={36} />
         {christmasOn && (
-          <SantaHatIcon className="pointer-events-none absolute left-[1px] -top-[5px] h-[18px] w-[22px] -rotate-[22deg] drop-shadow-sm" />
+          <SantaHatIcon className="pointer-events-none absolute left-0 -top-[7px] h-[14px] w-[17px] -rotate-[22deg] drop-shadow-sm" />
         )}
       </span>
       <span className="font-display text-lg font-bold leading-none text-white">

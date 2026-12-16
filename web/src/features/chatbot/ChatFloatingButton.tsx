@@ -61,7 +61,7 @@ export function ChatFloatingButton({ onClick }: ChatFloatingButtonProps) {
       {/* Botón principal */}
       <div className="relative">
         {christmasOn && (
-          <SantaHatIcon className="pointer-events-none absolute left-0.5 -top-2 z-10 h-[22px] w-[26px] -rotate-[20deg] drop-shadow-sm md:left-1 md:h-6 md:w-7" />
+          <SantaHatIcon className="pointer-events-none absolute left-[3px] -top-[4px] z-10 h-[16px] w-[19px] -rotate-[22deg] drop-shadow-sm md:left-[4px] md:-top-[4px] md:h-[17px] md:w-[20px]" />
         )}
         <button
           type="button"
