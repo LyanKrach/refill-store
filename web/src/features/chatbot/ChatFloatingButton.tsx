@@ -3,7 +3,6 @@ import { MessageCircle } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { useDualBotConfig } from './useChatbotConfig';
 import { useRechargeTour } from '@/features/tour/useRechargeTour';
-import { SantaHatIcon, useChristmasFx } from '@/components/common/ChristmasOverlay';
 import { cn } from '@/lib/utils';
 
 interface ChatFloatingButtonProps {
@@ -17,7 +16,6 @@ interface ChatFloatingButtonProps {
 export function ChatFloatingButton({ onClick }: ChatFloatingButtonProps) {
   const dualConfig = useDualBotConfig();
   const { active: isTutorialActive } = useRechargeTour();
-  const { enabled: christmasOn } = useChristmasFx();
   const profile = dualConfig.chatbot.enabled ? dualConfig.chatbot : dualConfig.supportBot;
   
   const [windowSize, setWindowSize] = useState({ width: window.innerWidth, height: window.innerHeight });
@@ -42,7 +40,7 @@ export function ChatFloatingButton({ onClick }: ChatFloatingButtonProps) {
       // z-40 allows modals (z-50) and ChatWindow (z-[60]) to cover it, but floats over standard elements.
       // We set bottom-24 (6rem) for desktop to ensure it's above WhatsApp button if present.
       className={cn(
-        'fixed right-4 bottom-[calc(6rem+env(safe-area-inset-bottom))] z-40 flex cursor-grab flex-col items-end gap-3 active:cursor-grabbing md:bottom-24 md:right-6',
+        'fixed right-4 bottom-[calc(6rem+env(safe-area-inset-bottom))] z-40 flex cursor-grab flex-col items-end gap-2.5 active:cursor-grabbing md:bottom-24 md:right-6',
         isTutorialActive && 'pointer-events-none hidden opacity-0'
       )}
     >
@@ -59,23 +57,18 @@ export function ChatFloatingButton({ onClick }: ChatFloatingButtonProps) {
       </div>
 
       {/* Botón principal */}
-      <div className="relative">
-        {christmasOn && (
-          <SantaHatIcon className="pointer-events-none absolute left-[9px] -top-[5px] z-10 h-[13px] w-[16px] -rotate-[12deg] drop-shadow-sm md:left-[10px] md:-top-[5px] md:h-[14px] md:w-[17px]" />
+      <button
+        type="button"
+        onClick={onClick}
+        aria-label={`Abrir ${profile.name}`}
+        className="flex h-12 w-12 items-center justify-center overflow-hidden rounded-full bg-emerald-600 text-white shadow-lg shadow-black/40 transition-transform duration-300 hover:scale-105 hover:bg-emerald-500 md:h-14 md:w-14"
+      >
+        {profile.avatarUrl ? (
+          <img src={profile.avatarUrl} alt="" className="pointer-events-none h-full w-full object-cover" />
+        ) : (
+          <MessageCircle className="pointer-events-none h-6 w-6" aria-hidden />
         )}
-        <button
-          type="button"
-          onClick={onClick}
-          aria-label={`Abrir ${profile.name}`}
-          className="flex h-12 w-12 items-center justify-center overflow-hidden rounded-full bg-emerald-600 text-white shadow-lg shadow-black/40 transition-transform duration-300 hover:scale-105 hover:bg-emerald-500 md:h-14 md:w-14"
-        >
-          {profile.avatarUrl ? (
-            <img src={profile.avatarUrl} alt="" className="pointer-events-none h-full w-full object-cover" />
-          ) : (
-            <MessageCircle className="pointer-events-none h-6 w-6" aria-hidden />
-          )}
-        </button>
-      </div>
+      </button>
     </motion.div>
   );
 }
