@@ -42,7 +42,7 @@ export function ChatFloatingButton({ onClick }: ChatFloatingButtonProps) {
       // z-40 allows modals (z-50) and ChatWindow (z-[60]) to cover it, but floats over standard elements.
       // We set bottom-24 (6rem) for desktop to ensure it's above WhatsApp button if present.
       className={cn(
-        'fixed right-4 bottom-[calc(6rem+env(safe-area-inset-bottom))] z-40 flex cursor-grab flex-col items-end gap-2.5 active:cursor-grabbing md:bottom-24 md:right-6',
+        'fixed right-4 bottom-[calc(6rem+env(safe-area-inset-bottom))] z-40 flex cursor-grab flex-col items-end gap-3 active:cursor-grabbing md:bottom-24 md:right-6',
         isTutorialActive && 'pointer-events-none hidden opacity-0'
       )}
     >
@@ -61,7 +61,7 @@ export function ChatFloatingButton({ onClick }: ChatFloatingButtonProps) {
       {/* Botón principal */}
       <div className="relative">
         {christmasOn && (
-          <SantaHatIcon className="pointer-events-none absolute left-[3px] -top-[4px] z-10 h-[16px] w-[19px] -rotate-[22deg] drop-shadow-sm md:left-[4px] md:-top-[4px] md:h-[17px] md:w-[20px]" />
+          <SantaHatIcon className="pointer-events-none absolute left-[9px] -top-[5px] z-10 h-[13px] w-[16px] -rotate-[12deg] drop-shadow-sm md:left-[10px] md:-top-[5px] md:h-[14px] md:w-[17px]" />
         )}
         <button
           type="button"
