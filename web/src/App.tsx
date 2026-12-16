@@ -4,6 +4,7 @@ import { AdminLayout } from '@/components/layout/AdminLayout';
 import { RechargeTourProvider } from '@/features/tour/RechargeTour';
 import { RequireAdmin, RequireAuth, RequireStaff, ScrollToTop } from '@/components/common/Guards';
 import { MaintenanceScreen } from '@/components/common/MaintenanceScreen';
+import { ChristmasOverlay } from '@/components/common/ChristmasOverlay';
 import { FullPageLoader } from '@/components/ui/Feedback';
 import { useAuth } from '@/providers/AuthProvider';
 import { useConfig } from '@/providers/ConfigProvider';
@@ -87,6 +88,7 @@ export function App() {
     <BrowserRouter>
       <RechargeTourProvider>
       <ScrollToTop />
+      <ChristmasOverlay />
 
       <Routes>
         {/* Acción que llega por correo: no debe depender de que haya una sesión abierta. */}

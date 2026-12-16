@@ -721,3 +721,34 @@
 [data-theme='light'] .bg-emerald-400.animate-ping {
   background-color: #10b981;
 }
+
+@keyframes christmas-twinkle {
+  0%,
+  100% {
+    opacity: 0.45;
+    filter: brightness(0.9);
+    transform: scale(0.94);
+  }
+  50% {
+    opacity: 1;
+    filter: brightness(1.25);
+    transform: scale(1.06);
+  }
+}
+
+.christmas-bulb {
+  animation: christmas-twinkle 2.8s ease-in-out infinite;
+  will-change: opacity, transform;
+}
+
+[data-theme='light'] .christmas-bulb-ice {
+  background-color: #38bdf8 !important;
+  box-shadow: 0 0 6px rgba(56, 189, 248, 0.75) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .christmas-bulb {
+    animation: none !important;
+    opacity: 0.9;
+  }
+}

@@ -28,6 +28,7 @@ import {
   ChevronRight,
   Volume2,
   VolumeX,
+  Snowflake,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import toast from 'react-hot-toast';
@@ -35,6 +36,7 @@ import { authErrorMessage, useAuth } from '@/providers/AuthProvider';
 import { useConfig } from '@/providers/ConfigProvider';
 import { useTheme } from '@/context/ThemeContext';
 import { BrandMark, BrandLockup } from '@/components/common/Brand';
+import { SantaHatIcon, useChristmasFx } from '@/components/common/ChristmasOverlay';
 import { ROUTES } from '@/lib/constants';
 import { cn, initials, isImageUrl } from '@/lib/utils';
 import { captureCreatorCodeFromUrl } from '@/lib/creatorCode';
@@ -56,9 +58,16 @@ import {
 } from '@/lib/uiSounds';
 
 function Logo() {
+  const { enabled: christmasOn } = useChristmasFx();
+
   return (
     <Link to={ROUTES.home} className="flex items-center gap-2.5" aria-label="Refill Store">
-      <BrandMark size={36} />
+      <span className="relative inline-flex shrink-0">
+        <BrandMark size={36} />
+        {christmasOn && (
+          <SantaHatIcon className="pointer-events-none absolute -left-1.5 -top-2.5 h-5 w-5 -rotate-12 drop-shadow-sm" />
+        )}
+      </span>
       <span className="font-display text-lg font-bold leading-none text-white">
         Refill<span className="gradient-text">Store</span>
       </span>
@@ -82,6 +91,7 @@ function Header({ onOpenMenu }: { onOpenMenu: () => void }) {
   const { user, me, isStaff } = useAuth();
   const tour = useRechargeTour();
   const [soundOn, setSoundOn] = useState(() => isUiSoundEnabled());
+  const { enabled: christmasOn, toggle: toggleChristmas } = useChristmasFx();
 
   // El AudioContext sólo se crea tras la primera interacción del usuario
   // (política de autoplay de los navegadores).
@@ -100,6 +110,11 @@ function Header({ onOpenMenu }: { onOpenMenu: () => void }) {
     setUiSoundEnabled(next);
     setSoundOn(next);
     if (next) playUiPop();
+  };
+
+  const handleToggleChristmas = () => {
+    toggleChristmas();
+    if (soundOn) playUiPop();
   };
 
   return (
@@ -128,6 +143,20 @@ function Header({ onOpenMenu }: { onOpenMenu: () => void }) {
             title={soundOn ? 'Silenciar sonidos' : 'Activar sonidos'}
           >
             {soundOn ? <Volume2 className="h-5 w-5" aria-hidden /> : <VolumeX className="h-5 w-5" aria-hidden />}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleToggleChristmas}
+            className={cn(
+              'flex h-9 w-9 items-center justify-center rounded-xl transition hover:bg-base-700',
+              christmasOn ? 'text-sky-300 hover:text-sky-200' : 'text-slate-400 hover:text-white'
+            )}
+            aria-label={christmasOn ? 'Desactivar efecto navideño' : 'Activar efecto navideño'}
+            aria-pressed={christmasOn}
+            title={christmasOn ? 'Desactivar efecto navideño' : 'Activar efecto navideño'}
+          >
+            <Snowflake className="h-5 w-5" aria-hidden />
           </button>
 
           <RateChip />

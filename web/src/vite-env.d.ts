@@ -10,6 +10,7 @@ interface ImportMetaEnv {
   readonly VITE_FIREBASE_MEASUREMENT_ID: string;
   readonly VITE_API_BASE_URL: string;
   readonly VITE_USE_EMULATORS: string;
+  readonly VITE_CHRISTMAS_MODE?: string;
 }
 
 interface ImportMeta {

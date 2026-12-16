@@ -3,6 +3,7 @@ import { MessageCircle } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { useDualBotConfig } from './useChatbotConfig';
 import { useRechargeTour } from '@/features/tour/useRechargeTour';
+import { SantaHatIcon, useChristmasFx } from '@/components/common/ChristmasOverlay';
 import { cn } from '@/lib/utils';
 
 interface ChatFloatingButtonProps {
@@ -16,6 +17,7 @@ interface ChatFloatingButtonProps {
 export function ChatFloatingButton({ onClick }: ChatFloatingButtonProps) {
   const dualConfig = useDualBotConfig();
   const { active: isTutorialActive } = useRechargeTour();
+  const { enabled: christmasOn } = useChristmasFx();
   const profile = dualConfig.chatbot.enabled ? dualConfig.chatbot : dualConfig.supportBot;
   
   const [windowSize, setWindowSize] = useState({ width: window.innerWidth, height: window.innerHeight });
@@ -57,18 +59,23 @@ export function ChatFloatingButton({ onClick }: ChatFloatingButtonProps) {
       </div>
 
       {/* Botón principal */}
-      <button
-        type="button"
-        onClick={onClick}
-        aria-label={`Abrir ${profile.name}`}
-        className="flex h-12 w-12 items-center justify-center overflow-hidden rounded-full bg-emerald-600 text-white shadow-lg shadow-black/40 transition-transform duration-300 hover:scale-105 hover:bg-emerald-500 md:h-14 md:w-14"
-      >
-        {profile.avatarUrl ? (
-          <img src={profile.avatarUrl} alt="" className="pointer-events-none h-full w-full object-cover" />
-        ) : (
-          <MessageCircle className="pointer-events-none h-6 w-6" aria-hidden />
+      <div className="relative">
+        {christmasOn && (
+          <SantaHatIcon className="pointer-events-none absolute -left-1.5 -top-2.5 z-10 h-5 w-5 -rotate-12 drop-shadow-sm" />
         )}
-      </button>
+        <button
+          type="button"
+          onClick={onClick}
+          aria-label={`Abrir ${profile.name}`}
+          className="flex h-12 w-12 items-center justify-center overflow-hidden rounded-full bg-emerald-600 text-white shadow-lg shadow-black/40 transition-transform duration-300 hover:scale-105 hover:bg-emerald-500 md:h-14 md:w-14"
+        >
+          {profile.avatarUrl ? (
+            <img src={profile.avatarUrl} alt="" className="pointer-events-none h-full w-full object-cover" />
+          ) : (
+            <MessageCircle className="pointer-events-none h-6 w-6" aria-hidden />
+          )}
+        </button>
+      </div>
     </motion.div>
   );
 }
