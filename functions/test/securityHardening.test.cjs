@@ -453,11 +453,13 @@ const {
   hasEmailPlusAlias,
   canonicalizeEmail,
   normalizeReference,
+  cleanReferenceInput,
   buildReferenceLookupVariants,
 } = require('../lib/lib/ids.js');
 const { createIpBlocklistMiddleware, invalidateIpBlocklistCache, matchesBlockedEntry } = require('../lib/middleware/ipBlocklist.js');
 const { signatureIsValid } = require('../lib/routes/webhooks.routes.js');
 const ordersService = require('../lib/services/orders.js');
+const { invalidateConfigCache } = require('../lib/services/settings.js');
 const usersService = require('../lib/services/users.js');
 const registrationRequestsService = require('../lib/services/registrationRequests.js');
 
@@ -1918,5 +1920,91 @@ test('Security hardening suite', async (t) => {
       });
       assert.equal(sync.status, 401);
     });
+  });
+
+  await t.test('25. verifyPayment: valida longitud preservando ceros a la izquierda ("09804", "00009804" vs "1234") y canoniza al comparar', async () => {
+    seedCheckoutConfig();
+    store.set('config/app', {
+      ...store.get('config/app'),
+      checkout: {
+        maxVerifyAttempts: 5,
+        referenceMinLength: 5,
+        referenceMaxLength: 20,
+        orderExpiryMinutes: 20,
+      },
+    });
+    invalidateConfigCache();
+
+    assert.equal(cleanReferenceInput('09804'), '09804');
+    assert.equal(cleanReferenceInput('Ref. 0000-9804'), '00009804');
+    assert.equal(normalizeReference('09804'), '9804');
+    assert.equal(normalizeReference('00009804'), '9804');
+
+    seedVerifyOrder('ord-lead0-5', { uid: 'u-lead0-1', code: 'RF-LEAD05' });
+    seedVerifyOrder('ord-lead0-8', { uid: 'u-lead0-2', code: 'RF-LEAD08' });
+    seedVerifyOrder('ord-lead0-short', { uid: 'u-lead0-3', code: 'RF-SHORT4' });
+
+    const seenBankRefs = [];
+    pabiloMockFn = async (input) => {
+      seenBankRefs.push(input.bankReference);
+      return {
+        isNew: true,
+        found: true,
+        reportedAmount: 100,
+        amountVerifiedByProvider: true,
+        reportedDate: '2026-12-17',
+        message: 'OK',
+        raw: { data: { user_bank_payment: { id: Number(input.bankReference) + 1000, reference: input.bankReference, amount: 100 } } },
+        httpStatus: 200,
+      };
+    };
+
+    // "09804" tiene 5 dígitos: pasa validación y envía la forma canonizada "9804" a Pabilo
+    const res5 = await ordersService.verifyPayment(
+      { uid: 'u-lead0-1', email: 'buyer1@gmail.com', isStaff: false, isAdmin: false },
+      'ord-lead0-5',
+      '09804',
+      '190.1.2.3'
+    );
+    assert.equal(res5.verified, true);
+    assert.deepEqual(seenBankRefs, ['9804']);
+
+    // "00009804" (8 dígitos) pasa validación de longitud y comparte lock canónico con "09804" -> bloqueada como duplicada
+    await assert.rejects(
+      () =>
+        ordersService.verifyPayment(
+          { uid: 'u-lead0-2', email: 'buyer2@gmail.com', isStaff: false, isAdmin: false },
+          'ord-lead0-8',
+          '00009804',
+          '190.1.2.3'
+        ),
+      (err) => err && err.code === 'payment_rejected' && /RF-LEAD05/.test(err.message)
+    );
+
+    // "00009805" (8 dígitos sin uso previo) pasa validación de longitud y verifica en Pabilo
+    seedVerifyOrder('ord-lead0-8-ok', { uid: 'u-lead0-4', code: 'RF-LEAD8OK' });
+    const res8 = await ordersService.verifyPayment(
+      { uid: 'u-lead0-4', email: 'buyer4@gmail.com', isStaff: false, isAdmin: false },
+      'ord-lead0-8-ok',
+      '00009805',
+      '190.1.2.3'
+    );
+    assert.equal(res8.verified, true);
+    assert.deepEqual(seenBankRefs, ['9804', '9805']);
+
+    // "1234" (4 dígitos) sigue siendo rechazada por longitud mínima 5
+    await assert.rejects(
+      () =>
+        ordersService.verifyPayment(
+          { uid: 'u-lead0-3', email: 'buyer3@gmail.com', isStaff: false, isAdmin: false },
+          'ord-lead0-short',
+          '1234',
+          '190.1.2.3'
+        ),
+      (err) =>
+        err &&
+        err.code === 'invalid_argument' &&
+        err.message === 'El código de pago debe tener entre 5 y 20 caracteres.'
+    );
   });
 });

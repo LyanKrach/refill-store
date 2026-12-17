@@ -8,7 +8,7 @@
 import { GoogleGenAI } from '@google/genai';
 import { GEMINI_API_KEY, geminiVisionModel } from '../config/env';
 import { invalidArgument, providerError } from '../lib/errors';
-import { normalizeReference } from '../lib/ids';
+import { cleanReferenceInput } from '../lib/ids';
 import { log } from '../lib/logger';
 
 export const SUPPORTED_PROOF_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
@@ -182,7 +182,7 @@ export function parsePaymentProofResponse(raw: string): PaymentProofExtraction {
 
     const reference =
       typeof parsed.reference === 'string' || typeof parsed.reference === 'number'
-        ? normalizeReference(String(parsed.reference), false)
+        ? cleanReferenceInput(String(parsed.reference), false)
         : '';
     const amount = normalizeExtractedAmount(parsed.amount);
     const bank =

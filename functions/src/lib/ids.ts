@@ -49,14 +49,24 @@ export function generateToken(bytes = 24): string {
 }
 
 /**
+ * Limpia una referencia ingresada por el cliente preservando ceros a la izquierda:
+ * sólo dígitos (o alfanumérico en mayúsculas si `allowLetters` es true).
+ * Úsala para validar la longitud ingresada antes de canonizar con `normalizeReference`.
+ */
+export function cleanReferenceInput(raw: string, allowLetters = false): string {
+  if (allowLetters) return raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return raw.replace(/\D/g, '');
+}
+
+/**
  * Normaliza una referencia bancaria: sólo dígitos y sin ceros a la izquierda
  * (para que `"0000123456"` y `"123456"` colisionen en la misma clave canónica).
  * Los clientes suelen pegarla con espacios, guiones o el prefijo "Ref.".
  */
 export function normalizeReference(raw: string, allowLetters = false): string {
-  if (allowLetters) return raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
-  const digits = raw.replace(/\D/g, '');
-  return digits.replace(/^0+(?=\d)/, '');
+  const cleaned = cleanReferenceInput(raw, allowLetters);
+  if (allowLetters) return cleaned;
+  return cleaned.replace(/^0+(?=\d)/, '');
 }
 
 /**
