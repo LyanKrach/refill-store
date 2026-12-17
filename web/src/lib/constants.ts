@@ -7,6 +7,7 @@ export const ROUTES = {
   home: '/',
   family: (family: 'topup' | 'gift_card' | 'game_key') => `/familia/${family}`,
   ai: '/ia',
+  telegramPremium: '/telegram-premium',
   game: (slug: string) => `/juego/${slug}`,
   checkout: (productId: string) => `/comprar/${productId}`,
   order: (orderId: string) => `/orden/${orderId}`,

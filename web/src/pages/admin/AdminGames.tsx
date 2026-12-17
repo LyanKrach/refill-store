@@ -180,7 +180,7 @@ function toForm(game: Game): GameFormState {
 }
 
 export function AdminGames() {
-  useDocumentTitle('Panel · Juegos');
+  useDocumentTitle('Panel · Catálogo');
   const { isAdmin } = useAuth();
 
   const games = useAdminGames();
@@ -285,7 +285,7 @@ export function AdminGames() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold">Juegos</h1>
+          <h1 className="text-2xl font-bold">Catálogo</h1>
           <p className="text-sm text-slate-400">
             Identificadores del proveedor y validación del ID de jugador
           </p>

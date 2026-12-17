@@ -36,7 +36,7 @@ export interface AiPreviewProduct {
 export const AI_PREVIEW_PRODUCTS: readonly AiPreviewProduct[] = [
   {
     id: 'chatgpt-plus',
-    name: 'ChatGPT Plus',
+    name: 'ChatGPT AI',
     tagline: 'Asistente IA · OpenAI',
     icon: 'bot',
     logoSrc: '/icons-ia/openai.svg',
@@ -45,7 +45,7 @@ export const AI_PREVIEW_PRODUCTS: readonly AiPreviewProduct[] = [
   },
   {
     id: 'gemini-pro',
-    name: 'Gemini Pro',
+    name: 'Gemini AI',
     tagline: 'IA multimodal · Google',
     icon: 'sparkles',
     logoSrc: '/icons-ia/googlegemini.svg',
@@ -54,8 +54,8 @@ export const AI_PREVIEW_PRODUCTS: readonly AiPreviewProduct[] = [
   },
   {
     id: 'claude-api',
-    name: 'Claude API',
-    tagline: 'Créditos y API · Anthropic',
+    name: 'Claude AI',
+    tagline: 'Asistente y API · Anthropic',
     icon: 'cpu',
     logoSrc: '/icons-ia/claude.svg',
     backgroundSrc: '/icons-ia/fondo-claude.jpg',
@@ -70,17 +70,8 @@ export const AI_PREVIEW_PRODUCTS: readonly AiPreviewProduct[] = [
     accent: '#EF4444',
   },
   {
-    id: 'telegram-premium',
-    name: 'Telegram Premium',
-    tagline: 'Suscripción digital · Telegram',
-    icon: 'send',
-    logoSrc: '/icons-ia/telegram.svg',
-    backgroundSrc: '/icons-ia/fondo-telegram.jpg',
-    accent: '#F03030',
-  },
-  {
     id: 'muse',
-    name: 'Muse',
+    name: 'Muse AI',
     tagline: 'Plataforma creativa · IA',
     icon: 'sparkles',
     logoSrc: '/icons-ia/muse.svg',
@@ -88,3 +79,19 @@ export const AI_PREVIEW_PRODUCTS: readonly AiPreviewProduct[] = [
     accent: '#E11D48',
   },
 ];
+
+/**
+ * Configuración independiente de Telegram Premium.
+ * Se mantiene fuera de la sección IA para activarla cuando los planes estén listos.
+ */
+export const TELEGRAM_PREMIUM_COMING_SOON = true;
+
+export const TELEGRAM_PREMIUM_META = {
+  label: 'Telegram Premium',
+  badge: 'Próximamente',
+  tagline: 'Suscripción digital · Telegram',
+  notice:
+    'Pronto se habilitarán los planes de Telegram Premium en Refill Store. Estamos preparando las opciones para que puedas activarlos en minutos.',
+  logoSrc: '/icons-ia/telegram.svg',
+  backgroundSrc: '/icons-ia/fondo-telegram.jpg',
+} as const;

@@ -39,7 +39,12 @@ import { useTheme } from '@/context/ThemeContext';
 import { BrandMark, BrandLockup } from '@/components/common/Brand';
 import { SantaHatIcon, useChristmasFx } from '@/components/common/ChristmasOverlay';
 import { ROUTES } from '@/lib/constants';
-import { AI_SECTION_COMING_SOON, AI_SECTION_META } from '@/config/aiPreview';
+import {
+  AI_SECTION_COMING_SOON,
+  AI_SECTION_META,
+  TELEGRAM_PREMIUM_COMING_SOON,
+  TELEGRAM_PREMIUM_META,
+} from '@/config/aiPreview';
 import { cn, initials, isImageUrl } from '@/lib/utils';
 import { captureCreatorCodeFromUrl } from '@/lib/creatorCode';
 import { StoreModals } from '@/components/common/StoreModals';
@@ -388,6 +393,33 @@ function AccountDrawer({ open, onClose }: { open: boolean; onClose: () => void }
         )}
 
         <nav className="flex-1 overflow-y-auto p-3">
+          <NavLink
+            to={ROUTES.telegramPremium}
+            onClick={onClose}
+            title={TELEGRAM_PREMIUM_COMING_SOON ? 'Próximamente' : undefined}
+            className={({ isActive }) =>
+              cn(
+                'mb-3 flex items-center gap-3 rounded-xl border px-3 py-2.5 text-sm font-medium transition',
+                isActive
+                  ? 'border-neon-red bg-neon-red/15 text-white'
+                  : 'border-base-600 bg-base-800/70 text-slate-300 hover:border-neon-red/50 hover:text-white'
+              )
+            }
+          >
+            <span className="flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-md bg-[#229ED9]/15 p-0.5">
+              <img
+                src={TELEGRAM_PREMIUM_META.logoSrc}
+                alt=""
+                aria-hidden="true"
+                className="h-full w-full object-contain"
+              />
+            </span>
+            <span className="min-w-0 flex-1 truncate">{TELEGRAM_PREMIUM_META.label}</span>
+            {TELEGRAM_PREMIUM_COMING_SOON && (
+              <Lock className="h-3 w-3 shrink-0 text-neon-crimson" aria-hidden />
+            )}
+          </NavLink>
+
           {user ? (
             <ul className="space-y-1">
               {links.map((link) => (
