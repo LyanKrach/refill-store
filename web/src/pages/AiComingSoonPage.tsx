@@ -30,8 +30,8 @@ export function AiComingSoonPage() {
           <ArrowLeft className="h-4 w-4" aria-hidden /> Volver al inicio
         </Link>
 
-        <header className="mb-6">
-          <div className="mb-4 flex items-center gap-3.5">
+        <header className="mb-5 sm:mb-6">
+          <div className="flex items-start gap-3.5 sm:items-center">
             <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-neon-red/15 text-neon-crimson">
               <Sparkles className="h-6 w-6" aria-hidden />
             </span>
@@ -49,18 +49,10 @@ export function AiComingSoonPage() {
               <p className="mt-1 text-sm text-slate-400">{AI_SECTION_META.subtitle}</p>
             </div>
           </div>
-
-          <div className="overflow-hidden rounded-2xl border border-base-600 bg-base-800 shadow-glow">
-            <img
-              src={AI_SECTION_META.bannerSrc}
-              alt="IA — Próximamente en Refill Store: ChatGPT, Gemini, Claude, Telegram Premium y más"
-              className="block h-auto w-full"
-            />
-          </div>
         </header>
 
         {AI_SECTION_COMING_SOON && (
-          <div className="neon-card mb-8 flex items-start gap-3 border-neon-red/30 p-4 sm:p-5">
+          <div className="neon-card mb-6 flex items-start gap-3 border-neon-red/30 p-4 sm:mb-8 sm:p-5">
             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-neon-red/15 text-neon-crimson">
               <Clock className="h-4 w-4" aria-hidden />
             </span>
