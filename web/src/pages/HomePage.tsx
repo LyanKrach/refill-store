@@ -3,12 +3,8 @@ import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
   ArrowRight,
-  Bot,
   ChevronRight,
   Clock,
-  Cpu,
-  Film,
-  Send,
   ShieldCheck,
   Sparkles,
   Wallet2,
@@ -17,7 +13,6 @@ import {
   KeyRound,
   MapPin,
   Zap,
-  type LucideIcon,
 } from 'lucide-react';
 import { useCatalog } from '@/hooks/useCatalog';
 import { useConfig } from '@/providers/ConfigProvider';
@@ -38,17 +33,8 @@ import {
   AI_PREVIEW_PRODUCTS,
   AI_SECTION_COMING_SOON,
   AI_SECTION_META,
-  type AiPreviewIconKey,
 } from '@/config/aiPreview';
 import type { Game } from '@/types/models';
-
-const AI_PREVIEW_ICONS: Record<AiPreviewIconKey, LucideIcon> = {
-  bot: Bot,
-  sparkles: Sparkles,
-  cpu: Cpu,
-  film: Film,
-  send: Send,
-};
 
 /** Tarjeta grande de juego, con la portada o un degradado del color propio. */
 export function GameTile({
@@ -497,7 +483,6 @@ export function HomePage() {
 
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-4 lg:grid-cols-3">
             {AI_PREVIEW_PRODUCTS.map((product, index) => {
-              const Icon = AI_PREVIEW_ICONS[product.icon];
               const accentRgb = hexToRgb(product.accent);
 
               return (
@@ -520,30 +505,22 @@ export function HomePage() {
                     }
                   >
                     <div
-                      className="relative h-28 overflow-hidden sm:h-32"
-                      style={{
-                        background: `linear-gradient(135deg, rgba(${accentRgb}, 0.32) 0%, #101019 65%, #07070c 100%)`,
-                      }}
+                      data-surface="dark"
+                      className="relative h-32 overflow-hidden sm:h-40"
                     >
-                      <span
-                        className="absolute inset-x-0 top-0 h-14 animate-scan-line bg-gradient-to-b from-white/25 to-transparent"
-                        aria-hidden
+                      <img
+                        src={product.backgroundSrc}
+                        alt=""
+                        aria-hidden="true"
+                        loading="lazy"
+                        className="h-full w-full object-cover"
                       />
-                      <div className="absolute inset-0 bg-gradient-to-t from-base-800 via-base-800/30 to-transparent" />
-
-                      <div className="relative z-10 flex h-full items-center justify-center">
-                        <span
-                          data-surface="dark"
-                          className="flex h-12 w-12 items-center justify-center rounded-2xl border border-neon-red/40 bg-black/55 text-neon-crimson shadow-glow backdrop-blur transition-transform duration-300 group-hover:scale-110"
-                        >
-                          <Icon className="h-6 w-6" aria-hidden />
-                        </span>
-                      </div>
+                      <div className="absolute inset-0 bg-gradient-to-t from-base-800 via-base-800/40 to-transparent" />
 
                       {AI_SECTION_COMING_SOON && (
                         <span
                           data-surface="dark"
-                          className="absolute right-2 top-2 z-10 inline-flex items-center gap-1 rounded-full border border-neon-red/40 bg-black/70 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white backdrop-blur"
+                          className="absolute right-2.5 top-2.5 z-10 inline-flex items-center gap-1 rounded-full border border-neon-red/40 bg-black/70 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white backdrop-blur"
                         >
                           {AI_SECTION_META.badge}
                         </span>
@@ -553,8 +530,7 @@ export function HomePage() {
                     <div className="flex items-center justify-between gap-2 p-3 sm:p-3.5">
                       <div className="min-w-0 flex-1">
                         <h3
-                          className="card-title line-clamp-2 text-sm font-bold leading-snug text-white"
-                          style={{ color: 'var(--card-title, #ffffff)' }}
+                          className="card-title line-clamp-2 text-sm font-bold leading-snug"
                           title={product.name}
                         >
                           {product.name}
