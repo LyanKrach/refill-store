@@ -102,7 +102,6 @@ export function PlayerIdStep({
 }: PlayerIdStepProps) {
   const { user } = useAuth();
   const [touched, setTouched] = useState(false);
-  const [termsAccepted, setTermsAccepted] = useState(false);
   const [levelUpConfirmed, setLevelUpConfirmed] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [preview, setPreview] = useState<PricePreview | null>(null);
@@ -263,7 +262,7 @@ export function PlayerIdStep({
 
   const handleContinueClick = async () => {
     setTouched(true);
-    if (!isValid || !termsAccepted || levelUpEligibility.blocked || levelUpMissingConfirm) return;
+    if (!isValid || levelUpEligibility.blocked || levelUpMissingConfirm) return;
 
     if (isSupportedVerificationGame(game.id, game.name) && requiresPlayerData) {
       if (currentStatus === 'invalid') {
@@ -656,29 +655,6 @@ export function PlayerIdStep({
         </div>
       )}
 
-      <label className="mb-4 flex cursor-pointer select-none items-start gap-2.5 rounded-xl border border-base-600 bg-base-900/60 px-3 py-2.5 text-xs leading-relaxed text-slate-300">
-        <input
-          type="checkbox"
-          checked={termsAccepted}
-          onChange={(event) => setTermsAccepted(event.target.checked)}
-          className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-base-500 bg-base-800 accent-[#f03030] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neon-red/60"
-        />
-        <span>
-          He leído y acepto los{' '}
-          <Link
-            to={ROUTES.terms}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={(event) => event.stopPropagation()}
-            className="font-semibold text-neon-crimson underline underline-offset-2"
-          >
-            Términos y condiciones
-          </Link>
-          , incluida la política de no reembolso tras el despacho y la responsabilidad sobre el ID,
-          servidor y región del jugador.
-        </span>
-      </label>
-
       {requiresLogin ? (
         <div className="card border-neon-red/30 bg-neon-red/5 text-center">
           <p className="text-sm text-slate-300">
@@ -697,22 +673,36 @@ export function PlayerIdStep({
           </Link>
         </div>
       ) : (
-        <Button
-          size="lg"
-          fullWidth
-          disabled={
-            !isValid ||
-            !termsAccepted ||
-            currentStatus === 'invalid' ||
-            validation.status === 'checking' ||
-            levelUpEligibility.blocked ||
-            levelUpMissingConfirm
-          }
-          loading={submitting || validation.status === 'checking'}
-          onClick={handleContinueClick}
-        >
-          {preview?.amountDueUsd === 0 ? 'Pagar con RefillCoins' : 'Continuar al pago'}
-        </Button>
+        <>
+          <Button
+            size="lg"
+            fullWidth
+            disabled={
+              !isValid ||
+              currentStatus === 'invalid' ||
+              validation.status === 'checking' ||
+              levelUpEligibility.blocked ||
+              levelUpMissingConfirm
+            }
+            loading={submitting || validation.status === 'checking'}
+            onClick={handleContinueClick}
+          >
+            {preview?.amountDueUsd === 0 ? 'Pagar con RefillCoins' : 'Continuar al pago'}
+          </Button>
+          <p className="mt-2.5 text-center text-xs leading-relaxed text-[var(--text-muted)]">
+            Al confirmar tu pago aceptas los{' '}
+            <Link
+              to={ROUTES.terms}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-semibold text-neon-crimson underline underline-offset-2"
+            >
+              Términos y condiciones
+            </Link>
+            , incluida la política de no reembolso tras el despacho y la responsabilidad sobre el ID,
+            servidor y región del jugador.
+          </p>
+        </>
       )}
 
       <Modal

@@ -61,7 +61,6 @@ export function PaymentStep({
   const [detectedBank, setDetectedBank] = useState('');
   const [hasProofDetails, setHasProofDetails] = useState(false);
   const [touched, setTouched] = useState(false);
-  const [termsAccepted, setTermsAccepted] = useState(false);
   const [useCoins, setUseCoins] = useState(false);
   const { display: timeLeft, expired } = useCountdown(data.payment.expiresAt);
 
@@ -225,29 +224,6 @@ export function PaymentStep({
         )}
       </div>
 
-      <label className="flex cursor-pointer select-none items-start gap-2.5 rounded-xl border border-base-600 bg-base-900/60 px-3 py-2.5 text-xs leading-relaxed text-slate-300">
-        <input
-          type="checkbox"
-          checked={termsAccepted}
-          onChange={(event) => setTermsAccepted(event.target.checked)}
-          className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-base-500 bg-base-800 accent-[#f03030] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neon-red/60"
-        />
-        <span>
-          He leído y acepto los{' '}
-          <Link
-            to={ROUTES.terms}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={(event) => event.stopPropagation()}
-            className="font-semibold text-neon-crimson underline underline-offset-2"
-          >
-            Términos y condiciones
-          </Link>
-          , incluida la política de no reembolso tras el despacho y la responsabilidad sobre el ID,
-          servidor y región del jugador.
-        </span>
-      </label>
-
       {/* 2. Cómo pagar. Va aquí, pegado a los datos, y no en el paso anterior:
           es donde el cliente los mira y donde cambia de idea. */}
       {showMethodPicker && (
@@ -340,19 +316,32 @@ export function PaymentStep({
           </dl>
 
           {hasEnoughCoins ? (
-            <Button
-              className="mt-4"
-              size="lg"
-              fullWidth
-              loading={payingWithWallet}
-              disabled={expired || !termsAccepted}
-              onClick={() => {
-                if (termsAccepted) onPayWithWallet();
-              }}
-              leftIcon={!payingWithWallet ? <Coins className="h-4 w-4 text-amber-400" aria-hidden /> : undefined}
-            >
-              {payingWithWallet ? 'Procesando pago…' : `Pagar ${formatRefillCoins(amountUsd)} con RefillCoins`}
-            </Button>
+            <>
+              <Button
+                className="mt-4"
+                size="lg"
+                fullWidth
+                loading={payingWithWallet}
+                disabled={expired}
+                onClick={onPayWithWallet}
+                leftIcon={!payingWithWallet ? <Coins className="h-4 w-4 text-amber-400" aria-hidden /> : undefined}
+              >
+                {payingWithWallet ? 'Procesando pago…' : `Pagar ${formatRefillCoins(amountUsd)} con RefillCoins`}
+              </Button>
+              <p className="mt-2.5 text-center text-xs leading-relaxed text-[var(--text-muted)]">
+                Al confirmar tu pago aceptas los{' '}
+                <Link
+                  to={ROUTES.terms}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-semibold text-neon-crimson underline underline-offset-2"
+                >
+                  Términos y condiciones
+                </Link>
+                , incluida la política de no reembolso tras el despacho y la responsabilidad sobre el
+                ID, servidor y región del jugador.
+              </p>
+            </>
           ) : (
             <div className="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-100">
               <p>
@@ -502,15 +491,29 @@ export function PaymentStep({
           size="lg"
           fullWidth
           loading={verifying}
-          disabled={!isValidReference || expired || !termsAccepted}
+          disabled={!isValidReference || expired}
           onClick={() => {
             setTouched(true);
-            if (isValidReference && termsAccepted) onVerify(reference);
+            if (isValidReference) onVerify(reference);
           }}
           leftIcon={!verifying ? <ShieldCheck className="h-4 w-4" aria-hidden /> : undefined}
         >
           {verifying ? 'Verificando con el banco…' : 'Ya pagué, verificar'}
         </Button>
+
+        <p className="mt-2.5 text-center text-xs leading-relaxed text-[var(--text-muted)]">
+          Al confirmar tu pago aceptas los{' '}
+          <Link
+            to={ROUTES.terms}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-semibold text-neon-crimson underline underline-offset-2"
+          >
+            Términos y condiciones
+          </Link>
+          , incluida la política de no reembolso tras el despacho y la responsabilidad sobre el ID,
+          servidor y región del jugador.
+        </p>
 
         <p className="mt-3 text-center text-xs text-slate-500">
           {isBinancePay
