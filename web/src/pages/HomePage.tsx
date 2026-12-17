@@ -495,7 +495,7 @@ export function HomePage() {
             </Link>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-4 lg:grid-cols-5">
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-4 lg:grid-cols-3">
             {AI_PREVIEW_PRODUCTS.map((product, index) => {
               const Icon = AI_PREVIEW_ICONS[product.icon];
               const accentRgb = hexToRgb(product.accent);

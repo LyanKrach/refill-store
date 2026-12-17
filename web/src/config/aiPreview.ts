@@ -13,6 +13,7 @@ export const AI_SECTION_COMING_SOON = true;
 export const AI_SECTION_META = {
   label: 'IA',
   title: 'Inteligencia Artificial',
+  bannerSrc: '/portada-ia.png',
   navBadge: 'Pronto',
   badge: 'Próximamente',
   subtitle: 'Suscripciones y accesos a las plataformas de IA más buscadas.',
@@ -27,6 +28,8 @@ export interface AiPreviewProduct {
   name: string;
   tagline: string;
   icon: AiPreviewIconKey;
+  logoSrc?: string;
+  backgroundSrc: string;
   accent: string;
 }
 
@@ -36,6 +39,8 @@ export const AI_PREVIEW_PRODUCTS: readonly AiPreviewProduct[] = [
     name: 'ChatGPT Plus',
     tagline: 'Asistente IA · OpenAI',
     icon: 'bot',
+    logoSrc: '/icons-ia/openai.svg',
+    backgroundSrc: '/icons-ia/fondo-chatgpt.jpg',
     accent: '#F03030',
   },
   {
@@ -43,6 +48,8 @@ export const AI_PREVIEW_PRODUCTS: readonly AiPreviewProduct[] = [
     name: 'Gemini Pro',
     tagline: 'IA multimodal · Google',
     icon: 'sparkles',
+    logoSrc: '/icons-ia/googlegemini.svg',
+    backgroundSrc: '/icons-ia/fondo-gemini.jpg',
     accent: '#E11D48',
   },
   {
@@ -50,6 +57,8 @@ export const AI_PREVIEW_PRODUCTS: readonly AiPreviewProduct[] = [
     name: 'Claude API',
     tagline: 'Créditos y API · Anthropic',
     icon: 'cpu',
+    logoSrc: '/icons-ia/claude.svg',
+    backgroundSrc: '/icons-ia/fondo-claude.jpg',
     accent: '#DC2626',
   },
   {
@@ -57,6 +66,7 @@ export const AI_PREVIEW_PRODUCTS: readonly AiPreviewProduct[] = [
     name: 'Google Flow Ultra',
     tagline: 'Creación audiovisual IA · Google',
     icon: 'film',
+    backgroundSrc: '/icons-ia/fondo-flow.jpg',
     accent: '#EF4444',
   },
   {
@@ -64,6 +74,17 @@ export const AI_PREVIEW_PRODUCTS: readonly AiPreviewProduct[] = [
     name: 'Telegram Premium',
     tagline: 'Suscripción digital · Telegram',
     icon: 'send',
+    logoSrc: '/icons-ia/telegram.svg',
+    backgroundSrc: '/icons-ia/fondo-telegram.jpg',
     accent: '#F03030',
+  },
+  {
+    id: 'muse',
+    name: 'Muse',
+    tagline: 'Plataforma creativa · IA',
+    icon: 'sparkles',
+    logoSrc: '/icons-ia/muse.svg',
+    backgroundSrc: '/icons-ia/fondo-muse.jpg',
+    accent: '#E11D48',
   },
 ];

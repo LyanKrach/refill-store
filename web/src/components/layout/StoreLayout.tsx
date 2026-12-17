@@ -10,6 +10,7 @@ import {
   Home,
   Instagram,
   LayoutDashboard,
+  Lock,
   LogOut,
   Mail,
   Moon,
@@ -263,13 +264,13 @@ function CategoryNav() {
   // mostrar un enlace que luego desaparece.
   const catalog = useCatalog();
   const hasGameKeys = (catalog.data?.familyCounts?.game_key ?? 0) > 0;
-  const links: Array<{ to: string; label: string; badge?: string }> = [
+  const links: Array<{ to: string; label: string; comingSoon?: boolean }> = [
     { to: ROUTES.family('topup'), label: 'Juegos' },
     { to: ROUTES.family('gift_card'), label: 'Gift cards' },
     {
       to: ROUTES.ai,
       label: AI_SECTION_META.label,
-      badge: AI_SECTION_COMING_SOON ? AI_SECTION_META.navBadge : undefined,
+      comingSoon: AI_SECTION_COMING_SOON,
     },
     ...(hasGameKeys ? [{ to: ROUTES.family('game_key'), label: 'Game key' }] : []),
   ];
@@ -279,23 +280,23 @@ function CategoryNav() {
       className="sticky top-14 z-30 border-b border-base-600/60 bg-base-900/90 backdrop-blur-lg"
       aria-label="Catálogo"
     >
-      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-center gap-2 px-3 py-2 sm:flex-nowrap sm:justify-start sm:px-4">
+      <div className="mx-auto flex max-w-6xl flex-nowrap items-center justify-center gap-1.5 overflow-x-auto px-2 py-2 no-scrollbar sm:justify-start sm:gap-2 sm:px-4">
         {links.map((link) => (
           <NavLink
             key={link.to}
             to={link.to}
+            aria-label={link.comingSoon ? `${link.label} (próximamente)` : undefined}
+            title={link.comingSoon ? 'Próximamente' : undefined}
             className={({ isActive }) => cn(
-              'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition sm:px-4',
+              'inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-1.5 text-xs font-bold transition sm:gap-1.5 sm:px-4',
               isActive
                 ? 'border-neon-red bg-neon-red/15 text-white'
                 : 'border-base-600 bg-base-800/70 text-slate-300 hover:border-neon-red/50 hover:text-white'
             )}
           >
             <span>{link.label}</span>
-            {link.badge && (
-              <span className="rounded-full border border-neon-red/40 bg-neon-red/15 px-1.5 py-0.5 text-[10px] font-bold uppercase leading-none tracking-wide text-neon-crimson">
-                {link.badge}
-              </span>
+            {link.comingSoon && (
+              <Lock className="h-3 w-3 shrink-0 text-neon-crimson" aria-hidden />
             )}
           </NavLink>
         ))}
@@ -305,7 +306,7 @@ function CategoryNav() {
           target="_blank"
           rel="noopener noreferrer"
           title="Descargar app oficial en Google Play"
-          className="app-cta-shake inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-base-600 bg-base-800/70 px-3 py-1.5 text-xs font-bold text-slate-300 transition hover:border-neon-red/50 hover:bg-base-800 hover:text-white sm:ml-auto sm:px-4"
+          className="app-cta-shake inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-base-600 bg-base-800/70 px-2 py-1.5 text-xs font-bold text-slate-300 transition hover:border-neon-red/50 hover:bg-base-800 hover:text-white sm:ml-auto sm:gap-1.5 sm:px-4"
         >
           <GooglePlayIcon className="h-3.5 w-3.5 shrink-0" />
           <span>Descargar App</span>
