@@ -13,6 +13,7 @@ import { ROUTES } from '@/lib/constants';
 import { HomePage } from '@/pages/HomePage';
 import { GamePage } from '@/pages/GamePage';
 import { FamilyPage } from '@/pages/FamilyPage';
+import { AiComingSoonPage } from '@/pages/AiComingSoonPage';
 import { CheckoutPage } from '@/pages/CheckoutPage';
 import { OrderPage } from '@/pages/OrderPage';
 import { OrdersPage } from '@/pages/OrdersPage';
@@ -98,6 +99,7 @@ export function App() {
         <Route element={<StoreMaintenanceGate />}>
           <Route index element={<HomePage />} />
           <Route path="familia/:family" element={<FamilyPage />} />
+          <Route path="ia" element={<AiComingSoonPage />} />
           <Route path="juego/:slug" element={<GamePage />} />
           {/* El checkout es público hasta el momento de pagar: así el usuario
               ve el precio antes de que se le pida iniciar sesión. */}

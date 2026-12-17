@@ -38,6 +38,7 @@ import { useTheme } from '@/context/ThemeContext';
 import { BrandMark, BrandLockup } from '@/components/common/Brand';
 import { SantaHatIcon, useChristmasFx } from '@/components/common/ChristmasOverlay';
 import { ROUTES } from '@/lib/constants';
+import { AI_SECTION_COMING_SOON, AI_SECTION_META } from '@/config/aiPreview';
 import { cn, initials, isImageUrl } from '@/lib/utils';
 import { captureCreatorCodeFromUrl } from '@/lib/creatorCode';
 import { StoreModals } from '@/components/common/StoreModals';
@@ -262,9 +263,14 @@ function CategoryNav() {
   // mostrar un enlace que luego desaparece.
   const catalog = useCatalog();
   const hasGameKeys = (catalog.data?.familyCounts?.game_key ?? 0) > 0;
-  const links = [
+  const links: Array<{ to: string; label: string; badge?: string }> = [
     { to: ROUTES.family('topup'), label: 'Juegos' },
     { to: ROUTES.family('gift_card'), label: 'Gift cards' },
+    {
+      to: ROUTES.ai,
+      label: AI_SECTION_META.label,
+      badge: AI_SECTION_COMING_SOON ? AI_SECTION_META.navBadge : undefined,
+    },
     ...(hasGameKeys ? [{ to: ROUTES.family('game_key'), label: 'Game key' }] : []),
   ];
 
@@ -279,13 +285,18 @@ function CategoryNav() {
             key={link.to}
             to={link.to}
             className={({ isActive }) => cn(
-              'shrink-0 rounded-full border px-3 py-1.5 text-xs font-bold transition sm:px-4',
+              'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition sm:px-4',
               isActive
                 ? 'border-neon-red bg-neon-red/15 text-white'
                 : 'border-base-600 bg-base-800/70 text-slate-300 hover:border-neon-red/50 hover:text-white'
             )}
           >
-            {link.label}
+            <span>{link.label}</span>
+            {link.badge && (
+              <span className="rounded-full border border-neon-red/40 bg-neon-red/15 px-1.5 py-0.5 text-[10px] font-bold uppercase leading-none tracking-wide text-neon-crimson">
+                {link.badge}
+              </span>
+            )}
           </NavLink>
         ))}
 
