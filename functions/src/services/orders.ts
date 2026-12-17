@@ -31,6 +31,7 @@ import {
 } from '../lib/errors';
 import {
   buildReferenceLookupVariants,
+  cleanReferenceInput,
   generateOrderCode,
   isBlockedEmailDomain,
   normalizeReference,
@@ -1396,15 +1397,17 @@ export async function verifyPayment(
     );
   }
 
-  const reference = normalizeReference(rawReference, order.payment.method === 'binance_pay');
+  const allowLetters = order.payment.method === 'binance_pay';
+  const cleanedReference = cleanReferenceInput(rawReference, allowLetters);
   if (
-    reference.length < config.checkout.referenceMinLength ||
-    reference.length > config.checkout.referenceMaxLength
+    cleanedReference.length < config.checkout.referenceMinLength ||
+    cleanedReference.length > config.checkout.referenceMaxLength
   ) {
     throw invalidArgument(
       `El código de pago debe tener entre ${config.checkout.referenceMinLength} y ${config.checkout.referenceMaxLength} caracteres.`
     );
   }
+  const reference = normalizeReference(cleanedReference, allowLetters);
 
   /**
    * Cada referencia nueva reinicia el reloj.
