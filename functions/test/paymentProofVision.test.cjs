@@ -69,7 +69,7 @@ test('analyzePaymentProof invoca el modelo multimodal con el prompt estructurado
   const result = await analyzePaymentProof(
     { imageBase64: `data:image/png;base64,${SAMPLE_PNG_BASE64}`, mimeType: 'image/png' },
     {
-      model: 'gemini-4-hydrogen',
+      model: 'gemini-3.5-flash-lite',
       createInteraction: async (params) => {
         captured = params;
         return {
@@ -84,7 +84,7 @@ test('analyzePaymentProof invoca el modelo multimodal con el prompt estructurado
     }
   );
 
-  assert.equal(captured.model, 'gemini-4-hydrogen');
+  assert.equal(captured.model, 'gemini-3.5-flash-lite');
   assert.equal(captured.mimeType, 'image/png');
   assert.equal(captured.imageBase64, SAMPLE_PNG_BASE64);
   assert.equal(captured.prompt, PAYMENT_PROOF_PROMPT);
