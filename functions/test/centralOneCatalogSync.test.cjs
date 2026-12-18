@@ -186,9 +186,9 @@ test('mapCentralOneCatalog: agrupa por familia + región, nombra y filtra', () =
 
 test('mapCentralOneCatalog: stock y disponibilidad', () => {
   const mapping = sync.mapCentralOneCatalog([
-    item({ product_id: 'a', in_stock: false, available_stock: 50 }),
-    item({ product_id: 'b', available_stock: 2.7 }),
-    item({ product_id: 'c', available_stock: null }),
+    item({ product_id: 'a', name: 'Free Fire 100+10 Diamantes', in_stock: false, available_stock: 50 }),
+    item({ product_id: 'b', name: 'Free Fire 310+31 Diamantes', available_stock: 2.7 }),
+    item({ product_id: 'c', name: 'Free Fire 520+52 Diamantes', available_stock: null }),
   ]);
   const offers = new Map(mapping.games[0].offers.map((offer) => [offer.productId, offer]));
   assert.equal(offers.get('a').stock, 0);
@@ -492,7 +492,7 @@ test('newCentralOneGameDoc: el Free Fire LATAM nace apagado; los demás activos'
 
   const bsDoc = sync.newCentralOneGameDoc(bs, {}, sync.pickFazerPresentation(bs, fazerGames), ts);
   assert.equal(bsDoc.active, true);
-  assert.equal(bsDoc.sortOrder, 20);
+  assert.equal(bsDoc.sortOrder, 100000200);
   assert.equal(bsDoc.logoUrl, '/bs.png');
   assert.equal(bsDoc.currencyIconUrl, '/bs-coin.png');
   assert.equal(bsDoc.currencyLabel, 'Oro');
@@ -1069,7 +1069,7 @@ test('planCentralOneCombos: propagación de stock y protección de precios perso
   assert.equal(c682Unlocked.priceUsd, 6.20);
 });
 
-test('Free Fire LATAM Pase Booyah: mapea el estándar como Pase Booyah y los 2 limitados con nombres distintos + LIMITADO', () => {
+test('Free Fire LATAM Pase Booyah: mapea el estándar como Pase Booyah, Norte limitado y descarta Sur', () => {
   const mapping = sync.mapCentralOneCatalog([
     item({
       product_id: '93b813f6-829f-474c-b496-f1172a1e92b7',
@@ -1110,7 +1110,8 @@ test('Free Fire LATAM Pase Booyah: mapea el estándar como Pase Booyah y los 2 l
 
   const ff = mapping.games.find((game) => game.id === 'co-topup-free-fire-latam');
   assert.ok(ff, 'debe existir el plan co-topup-free-fire-latam');
-  assert.equal(ff.offers.length, 3, 'debe conservar los 3 Pase Booyah sin colapsarlos');
+  assert.equal(ff.offers.length, 2, 'debe conservar Norte y estándar y descartar Sur');
+  assert.equal(mapping.skipped.free_fire_sur, 1, 'debe registrar la variante Sur como descartada');
 
   const byProductId = new Map(ff.offers.map((offer) => [offer.productId, offer]));
   const norte = byProductId.get('93b813f6-829f-474c-b496-f1172a1e92b7');
@@ -1122,10 +1123,7 @@ test('Free Fire LATAM Pase Booyah: mapea el estándar como Pase Booyah y los 2 l
   assert.equal(norte.stock, 203);
   assert.equal(norte.providerAvailable, true);
 
-  assert.equal(sur.label, 'Booyah Pass');
-  assert.equal(sur.badge, 'LIMITADO');
-  assert.equal(sur.stock, 176);
-  assert.equal(sur.providerAvailable, true);
+  assert.equal(sur, undefined);
 
   assert.equal(premium.label, 'Pase Booyah');
   assert.equal(premium.badge, null);
@@ -1167,7 +1165,8 @@ test('Free Fire LATAM Pase Booyah: mapea el estándar como Pase Booyah y los 2 l
   assert.equal(outById.get('93b813f6-829f-474c-b496-f1172a1e92b7').providerAvailable, false);
   assert.equal(outById.get('93b813f6-829f-474c-b496-f1172a1e92b7').stock, 0);
   assert.equal(outById.get('93b813f6-829f-474c-b496-f1172a1e92b7').badge, 'LIMITADO');
-  assert.equal(outById.get('e645430f-b142-46b4-885f-37a11cd2f236').providerAvailable, true);
+  assert.equal(outOfStockMapping.skipped.free_fire_sur, 1);
+  assert.equal(outById.get('e645430f-b142-46b4-885f-37a11cd2f236'), undefined);
   assert.equal(outById.get('7eed3f72-b3fb-45e6-b8e5-9503e4aafcfa').providerAvailable, true);
 });
 

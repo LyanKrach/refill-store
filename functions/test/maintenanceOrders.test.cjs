@@ -100,6 +100,7 @@ stubModule('../lib/services/settings.js', {
 });
 stubModule('../lib/services/users.js', {
   assertNotBanned: () => {},
+  assertEmailVerified: () => {},
 });
 
 const ordersService = require('../lib/services/orders.js');

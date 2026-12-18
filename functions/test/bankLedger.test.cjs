@@ -454,6 +454,48 @@ test('1. Idempotencia estricta por referencia (doble recordInflow y WhatsApp syn
   assert.equal(report.summary.totalInflowBs, 1250.75);
 });
 
+test('1b. Canonización de referencia (quita ceros, preserva alfanuméricas) y dedupe contra doc legacy', async () => {
+  assert.equal(bankLedger.normalizeLedgerReference('00998877'), '998877');
+  assert.equal(bankLedger.normalizeLedgerReference('Ref. 00012345'), '12345');
+  assert.equal(bankLedger.normalizeLedgerReference('BP-0098A1'), 'BP0098A1');
+
+  const legacyDocId = `inflow_${ACTIVE_ACCOUNT_KEY}_00776655`;
+  store.set(`bankLedger/${legacyDocId}`, {
+    type: 'inflow',
+    accountKey: ACTIVE_ACCOUNT_KEY,
+    bankCode: '0102',
+    bankName: 'Banco de Venezuela',
+    cedula: 'V32463319',
+    phone: '04222003851',
+    amountBs: 500,
+    source: 'web',
+    orderId: 'ord-legacy',
+    orderCode: 'RF-LEGACY',
+    reference: '00776655',
+    note: null,
+    bcvRateSnapshot: 1000,
+    createdAt: Timestamp.now(),
+    createdBy: 'system',
+  });
+
+  const retry = await bankLedger.recordInflow({
+    bankSnapshot: { code: '0102', name: 'Banco de Venezuela', idNumber: 'V-32463319', phone: '04222003851' },
+    paymentMethod: 'pagomovil_bdv',
+    amountBs: 500,
+    source: 'whatsapp',
+    orderId: 'wa_776655',
+    orderCode: 'WA-776655',
+    reference: '00776655',
+  });
+
+  assert.equal(retry.recorded, false);
+  assert.equal(retry.duplicate, true);
+  assert.equal(store.has(`bankLedger/inflow_${ACTIVE_ACCOUNT_KEY}_776655`), false);
+  const report = await bankLedger.getLedgerReport({ accountKey: ACTIVE_ACCOUNT_KEY });
+  assert.equal(report.movements.length, 1);
+  assert.equal(report.summary.totalInflowBs, 500);
+});
+
 test('2. Pago mixto con RefillCoins solo suma los Bs reales acreditados al banco', async () => {
   seedOrder('ord-mix', {
     pricing: {

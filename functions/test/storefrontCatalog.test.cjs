@@ -105,7 +105,8 @@ test('belongsToStorefront: Central One entra en la tienda .com sin cambiar las r
   assert.equal(belongsToStorefront({ id: 'fz-topup-x', provider: 'fazercards' }, 'fazercards'), true);
   // Free Fire de Inefable: sigue igual; si alguien le pusiera `centralone`, se oculta (regla previa).
   assert.equal(belongsToStorefront({ id: 'free-fire', provider: 'inefable' }, 'fazercards'), true);
-  assert.equal(belongsToStorefront({ id: 'freefire-id' }, 'fazercards'), true);
+  assert.equal(belongsToStorefront({ id: 'freefire-id', provider: 'inefable' }, 'fazercards'), true);
+  assert.equal(belongsToStorefront({ id: 'freefire-id' }, 'fazercards'), false);
   assert.equal(belongsToStorefront({ id: 'free-fire', provider: 'centralone' }, 'fazercards'), false);
   assert.equal(belongsToStorefront({ id: 'manual-1', manual: true, provider: 'inefable' }, 'fazercards'), true);
   assert.equal(belongsToStorefront({ id: 'blood-strike', provider: 'inefable' }, 'fazercards'), false);
@@ -161,10 +162,10 @@ test('portada: fija los Free Fire de Inefable y suma los juegos de Central One',
   gamesStore.set('freefire-id', game({ provider: 'inefable' }));
   const home = await catalog.listStorefrontHomeGamesByFamily('topup', 8);
   assert.deepEqual(home.map((g) => g.id), [
+    'co-topup-free-fire-latam',
     'fz-topup-free-fire-latam',
     'freefire-id',
     'free-fire',
-    'co-topup-free-fire-latam',
   ]);
 });
 

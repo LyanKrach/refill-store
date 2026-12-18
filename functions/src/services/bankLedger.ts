@@ -90,9 +90,16 @@ export function normalizeBankPhone(raw: string | null | undefined): string {
 export function normalizeLedgerReference(raw: string | null | undefined): string {
   const rawStr = String(raw ?? '').trim();
   if (!rawStr) return '';
-  const digits = rawStr.replace(/\D/g, '');
-  if (digits.length >= 4) return digits;
-  return rawStr.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const withoutPrefix = rawStr.replace(/^ref(?:erencia)?\.?\s*[:#-]?\s*/i, '').trim();
+  if (!withoutPrefix) return '';
+  if (/[a-zA-Z]/.test(withoutPrefix)) {
+    return withoutPrefix.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  }
+  const digits = withoutPrefix.replace(/\D/g, '');
+  if (digits.length > 0) {
+    return digits.replace(/^0+/, '') || '0';
+  }
+  return withoutPrefix.toUpperCase().replace(/[^A-Z0-9]/g, '');
 }
 
 export function buildAccountKey(bankCode: string, cedula: string, phone: string): string {
@@ -251,6 +258,11 @@ export async function recordInflow(input: RecordInflowInput): Promise<RecordInfl
 
   const resolved = resolveBankAccount(input.bankSnapshot, fallbackBank);
   const docId = inflowDocId(resolved.accountKey, cleanRef);
+  const rawDigits = String(input.reference ?? '').replace(/\D/g, '');
+  const legacyDocId =
+    rawDigits.length >= 4 && rawDigits !== cleanRef
+      ? inflowDocId(resolved.accountKey, rawDigits)
+      : null;
   const col = db.collection(BANK_LEDGER_COLLECTION);
   const ref = col.doc(docId);
 
@@ -282,6 +294,12 @@ export async function recordInflow(input: RecordInflowInput): Promise<RecordInfl
     const snap = await tx.get(ref);
     if (snap.exists) {
       return false;
+    }
+    if (legacyDocId) {
+      const legacySnap = await tx.get(col.doc(legacyDocId));
+      if (legacySnap.exists) {
+        return false;
+      }
     }
 
     const entry: Omit<BankLedgerEntry, 'id'> = {

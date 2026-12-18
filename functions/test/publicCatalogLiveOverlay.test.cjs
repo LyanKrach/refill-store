@@ -127,6 +127,7 @@ stubModule('../lib/services/settings.js', {
 
 stubModule('../lib/services/users.js', {
   assertNotBanned: () => {},
+  assertEmailVerified: () => {},
 });
 
 const realCentralOne = require('../lib/services/centralOne.js');
