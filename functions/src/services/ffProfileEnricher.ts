@@ -40,6 +40,7 @@ const RETRY_TIMEOUT_MS = 2200;
 const RETRY_DELAY_MS = 200;
 const MARK_OWNED_TIMEOUT_MS = 2000;
 const PROFILE_CACHE_TTL_MS = 90_000;
+const WORKER_UNAVAILABLE_COOLDOWN_MS = 60_000;
 const MAX_CACHE_ENTRIES = 500;
 
 interface CacheEntry {
@@ -48,6 +49,12 @@ interface CacheEntry {
 }
 
 const profileCache = new Map<string, CacheEntry>();
+let workerUnavailableUntil = 0;
+
+export function resetEnricherStateForTests(): void {
+  profileCache.clear();
+  workerUnavailableUntil = 0;
+}
 
 function getCachedProfile(key: string): EnrichedFreeFireProfile | null {
   const entry = profileCache.get(key);
@@ -105,7 +112,7 @@ async function fetchProfileOnce(
     if (!res.ok) {
       return {
         profile: null,
-        retryable: res.status >= 500,
+        retryable: res.status >= 500 && res.status !== 503,
         status: res.status,
         errorMessage: `http_${res.status}`,
         elapsedMs,
@@ -173,6 +180,10 @@ export async function fetchEnrichedFreeFireProfile(
     return cached;
   }
 
+  if (Date.now() < workerUnavailableUntil) {
+    return null;
+  }
+
   const query = options?.regionHint
     ? `?region=${encodeURIComponent(options.regionHint)}`
     : '';
@@ -181,6 +192,19 @@ export async function fetchEnrichedFreeFireProfile(
   let attempts = 1;
   let result = await fetchProfileOnce(url, apiKey, options?.timeoutMs ?? DEFAULT_TIMEOUT_MS);
 
+  if (result.status === 503) {
+    workerUnavailableUntil = Date.now() + WORKER_UNAVAILABLE_COOLDOWN_MS;
+    log.warn('No se pudo obtener perfil enriquecido de Free Fire (worker unavailable)', {
+      uid: cleanUid,
+      status: result.status,
+      error: result.errorMessage,
+      elapsedMs: result.elapsedMs,
+      attempts,
+      cooldownMs: WORKER_UNAVAILABLE_COOLDOWN_MS,
+    });
+    return null;
+  }
+
   if (!result.profile && result.retryable) {
     attempts = 2;
     await sleep(RETRY_DELAY_MS);
@@ -188,8 +212,13 @@ export async function fetchEnrichedFreeFireProfile(
   }
 
   if (result.profile) {
+    workerUnavailableUntil = 0;
     setCachedProfile(cacheKey, result.profile);
     return result.profile;
+  }
+
+  if (result.status === 503) {
+    workerUnavailableUntil = Date.now() + WORKER_UNAVAILABLE_COOLDOWN_MS;
   }
 
   log.warn('No se pudo obtener perfil enriquecido de Free Fire', {

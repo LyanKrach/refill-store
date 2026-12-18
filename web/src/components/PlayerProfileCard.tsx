@@ -103,17 +103,31 @@ export const PlayerProfileCard: React.FC<PlayerProfileCardProps> = ({
   const displayName = profile?.nickname || nickname;
   const displayRegion = profile?.regionLabel || region || null;
 
-  // Fallback limpio cuando el microservicio de perfil no responde
+  // Fallback limpio cuando el microservicio de perfil no responde (cuenta ya verificada por Central One)
   if (!profile) {
     return (
       <div
-        className={`flex items-center justify-between gap-3 rounded-2xl border border-neon-red/35 bg-gradient-to-b from-base-800 to-base-900 px-3.5 py-2.5 text-white shadow-[0_8px_24px_-14px_rgba(240,48,48,0.35)] ${className}`}
+        className={`flex items-center justify-between gap-3 rounded-2xl border border-emerald-500/35 bg-gradient-to-b from-base-800 to-base-900 px-3.5 py-2.5 text-white shadow-[0_8px_24px_-14px_rgba(16,185,129,0.30)] ${className}`}
       >
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
-            <span className="inline-block h-2 w-2 rounded-full bg-neon-red shadow-[0_0_8px_rgba(240,48,48,0.8)]" />
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 20 20"
+              fill="currentColor"
+              className="h-4 w-4 shrink-0 text-emerald-400"
+            >
+              <path
+                fillRule="evenodd"
+                d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.857-9.809a.75.75 0 00-1.214-.882l-3.483 4.79-1.88-1.88a.75.75 0 10-1.06 1.061l2.5 2.5a.75.75 0 001.137-.089l4-5.5z"
+                clipRule="evenodd"
+              />
+            </svg>
             <span className="truncate text-sm font-bold text-white">
               {displayName}
+            </span>
+            <span className="shrink-0 rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+              Verificado
             </span>
           </div>
           <div className="mt-0.5 flex items-center gap-2 text-xs text-slate-400">
@@ -129,7 +143,7 @@ export const PlayerProfileCard: React.FC<PlayerProfileCardProps> = ({
           <button
             type="button"
             onClick={onEdit}
-            className="shrink-0 rounded-lg border border-base-500 bg-base-800 px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:border-neon-red/60 hover:text-white"
+            className="shrink-0 rounded-lg border border-base-500 bg-base-800 px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:border-emerald-400/60 hover:text-white"
           >
             Cambiar
           </button>
