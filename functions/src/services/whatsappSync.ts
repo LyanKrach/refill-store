@@ -138,6 +138,8 @@ export const whatsappSyncPayloadSchema = z.object({
   subOrdenes: z.array(subOrdenSchema).optional().default([]),
   errorMessage: z.string().nullable().optional(),
   providerError: z.string().nullable().optional(),
+  customerNote: z.string().nullable().optional(),
+  adminNote: z.string().nullable().optional(),
   /** Respuesta cruda del proveedor (Pabilo) para reservar también sus candados canónicos. */
   providerResponse: z.record(z.unknown()).nullable().optional(),
   /** Identificadores canónicos que el bot puede reenviar en el payload. */
@@ -1236,8 +1238,18 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
       status: nextStatus,
       reviewDeadline: null,
       providerError,
-      customerNote: existing?.customerNote ?? 'Orden procesada vía RefillBot (WhatsApp)',
-      adminNote: existing?.adminNote ?? null,
+      customerNote:
+        (typeof input.customerNote === 'string' && input.customerNote.trim()
+          ? input.customerNote.trim()
+          : null) ??
+        existing?.customerNote ??
+        'Orden procesada vía RefillBot (WhatsApp)',
+      adminNote:
+        (typeof input.adminNote === 'string' && input.adminNote.trim()
+          ? input.adminNote.trim()
+          : null) ??
+        existing?.adminNote ??
+        null,
       meta: existing?.meta ?? { ip: 'whatsapp-bot', userAgent: 'RefillBot-Sync/1.0' },
       createdAt,
       updatedAt: timestamp,

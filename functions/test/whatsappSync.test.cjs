@@ -819,6 +819,118 @@ test('9) Deduplicación por ceros a la izquierda: no duplica orders, paymentRefs
   assert.equal(allLedger.docs[0].id, existingLedgerId);
 });
 
+test('10) REVISION_MANUAL persiste customerNote/adminNote, reserva paymentRefs, registra bankLedger 1 sola vez sin contabilizar completed ni duplicar al cerrar', async () => {
+  store.clear();
+
+  const uid = 'uid_user_revision';
+  await mockDb.collection('users').doc(uid).set({
+    uid,
+    email: 'cliente.revision@example.com',
+    displayName: 'Cliente Revision',
+    phone: '+584168774600',
+    points: 0,
+    tier: 'bronce',
+    stats: {
+      totalOrders: 0,
+      completedOrders: 0,
+      totalSpentUsd: 0,
+    },
+  });
+
+  const payloadRevision = {
+    referencia: '000867367',
+    canal: 'WHATSAPP',
+    origen: 'WHATSAPP',
+    clienteContacto: '584168774600@s.whatsapp.net',
+    clienteNombre: 'Cliente Revision',
+    userId: uid,
+    juego: 'Free Fire',
+    paqueteNombre: '2180+218💎',
+    playerId: '1234567890',
+    montoBs: 23980,
+    tasaBcv: 1000,
+    montoUsd: 23.98,
+    costoProveedorUsd: 12.36,
+    tipoDespacho: 'AUTOMATICO',
+    estado: 'REVISION_MANUAL',
+    customerNote: 'Pago verificado en Pabilo — pausado por sobrepago >15% para revisión de asesor',
+    adminNote: 'Ref 000867367 | Sobrepago > +15%: esperado 18.247,26 Bs, pagado 23.980,00 Bs',
+    subOrdenes: [],
+    providerResponse: {
+      data: {
+        user_bank_payment: {
+          id: 998877,
+          bank_reference_id: '000867367',
+        },
+      },
+    },
+  };
+
+  const resRev = await syncWhatsappOrder(payloadRevision);
+  assert.equal(resRev.status, 'in_review');
+
+  const orderRev = (await mockDb.collection('orders').doc(resRev.orderId).get()).data();
+  assert.equal(orderRev.status, 'in_review');
+  assert.equal(orderRev.customerNote, payloadRevision.customerNote);
+  assert.equal(orderRev.adminNote, payloadRevision.adminNote);
+  assert.equal(Boolean(orderRev.metricsAccounted), false);
+
+  // Candados reservados en paymentRefs
+  const lockClean = await mockDb.collection('paymentRefs').doc('867367').get();
+  assert.equal(lockClean.exists, true);
+  assert.equal(lockClean.data().orderId, resRev.orderId);
+  const lockPabilo = await mockDb.collection('paymentRefs').doc('pabilo_id_998877').get();
+  assert.equal(lockPabilo.exists, true);
+  const lockBankRef = await mockDb.collection('paymentRefs').doc('bank_ref_867367').get();
+  assert.equal(lockBankRef.exists, true);
+
+  // Movimiento registrado en bankLedger exactamente 1 vez
+  const ledgerAfterRev = await mockDb.collection('bankLedger').get();
+  assert.equal(ledgerAfterRev.size, 1);
+  assert.equal(ledgerAfterRev.docs[0].data().amountBs, 23980);
+
+  // NO se contabilizaron métricas ni puntos como completed
+  const userAfterRev = (await mockDb.collection('users').doc(uid).get()).data();
+  assert.equal(userAfterRev.stats.completedOrders, 0);
+  assert.equal(userAfterRev.stats.totalSpentUsd, 0);
+  assert.equal(userAfterRev.points, 0);
+
+  // Sync posterior de cierre en COMPLETADO (sin reenviar notas): conserva notas previas y NO duplica bankLedger
+  const resDone = await syncWhatsappOrder({
+    referencia: '000867367',
+    canal: 'WHATSAPP',
+    origen: 'WHATSAPP',
+    clienteContacto: '584168774600@s.whatsapp.net',
+    clienteNombre: 'Cliente Revision',
+    userId: uid,
+    juego: 'Free Fire',
+    paqueteNombre: '2180+218💎 + 520+52💎',
+    playerId: '1234567890',
+    montoBs: 23980,
+    tasaBcv: 1000,
+    montoUsd: 23.98,
+    costoProveedorUsd: 15.71,
+    tipoDespacho: 'AUTOMATICO',
+    estado: 'COMPLETADO',
+    subOrdenes: [],
+  });
+  assert.equal(resDone.orderId, resRev.orderId);
+  assert.equal(resDone.status, 'completed');
+
+  const orderDone = (await mockDb.collection('orders').doc(resRev.orderId).get()).data();
+  assert.equal(orderDone.status, 'completed');
+  assert.equal(orderDone.customerNote, payloadRevision.customerNote);
+  assert.equal(orderDone.adminNote, payloadRevision.adminNote);
+
+  const ledgerAfterDone = await mockDb.collection('bankLedger').get();
+  assert.equal(ledgerAfterDone.size, 1, 'No debe duplicar el ingreso en bankLedger al cerrar');
+
+  const userAfterDone = (await mockDb.collection('users').doc(uid).get()).data();
+  assert.equal(userAfterDone.stats.completedOrders, 1);
+  assert.equal(userAfterDone.stats.totalSpentUsd, 23.98);
+  assert.ok(userAfterDone.points > 0);
+});
+
 function round2(n) {
   return Math.round(n * 100) / 100;
 }
