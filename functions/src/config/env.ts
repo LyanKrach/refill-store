@@ -278,10 +278,10 @@ export const rateSourceUrl = () =>
   fromEnv('RATE_SOURCE_URL', 'https://pydolarve.org/api/v2/tipo-cambio?currency=usd');
 
 /** Modelo de respuestas cortas del asistente de soporte. */
-export const geminiModel = () => fromEnv('GEMINI_MODEL', 'gemini-3.8-flash');
+export const geminiModel = () => fromEnv('GEMINI_MODEL', 'gemini-3.5-flash-lite');
 
 /** Modelo multimodal rápido para lectura de comprobantes de pago con Gemini Vision. */
-export const geminiVisionModel = () => fromEnv('GEMINI_VISION_MODEL', 'gemini-4-hydrogen');
+export const geminiVisionModel = () => fromEnv('GEMINI_VISION_MODEL', 'gemini-3.5-flash-lite');
 
 const DEFAULT_ORIGINS = [
   // Dominio personalizado de producción.

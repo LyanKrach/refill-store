@@ -160,7 +160,7 @@ verificación en dos pasos. La cuenta remitente se elige en el panel.
 `GEMINI_API_KEY` se utiliza únicamente desde Cloud Functions para responder en el bot de
 preguntas. No se configura en el frontend. Si se quiere cambiar el modelo, se puede definir
 `GEMINI_MODEL` en la configuración del entorno de Functions; por defecto se usa
-`gemini-3.8-flash`.
+`gemini-3.5-flash-lite`.
 
 Los valores de los tres primeros están en el documento de especificaciones.
 `SETUP_TOKEN` es temporal: lo borras en cuanto tengas tu administrador.
