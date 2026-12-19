@@ -176,6 +176,7 @@ export function GamePage() {
   const [helpOpen, setHelpOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [robloxAge, setRobloxAge] = useState<'18+' | 'U18' | ''>('');
+  const [robloxBeforeBuyOpen, setRobloxBeforeBuyOpen] = useState(false);
   const [roblox2FaConfirmed, setRoblox2FaConfirmed] = useState(false);
   const [levelUpConfirmed, setLevelUpConfirmed] = useState(false);
   const [robloxRulesAcked, setRobloxRulesAcked] = useState<boolean>(() => readRobloxRulesAck());
@@ -543,6 +544,7 @@ export function GamePage() {
 
   useEffect(() => {
     setRobloxAge('');
+    setRobloxBeforeBuyOpen(false);
     setRoblox2FaConfirmed(false);
     setLevelUpConfirmed(false);
     setChangeIdOpen(false);
@@ -674,7 +676,7 @@ export function GamePage() {
     : !idIsValid
       ? `Completa ${missingLabel || primaryField?.label || 'los datos solicitados'} para continuar`
       : robloxAgeMissing
-        ? 'Selecciona la edad de la cuenta (18+ o U18) para continuar'
+        ? 'Selecciona la edad de la cuenta (18+ o -18) para continuar'
         : !roblox2FaActiveSelected
           ? 'Selecciona "Sí, la tengo activa" en la verificación en 2 pasos para continuar'
           : requiresFazerValidation && !playerIdVerified
@@ -684,7 +686,7 @@ export function GamePage() {
               : levelUpMissingConfirm
                 ? 'Confirma que esta cuenta nunca ha comprado este paquete de Aumento de Nivel'
                 : roblox2FaMissingConfirm
-                  ? 'Confirma que tienes la 2FA activa y elegiste correctamente 18+/U18'
+                  ? 'Confirma que tienes la 2FA activa y elegiste correctamente 18+ / -18'
                   : undefined;
 
   const startCheckout = () => {
@@ -738,7 +740,7 @@ export function GamePage() {
           block: 'center',
         });
       } else if (robloxAgeMissing) {
-        toast.error('Selecciona la edad de la cuenta (18+ o U18) para continuar.');
+        toast.error('Selecciona la edad de la cuenta (18+ o -18) para continuar.');
         document.getElementById('compra-roblox-age')?.scrollIntoView({
           behavior: 'smooth',
           block: 'center',
@@ -754,7 +756,7 @@ export function GamePage() {
       } else if (!roblox2FaActiveSelected) {
         toast.error('Debes tener la verificación en 2 pasos activa para continuar.');
       } else if (roblox2FaMissingConfirm) {
-        toast.error('Confirma que tienes la 2FA activa y elegiste correctamente 18+/U18.');
+        toast.error('Confirma que tienes la 2FA activa y elegiste correctamente 18+ / -18.');
         document.getElementById('compra-roblox-2fa-confirm')?.scrollIntoView({
           behavior: 'smooth',
           block: 'center',
@@ -1165,7 +1167,7 @@ export function GamePage() {
                               : 'border-base-600 bg-base-800 text-slate-300 hover:border-base-500 hover:text-white'
                           )}
                         >
-                          {option}
+                          {option === 'U18' ? '-18' : option}
                         </button>
                       );
                     })}
@@ -1175,51 +1177,82 @@ export function GamePage() {
                   </p>
                   {touched && robloxAgeMissing && (
                     <p className="mt-1.5 text-[11px] font-medium text-neon-crimson">
-                      Debes elegir 18+ o U18 antes de avanzar al pago.
+                      Debes elegir 18+ o -18 antes de avanzar al pago.
                     </p>
                   )}
                 </div>
 
-                <div
-                  className={cn(
-                    'rounded-xl border p-3.5 transition-colors',
-                    isRobloxOver500
-                      ? 'border-amber-400/80 bg-amber-500/15 ring-1 ring-amber-400/40'
-                      : 'border-amber-500/40 bg-amber-500/10'
-                  )}
-                >
-                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                    <p className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-amber-200">
-                      <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" aria-hidden />
-                      Antes de comprar
-                    </p>
-                    {isRobloxOver500 && (
-                      <span className="rounded-full border border-amber-300/60 bg-amber-400/20 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-100">
-                        &gt; 500 Robux: 2FA obligatoria
-                      </span>
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setRobloxBeforeBuyOpen((prev) => !prev)}
+                    aria-expanded={robloxBeforeBuyOpen}
+                    className={cn(
+                      'flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/50',
+                      isRobloxOver500
+                        ? 'border-amber-400/80 bg-amber-500/15 text-amber-100 ring-1 ring-amber-400/35 hover:bg-amber-500/20'
+                        : 'border-amber-500/35 bg-amber-500/10 text-amber-200 hover:border-amber-400/50 hover:bg-amber-500/15'
                     )}
-                  </div>
-                  <ul className="space-y-1.5 text-xs leading-relaxed text-amber-100/95">
-                    <li>
-                      <strong className="font-semibold text-white">
-                        Activa la 2FA antes de comprar, no después:
-                      </strong>{' '}
-                      <code className="rounded bg-base-950/60 px-1.5 py-0.5 text-[11px] text-amber-100">
-                        Configuración → Seguridad → Verificación en 2 pasos
-                      </code>{' '}
-                      (por correo o app de autenticación).
-                    </li>
-                    <li>
-                      <strong className="font-semibold text-white">Límites habituales:</strong> sin 2FA{' '}
-                      <span className="font-semibold">500</span> Robux/24h y{' '}
-                      <span className="font-semibold">1.000</span>/mes; con 2FA (cuentas elegibles) hasta{' '}
-                      <strong className="font-semibold text-white">5.000 Robux/24h</strong> y{' '}
-                      <strong className="font-semibold text-white">10.000/30 días</strong>.
-                    </li>
-                    <li className="italic text-amber-200/95">
-                      Acepta la transferencia en Roblox. La entrega puede ser parcial.
-                    </li>
-                  </ul>
+                  >
+                    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-semibold">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden />
+                      <span>Antes de comprar (2FA y límites)</span>
+                      {isRobloxOver500 && (
+                        <span className="rounded-full border border-amber-300/60 bg-amber-400/20 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-100">
+                          &gt; 500 Robux: 2FA obligatoria
+                        </span>
+                      )}
+                    </span>
+                    <ChevronDown
+                      className={cn(
+                        'h-4 w-4 shrink-0 text-amber-300 transition-transform',
+                        robloxBeforeBuyOpen && 'rotate-180'
+                      )}
+                      aria-hidden
+                    />
+                  </button>
+
+                  <AnimatePresence initial={false}>
+                    {robloxBeforeBuyOpen && (
+                      <motion.div
+                        initial={{ height: 0, opacity: 0 }}
+                        animate={{ height: 'auto', opacity: 1 }}
+                        exit={{ height: 0, opacity: 0 }}
+                        className="w-full overflow-hidden"
+                      >
+                        <div
+                          className={cn(
+                            'mt-2 rounded-xl border p-3 text-xs leading-relaxed text-amber-100/95',
+                            isRobloxOver500
+                              ? 'border-amber-400/60 bg-amber-500/15'
+                              : 'border-amber-500/35 bg-amber-500/10'
+                          )}
+                        >
+                          <ul className="space-y-1.5">
+                            <li>
+                              <strong className="font-semibold text-white">
+                                Activa la 2FA antes de comprar, no después:
+                              </strong>{' '}
+                              <code className="rounded bg-base-950/60 px-1.5 py-0.5 text-[11px] text-amber-100">
+                                Configuración → Seguridad → Verificación en 2 pasos
+                              </code>{' '}
+                              (por correo o app de autenticación).
+                            </li>
+                            <li>
+                              <strong className="font-semibold text-white">Límites habituales:</strong> sin 2FA{' '}
+                              <span className="font-semibold">500</span> Robux/24h y{' '}
+                              <span className="font-semibold">1.000</span>/mes; con 2FA (cuentas elegibles) hasta{' '}
+                              <strong className="font-semibold text-white">5.000 Robux/24h</strong> y{' '}
+                              <strong className="font-semibold text-white">10.000/30 días</strong>.
+                            </li>
+                            <li className="italic text-amber-200/95">
+                              Acepta la transferencia en Roblox. La entrega puede ser parcial.
+                            </li>
+                          </ul>
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
                 </div>
 
                 <div
@@ -1242,7 +1275,7 @@ export function GamePage() {
                       className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-base-500 bg-base-800 accent-[#f03030] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neon-red/60"
                     />
                     <span>
-                      Confirmo que tengo la 2FA activa y elegí correctamente 18+/U18
+                      Confirmo que tengo la 2FA activa y elegí correctamente 18+ / -18
                     </span>
                   </label>
                 </div>
@@ -1604,7 +1637,7 @@ export function GamePage() {
                   <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-neon-crimson" aria-hidden />
                   <span>
                     Elige <strong className="font-semibold text-white">18+</strong> o{' '}
-                    <strong className="font-semibold text-white">U18</strong> según tu cuenta.{' '}
+                    <strong className="font-semibold text-white">-18</strong> según tu cuenta.{' '}
                     <em>Desde los 16 años verifica tu edad; antes necesitas permiso parental.</em>
                   </span>
                 </li>
