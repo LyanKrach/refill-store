@@ -45,6 +45,7 @@ import {
   fieldsAreValid,
   gameFields,
   isRobloxUserGame,
+  normalizeRobloxUsername,
 } from '@/features/catalog/PlayerFields';
 import { resolveFazerValidationCategory } from '@/features/catalog/validation';
 import { stepIndex, useRechargeTour } from '@/features/tour/useRechargeTour';
@@ -132,6 +133,17 @@ function robloxAgeSortRank(product: Pick<PublicProduct, 'id' | 'name'>): number 
   return 2;
 }
 
+function getRobuxTotal(product: Pick<PublicProduct, 'amount' | 'bonus' | 'name'> | null, quantity: number): number {
+  if (!product) return 0;
+  const qty = Math.max(1, quantity || 1);
+  const direct = (product.amount || 0) + (product.bonus || 0);
+  if (direct > 0) return direct * qty;
+  const match = (product.name || '').match(/(\d[\d.,]*)\s*robux/i);
+  if (!match) return 0;
+  const parsed = Number(match[1].replace(/[.,]/g, ''));
+  return Number.isFinite(parsed) && parsed > 0 ? parsed * qty : 0;
+}
+
 export function GamePage() {
   const { slug } = useParams<{ slug: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -163,6 +175,7 @@ export function GamePage() {
   const [walletAmountUsd, setWalletAmountUsd] = useState<number | undefined>(undefined);
   const [helpOpen, setHelpOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [robloxAge, setRobloxAge] = useState<'18+' | 'U18' | ''>('');
   const [roblox2FaConfirmed, setRoblox2FaConfirmed] = useState(false);
   const [levelUpConfirmed, setLevelUpConfirmed] = useState(false);
   const [robloxRulesAcked, setRobloxRulesAcked] = useState<boolean>(() => readRobloxRulesAck());
@@ -362,8 +375,15 @@ export function GamePage() {
         }
       }
     }
-    const result = Array.from(seen.values());
+    let result = Array.from(seen.values());
     if (isRobloxUser) {
+      if (robloxAge) {
+        const targetVariant = robloxAge === '18+' ? '18+' : '-18';
+        result = result.filter((p) => {
+          const variant = robloxAgeVariantKey(p);
+          return variant === targetVariant || (variant !== '18+' && variant !== '-18');
+        });
+      }
       result.sort((a, b) => {
         const totalDiff = (a.amount + (a.bonus || 0)) - (b.amount + (b.bonus || 0));
         if (totalDiff !== 0) return totalDiff;
@@ -374,7 +394,7 @@ export function GamePage() {
       });
     }
     return result;
-  }, [showTabs, activeTab, products, evoProducts, levelUp, specials, currencyProducts, isRobloxUser]);
+  }, [showTabs, activeTab, products, evoProducts, levelUp, specials, currencyProducts, isRobloxUser, robloxAge]);
   const selected = products.find((item) => item.id === selectedProductId) ?? null;
   // Misma regla que `catalog.maxOrderQuantity` en el servidor: las recargas
   // del catálogo de Central One (juegos `co-*` y extras que la sincronización
@@ -410,6 +430,9 @@ export function GamePage() {
     : undefined;
   const roblox2FaActiveSelected =
     !roblox2FaField || (playerValues[roblox2FaField.key] ?? '').trim().toLowerCase() === 'si';
+  const robloxAgeMissing = isRobloxUser && !robloxAge;
+  const selectedRobuxTotal = isRobloxUser ? getRobuxTotal(selected, quantity) : 0;
+  const isRobloxOver500 = isRobloxUser && selectedRobuxTotal > 500;
   const roblox2FaMissingConfirm = isRobloxUser && requiresPlayerData && !roblox2FaConfirmed;
   const primaryField = fields[0];
   const validationCategory = useMemo(() => resolveFazerValidationCategory(game), [game]);
@@ -444,6 +467,7 @@ export function GamePage() {
     setChangeIdOpen(false);
     clearPendingProfileRetry();
     lastVerifiedKeyRef.current = '';
+    setRobloxAge('');
     setRoblox2FaConfirmed(false);
     setLevelUpConfirmed(false);
     setTouched(false);
@@ -518,12 +542,26 @@ export function GamePage() {
   }, [playerIdVerified, notifyTour]);
 
   useEffect(() => {
+    setRobloxAge('');
     setRoblox2FaConfirmed(false);
     setLevelUpConfirmed(false);
     setChangeIdOpen(false);
     clearPendingProfileRetry();
     lastVerifiedKeyRef.current = '';
   }, [game?.id]);
+
+  // Al cambiar la edad de la cuenta en Roblox por usuario, se deselecciona el paquete
+  // si no corresponde a la variante de edad elegida.
+  useEffect(() => {
+    if (!isRobloxUser || !robloxAge || !selected) return;
+    const targetVariant = robloxAge === '18+' ? '18+' : '-18';
+    const selectedVariant = robloxAgeVariantKey(selected);
+    if ((selectedVariant === '18+' || selectedVariant === '-18') && selectedVariant !== targetVariant) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('pkg');
+      setSearchParams(next, { replace: true });
+    }
+  }, [isRobloxUser, robloxAge, selected, searchParams, setSearchParams]);
 
   useEffect(() => () => clearPendingProfileRetry(), []);
 
@@ -625,6 +663,7 @@ export function GamePage() {
   const continueDisabled =
     !selected ||
     !idIsValid ||
+    robloxAgeMissing ||
     !roblox2FaActiveSelected ||
     (requiresFazerValidation && !playerIdVerified) ||
     selectedLevelUpEligibility.blocked ||
@@ -634,17 +673,19 @@ export function GamePage() {
     ? undefined
     : !idIsValid
       ? `Completa ${missingLabel || primaryField?.label || 'los datos solicitados'} para continuar`
-      : !roblox2FaActiveSelected
-        ? 'Selecciona "Sí, la tengo activa" en la verificación en 2 pasos para continuar'
-        : requiresFazerValidation && !playerIdVerified
-          ? `Verifica tu ID de ${validationName} para continuar`
-          : selectedLevelUpEligibility.blocked
-            ? selectedLevelUpEligibility.reason || 'Paquete no disponible para esta cuenta'
-            : levelUpMissingConfirm
-              ? 'Confirma que esta cuenta nunca ha comprado este paquete de Aumento de Nivel'
-              : roblox2FaMissingConfirm
-                ? 'Confirma el aviso de verificación en 2 pasos para continuar'
-                : undefined;
+      : robloxAgeMissing
+        ? 'Selecciona la edad de la cuenta (18+ o U18) para continuar'
+        : !roblox2FaActiveSelected
+          ? 'Selecciona "Sí, la tengo activa" en la verificación en 2 pasos para continuar'
+          : requiresFazerValidation && !playerIdVerified
+            ? `Verifica tu ID de ${validationName} para continuar`
+            : selectedLevelUpEligibility.blocked
+              ? selectedLevelUpEligibility.reason || 'Paquete no disponible para esta cuenta'
+              : levelUpMissingConfirm
+                ? 'Confirma que esta cuenta nunca ha comprado este paquete de Aumento de Nivel'
+                : roblox2FaMissingConfirm
+                  ? 'Confirma que tienes la 2FA activa y elegiste correctamente 18+/U18'
+                  : undefined;
 
   const startCheckout = () => {
     if (!selected) return;
@@ -683,6 +724,7 @@ export function GamePage() {
     if (
       !selected ||
       !idIsValid ||
+      robloxAgeMissing ||
       !roblox2FaActiveSelected ||
       roblox2FaMissingConfirm ||
       selectedLevelUpEligibility.blocked ||
@@ -692,6 +734,12 @@ export function GamePage() {
       if (!idIsValid) {
         toast.error(`Necesitamos tu ${missingLabel || primaryField.label} para continuar.`);
         document.getElementById(`compra-${primaryField.key}`)?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'center',
+        });
+      } else if (robloxAgeMissing) {
+        toast.error('Selecciona la edad de la cuenta (18+ o U18) para continuar.');
+        document.getElementById('compra-roblox-age')?.scrollIntoView({
           behavior: 'smooth',
           block: 'center',
         });
@@ -706,7 +754,7 @@ export function GamePage() {
       } else if (!roblox2FaActiveSelected) {
         toast.error('Debes tener la verificación en 2 pasos activa para continuar.');
       } else if (roblox2FaMissingConfirm) {
-        toast.error('Confirma el aviso de verificación en 2 pasos para continuar.');
+        toast.error('Confirma que tienes la 2FA activa y elegiste correctamente 18+/U18.');
         document.getElementById('compra-roblox-2fa-confirm')?.scrollIntoView({
           behavior: 'smooth',
           block: 'center',
@@ -1048,7 +1096,9 @@ export function GamePage() {
                             // Un acceso guardado trae el ID y sus campos extra.
                             const nextValues = {
                               ...(saved.playerFields ?? {}),
-                              [primaryField.key]: saved.playerId,
+                              [primaryField.key]: isRobloxUser
+                                ? normalizeRobloxUsername(saved.playerId)
+                                : saved.playerId,
                             };
                             setPlayerValues(nextValues);
                             if (validationKey(nextValues) !== lastVerifiedKeyRef.current) {
@@ -1085,23 +1135,117 @@ export function GamePage() {
             )}
 
             {isRobloxUser && (
-              <div className="mt-3 rounded-xl border border-base-600 bg-base-900/70 p-3">
-                <label
-                  htmlFor="compra-roblox-2fa-confirm"
-                  className="flex cursor-pointer select-none items-start gap-2.5 text-xs leading-relaxed text-slate-200"
+              <div className="mt-3 space-y-3">
+                <div
+                  id="compra-roblox-age"
+                  className={cn(
+                    'rounded-xl border p-3 transition-colors',
+                    touched && robloxAgeMissing
+                      ? 'border-neon-red/70 bg-neon-red/5'
+                      : 'border-base-600 bg-base-900/70'
+                  )}
                 >
-                  <input
-                    id="compra-roblox-2fa-confirm"
-                    type="checkbox"
-                    checked={roblox2FaConfirmed}
-                    onChange={(event) => setRoblox2FaConfirmed(event.target.checked)}
-                    className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-base-500 bg-base-800 accent-[#f03030] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neon-red/60"
-                  />
-                  <span>
-                    Confirmo que tengo activa la verificación en 2 pasos (2FA) y entiendo que, si no la
-                    tengo activa, mis Robux pueden llegar incompletos o no llegar.
-                  </span>
-                </label>
+                  <p className="mb-2 text-xs font-semibold text-white">
+                    Edad de la cuenta <span className="text-neon-crimson">*</span>
+                  </p>
+                  <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Edad de la cuenta de Roblox">
+                    {(['18+', 'U18'] as const).map((option) => {
+                      const active = robloxAge === option;
+                      return (
+                        <button
+                          key={option}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => setRobloxAge(option)}
+                          className={cn(
+                            'rounded-lg border px-3 py-2 text-center text-sm font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neon-red/60',
+                            active
+                              ? 'border-neon-red bg-neon-red/20 text-white shadow-[0_0_0_1px_rgba(240,48,48,0.35)]'
+                              : 'border-base-600 bg-base-800 text-slate-300 hover:border-base-500 hover:text-white'
+                          )}
+                        >
+                          {option}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="mt-2 text-[11px] leading-relaxed text-slate-400">
+                    Desde los 16 años verifica tu edad; antes necesitas permiso parental.
+                  </p>
+                  {touched && robloxAgeMissing && (
+                    <p className="mt-1.5 text-[11px] font-medium text-neon-crimson">
+                      Debes elegir 18+ o U18 antes de avanzar al pago.
+                    </p>
+                  )}
+                </div>
+
+                <div
+                  className={cn(
+                    'rounded-xl border p-3.5 transition-colors',
+                    isRobloxOver500
+                      ? 'border-amber-400/80 bg-amber-500/15 ring-1 ring-amber-400/40'
+                      : 'border-amber-500/40 bg-amber-500/10'
+                  )}
+                >
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                    <p className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-amber-200">
+                      <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" aria-hidden />
+                      Antes de comprar
+                    </p>
+                    {isRobloxOver500 && (
+                      <span className="rounded-full border border-amber-300/60 bg-amber-400/20 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-100">
+                        &gt; 500 Robux: 2FA obligatoria
+                      </span>
+                    )}
+                  </div>
+                  <ul className="space-y-1.5 text-xs leading-relaxed text-amber-100/95">
+                    <li>
+                      <strong className="font-semibold text-white">
+                        Activa la 2FA antes de comprar, no después:
+                      </strong>{' '}
+                      <code className="rounded bg-base-950/60 px-1.5 py-0.5 text-[11px] text-amber-100">
+                        Configuración → Seguridad → Verificación en 2 pasos
+                      </code>{' '}
+                      (por correo o app de autenticación).
+                    </li>
+                    <li>
+                      <strong className="font-semibold text-white">Límites habituales:</strong> sin 2FA{' '}
+                      <span className="font-semibold">500</span> Robux/24h y{' '}
+                      <span className="font-semibold">1.000</span>/mes; con 2FA (cuentas elegibles) hasta{' '}
+                      <strong className="font-semibold text-white">5.000 Robux/24h</strong> y{' '}
+                      <strong className="font-semibold text-white">10.000/30 días</strong>.
+                    </li>
+                    <li className="italic text-amber-200/95">
+                      Acepta la transferencia en Roblox. La entrega puede ser parcial.
+                    </li>
+                  </ul>
+                </div>
+
+                <div
+                  className={cn(
+                    'rounded-xl border p-3 transition-colors',
+                    isRobloxOver500 && !roblox2FaConfirmed
+                      ? 'border-amber-400/80 bg-amber-500/10'
+                      : 'border-base-600 bg-base-900/70'
+                  )}
+                >
+                  <label
+                    htmlFor="compra-roblox-2fa-confirm"
+                    className="flex cursor-pointer select-none items-start gap-2.5 text-xs leading-relaxed text-slate-200"
+                  >
+                    <input
+                      id="compra-roblox-2fa-confirm"
+                      type="checkbox"
+                      checked={roblox2FaConfirmed}
+                      onChange={(event) => setRoblox2FaConfirmed(event.target.checked)}
+                      className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-base-500 bg-base-800 accent-[#f03030] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neon-red/60"
+                    />
+                    <span>
+                      Confirmo que tengo la 2FA activa y elegí correctamente 18+/U18
+                    </span>
+                  </label>
+                </div>
               </div>
             )}
           </div>
@@ -1459,24 +1603,35 @@ export function GamePage() {
                 <li className="flex items-start gap-2">
                   <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-neon-crimson" aria-hidden />
                   <span>
-                    Elige <strong className="font-semibold text-white">18+</strong> (18 años o más) o{' '}
-                    <strong className="font-semibold text-white">-18</strong> (menor de 18 años) según la edad configurada en la cuenta.
+                    Elige <strong className="font-semibold text-white">18+</strong> o{' '}
+                    <strong className="font-semibold text-white">U18</strong> según tu cuenta.{' '}
+                    <em>Desde los 16 años verifica tu edad; antes necesitas permiso parental.</em>
                   </span>
                 </li>
                 <li className="flex items-start gap-2">
                   <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-neon-crimson" aria-hidden />
                   <span>
-                    Límite por cuenta:{' '}
-                    <strong className="font-semibold text-white">5.000 Robux cada 24 horas</strong> y{' '}
-                    <strong className="font-semibold text-white">10.000 cada 30 días</strong>.
+                    <strong className="font-semibold text-white">
+                      Activa la 2FA antes de comprar, no después:
+                    </strong>{' '}
+                    <code className="rounded bg-base-800 px-1 py-0.5 text-slate-200">
+                      Configuración → Seguridad → Verificación en 2 pasos
+                    </code>{' '}
+                    (por correo o app de autenticación).
                   </span>
                 </li>
                 <li className="flex items-start gap-2">
                   <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-neon-crimson" aria-hidden />
                   <span>
-                    Activa la <strong className="font-semibold text-white">verificación en 2 pasos (2FA)</strong>{' '}
-                    antes de comprar.
+                    <strong className="font-semibold text-white">Límites habituales:</strong> sin 2FA{' '}
+                    500 Robux/24h y 1.000/mes; con 2FA (cuentas elegibles) hasta{' '}
+                    <strong className="font-semibold text-white">5.000 Robux/24h</strong> y{' '}
+                    <strong className="font-semibold text-white">10.000/30 días</strong>.
                   </span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-neon-crimson" aria-hidden />
+                  <span>Acepta la transferencia en Roblox. La entrega puede ser parcial.</span>
                 </li>
               </ul>
             </div>

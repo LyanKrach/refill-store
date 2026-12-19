@@ -655,7 +655,12 @@ export function sanitizePlayerFields(fields: PlayerField[]): PlayerField[] {
       sanitized.push({
         ...field,
         label: 'Usuario de Roblox',
-        placeholder: /^username\s+roblox$/i.test(field.placeholder?.trim() || '') || !field.placeholder ? 'Usuario de Roblox' : field.placeholder,
+        placeholder:
+          /^username\s+roblox$/i.test(field.placeholder?.trim() || '') ||
+          /^usuario\s+de\s+roblox$/i.test(field.placeholder?.trim() || '') ||
+          !field.placeholder
+            ? 'Ej.: Builderman (sin @)'
+            : field.placeholder,
         pattern: field.pattern === '^\\d{1,30}$' || !field.pattern ? '^[A-Za-z0-9_.]{3,30}$' : field.pattern,
       });
       continue;
@@ -808,8 +813,13 @@ export function resolvePlayerData(
   let playerId: string | null = null;
   let playerId2: string | null = null;
 
+  const isRobloxUser = game.id === ROBLOX_POR_USUARIO_GAME_ID;
+
   for (const field of fields) {
-    const value = (raw[field.key] ?? '').toString().trim();
+    let value = (raw[field.key] ?? '').toString().trim();
+    if (isRobloxUser && field.key === 'player_id' && value.startsWith('@')) {
+      value = value.replace(/^@+/, '').trim();
+    }
 
     if (!value) {
       if (field.required) {

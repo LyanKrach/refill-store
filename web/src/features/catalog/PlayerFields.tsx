@@ -54,6 +54,19 @@ export function isRobloxUserGame(game: Pick<Game, 'id' | 'name'> | null | undefi
   );
 }
 
+/** Elimina espacios iniciales y cualquier `@` al comienzo del usuario de Roblox. */
+export function normalizeRobloxUsername(raw: string): string {
+  return raw.replace(/^\s*@+/, '').replace(/^@+/, '');
+}
+
+const ROBLOX_USERNAME_PLACEHOLDER = 'Ej.: Builderman (sin @)';
+
+function isRobloxUsernameField(field: PlayerField, isRobloxUser: boolean): boolean {
+  if (isRobloxUser && field.key === 'player_id') return true;
+  const label = (field.label || '').trim();
+  return /^usuario\s+de\s+roblox$/i.test(label) || /^username\s+roblox$/i.test(label);
+}
+
 /** Campos del juego, con respaldo para documentos antiguos sin `playerFields`. */
 export function gameFields(game: Game | null | undefined): PlayerField[] {
   if (!game) return [DEFAULT_PLAYER_FIELD];
@@ -103,7 +116,7 @@ export function gameFields(game: Game | null | undefined): PlayerField[] {
       f = {
         ...f,
         label: /^username\s+roblox$/i.test(rawLabel) || !rawLabel ? 'Usuario de Roblox' : rawLabel,
-        placeholder: !f.placeholder || /^username\s+roblox$/i.test(f.placeholder.trim()) ? 'Usuario de Roblox' : f.placeholder,
+        placeholder: ROBLOX_USERNAME_PLACEHOLDER,
         pattern: !f.pattern || f.pattern === '^\\d{1,30}$' ? '^[A-Za-z0-9_.]{3,30}$' : f.pattern,
         type: 'text',
       };
@@ -344,7 +357,8 @@ export function PlayerFields({
             );
           }
 
-          const trimmed = value.trim();
+          const robloxUsername = isRobloxUsernameField(field, isRobloxUser);
+          const trimmed = (robloxUsername ? normalizeRobloxUsername(value) : value).trim();
           const valid = trimmed.length > 0 && patterns[field.key].test(trimmed);
           const invalid = trimmed.length > 0 && !valid;
 
@@ -356,16 +370,17 @@ export function PlayerFields({
               type={field.type === 'password' ? 'password' : 'text'}
               inputMode={field.type === 'number' ? 'numeric' : field.type === 'email' ? 'email' : 'text'}
               autoComplete={field.type === 'password' ? 'new-password' : 'off'}
-              placeholder={field.placeholder || field.label}
+              placeholder={robloxUsername ? ROBLOX_USERNAME_PLACEHOLDER : field.placeholder || field.label}
               value={value}
               onChange={(event) => {
                 // Los identificadores se conservan como texto: convertirlos a
                 // number pierde precisión en IDs largos, y un límite fijo puede
                 // recortar IDs válidos (por ejemplo, los de Delta Force).
-                const next =
+                const rawNext =
                   field.type === 'number'
-                    ? onlyDigits(event.target.value).slice(0, 120)
-                    : event.target.value.slice(0, 120);
+                    ? onlyDigits(event.target.value)
+                    : event.target.value;
+                const next = (robloxUsername ? normalizeRobloxUsername(rawNext) : rawNext).slice(0, 120);
                 onChange({ ...values, [field.key]: next });
               }}
               onBlur={onBlur}
