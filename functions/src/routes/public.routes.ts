@@ -25,6 +25,7 @@ import { rateLimit } from '../middleware/rateLimit';
 import * as fazerCards from '../services/fazercards';
 import * as chatbotService from '../services/chatbot';
 import * as centralOne from '../services/centralOne';
+import * as steamGifter from '../services/steamGifter';
 import {
   fetchEnrichedFreeFireProfile,
   type EnrichedFreeFireProfile,
@@ -919,5 +920,59 @@ publicRouter.get(
         videoUrl: modalsService.toEmbedUrl(modal.videoUrl),
       })),
     });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// Cotizador y Regalos de Steam (Venezuela, cc=VE)
+// ---------------------------------------------------------------------------
+
+const steamPublicLimit = rateLimit({
+  name: 'steam_public',
+  max: 30,
+  windowSeconds: 60,
+  keyResolver: (req) => clientIp(req) ?? req.user?.uid ?? 'anon',
+  message: 'Demasiadas consultas a Steam seguidas. Espera un momento e intenta de nuevo.',
+});
+
+/** Estado general del módulo (cupo diario, horario y límites) para mostrar en `/steam`. */
+publicRouter.get(
+  '/steam/status',
+  steamPublicLimit,
+  asyncHandler(async (_req, res) => {
+    const status = await steamGifter.getSteamPublicStatus();
+    ok(res, status);
+  })
+);
+
+/** Buscador en Steam Store Venezuela (`cc=VE`, `l=spanish`) con caché de 7 min. */
+publicRouter.get(
+  '/steam/search',
+  steamPublicLimit,
+  asyncHandler(async (req, res) => {
+    const { q } = parseQuery(
+      req,
+      z.object({
+        q: z.string().trim().min(2, 'Escribe al menos 2 caracteres.').max(80),
+      })
+    );
+    const result = await steamGifter.searchSteamGames(q);
+    ok(res, result);
+  })
+);
+
+/** Cotización detallada de un juego de Steam con cupos y recomendación de Gift Card. */
+publicRouter.get(
+  '/steam/quote/:appId',
+  steamPublicLimit,
+  asyncHandler(async (req, res) => {
+    const { appId } = parseParams(
+      req,
+      z.object({
+        appId: z.string().trim().regex(/^\d{1,10}$/, 'AppID de Steam inválido.'),
+      })
+    );
+    const quote = await steamGifter.quoteSteamGame(appId);
+    ok(res, quote);
   })
 );

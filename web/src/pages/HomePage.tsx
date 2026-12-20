@@ -398,6 +398,35 @@ export function HomePage() {
     <div className="w-full max-w-full space-y-10 overflow-x-hidden">
       <ActivityTicker />
       <Hero />
+      <section className="mx-auto max-w-6xl px-4">
+        <Link
+          to={ROUTES.steam}
+          className="neon-card group relative flex flex-col justify-between gap-4 overflow-hidden border-sky-500/35 bg-gradient-to-r from-[#0e1b2e] via-[#132238] to-[#1a1333] p-5 transition-all hover:-translate-y-0.5 hover:border-sky-400/60 hover:shadow-lg hover:shadow-sky-500/15 sm:flex-row sm:items-center sm:p-6"
+          data-surface="dark"
+        >
+          <div className="pointer-events-none absolute -right-12 -top-12 h-40 w-40 rounded-full bg-sky-500/15 blur-3xl" aria-hidden />
+          <div className="relative flex items-start gap-4">
+            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-sky-400/30 bg-sky-500/15 text-sky-300 shadow-inner">
+              <Gift className="h-6 w-6" aria-hidden />
+            </span>
+            <div>
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/30 bg-sky-500/15 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-sky-200">
+                Nuevo · Región Venezuela (USD-LATAM)
+              </span>
+              <h2 className="mt-1.5 text-lg font-black text-white sm:text-xl">
+                Cotizador de Juegos de Steam
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-300 sm:text-sm">
+                Busca cualquier juego de Steam y págalo en Bs con Pago Móvil verificado o Gift Card instantánea.
+              </p>
+            </div>
+          </div>
+          <span className="relative inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-sky-500 px-5 py-3 text-sm font-black text-slate-950 shadow-lg shadow-sky-500/20 transition group-hover:bg-sky-400">
+            Cotizar juego
+            <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" aria-hidden />
+          </span>
+        </Link>
+      </section>
       <ActiveOrdersStrip />
 
       <span id="catalogo" className="sr-only" aria-hidden />

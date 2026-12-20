@@ -538,7 +538,25 @@ export async function prepareManualOrder(orderId: string): Promise<DispatchOutco
     config.whatsapp?.adminNumber?.trim() ||
     config.whatsapp?.supportNumber?.trim() ||
     '584122686326';
-  const whatsappUrl = buildManualOrderUrl(order, adminPhone, fields);
+  const isSteamGift = order.orderType === 'steam_gift';
+  const steamUrl = isSteamGift && order.steamAppId ? `https://store.steampowered.com/app/${order.steamAppId}` : null;
+  const whatsappUrl = isSteamGift
+    ? buildWhatsappUrl(
+        adminPhone,
+        [
+          '🎁 NUEVO REGALO STEAM PAGADO - REFILL STORE',
+          '',
+          `🎮 Juego: ${order.steamGameName ?? order.productName}`,
+          `🆔 AppID: ${order.steamAppId ?? 'N/D'}`,
+          ...(steamUrl ? [`🔗 Link: ${steamUrl}`] : []),
+          `👤 Código de Amigo Steam: ${order.steamFriendCode ?? order.playerId}`,
+          `📱 WhatsApp cliente: ${order.contactPhone ?? 'N/D'}`,
+          `💵 Pagado: ${order.pricing.totalBs.toFixed(2)} Bs ($${order.pricing.totalUsd.toFixed(2)} USD)`,
+          `🧾 Referencia: ${order.payment.reference ?? 'N/D'}`,
+          `🔖 Orden: ${order.code}`,
+        ].join('\n')
+      )
+    : buildManualOrderUrl(order, adminPhone, fields);
 
   await orders().doc(orderId).set(
     {
@@ -558,8 +576,9 @@ export async function prepareManualOrder(orderId: string): Promise<DispatchOutco
   await addEvent({
     orderId,
     type: 'manual_ready',
-    message:
-      flow === 'whatsapp'
+    message: isSteamGift
+      ? 'Pago verificado. Regalo de Steam en cola para envío por el equipo.'
+      : flow === 'whatsapp'
         ? 'Pago verificado. Producto manual listo para gestionar por WhatsApp.'
         : 'Pago verificado. Producto manual pendiente de entrega por el equipo.',
     status: 'awaiting_manual',
@@ -572,7 +591,9 @@ export async function prepareManualOrder(orderId: string): Promise<DispatchOutco
   const contactLink = contactPhone
     ? buildWhatsappUrl(
         contactPhone,
-        `Hola 👋 Soy de Refill Store. Vi tu orden ${order.code} (${describeOrder(order)}). Ya la estoy gestionando.`
+        isSteamGift
+          ? `Hola 👋 Soy de Refill Store. Recibimos tu Pago Móvil para el regalo de Steam "${order.steamGameName ?? order.productName}" (Orden ${order.code}). Te enviaremos la solicitud de amistad al código ${order.steamFriendCode ?? order.playerId}.`
+          : `Hola 👋 Soy de Refill Store. Vi tu orden ${order.code} (${describeOrder(order)}). Ya la estoy gestionando.`
       )
     : null;
 
@@ -580,8 +601,9 @@ export async function prepareManualOrder(orderId: string): Promise<DispatchOutco
     notifications.notify({
       uid: order.uid,
       title: 'Pago confirmado ✅',
-      body:
-        flow === 'whatsapp'
+      body: isSteamGift
+        ? `Tu regalo "${order.steamGameName ?? order.productName}" está en cola. Recibirás una solicitud de amistad en Steam (código ${order.steamFriendCode ?? order.playerId}).`
+        : flow === 'whatsapp'
           ? `Tu ${describeOrder(order)} se entrega por WhatsApp. Abre el chat para completarlo.`
           : `Tu ${describeOrder(order)} está siendo procesada. Te avisamos aquí y por correo apenas esté lista.`,
       type: 'order',
@@ -590,24 +612,53 @@ export async function prepareManualOrder(orderId: string): Promise<DispatchOutco
     adminAlerts.alert({
       kind: 'manual_order',
       severity: 'warning',
-      title: `Producto manual pagado · ${order.code}`,
-      body: [
-        `${describeOrder(order)} (${order.gameName}).`,
-        `Cuenta a recargar: ${order.playerId}.`,
-        `Cobrado: ${order.pricing.totalBs.toFixed(2)} Bs.`,
-        contactPhone
-          ? `Escríbele tú: ${contactPhone}${contactLink ? ` — ${contactLink}` : ''}`
-          : flow === 'whatsapp'
-            ? 'El cliente puede escribir por WhatsApp.'
-            : 'Entrégalo y márcalo como completado desde el panel.',
-      ].join('\n'),
+      title: isSteamGift
+        ? `Regalo Steam pagado · ${order.code}`
+        : `Producto manual pagado · ${order.code}`,
+      body: isSteamGift
+        ? [
+            `Juego: ${order.steamGameName ?? order.productName}`,
+            `AppID: ${order.steamAppId ?? 'N/D'}`,
+            steamUrl ? `Link: ${steamUrl}` : null,
+            `Código de Amigo Steam: ${order.steamFriendCode ?? order.playerId}`,
+            `Precio Steam VE: $${(order.steamPriceUsd ?? 0).toFixed(2)} USD`,
+            `Monto pagado: ${order.pricing.totalBs.toFixed(2)} Bs ($${order.pricing.totalUsd.toFixed(2)} USD)`,
+            contactPhone
+              ? `WhatsApp cliente: ${contactPhone}${contactLink ? ` — ${contactLink}` : ''}`
+              : 'Sin WhatsApp registrado.',
+          ]
+            .filter(Boolean)
+            .join('\n')
+        : [
+            `${describeOrder(order)} (${order.gameName}).`,
+            `Cuenta a recargar: ${order.playerId}.`,
+            `Cobrado: ${order.pricing.totalBs.toFixed(2)} Bs.`,
+            contactPhone
+              ? `Escríbele tú: ${contactPhone}${contactLink ? ` — ${contactLink}` : ''}`
+              : flow === 'whatsapp'
+                ? 'El cliente puede escribir por WhatsApp.'
+                : 'Entrégalo y márcalo como completado desde el panel.',
+          ].join('\n'),
       link: `/admin/ordenes/${orderId}`,
-      data: {
-        code: order.code,
-        playerId: order.playerId,
-        customer: order.user.email,
-        contactPhone,
-      },
+      data: isSteamGift
+        ? {
+            code: order.code,
+            orderType: 'steam_gift',
+            steamAppId: order.steamAppId ?? null,
+            steamGameName: order.steamGameName ?? order.productName,
+            steamUrl,
+            steamFriendCode: order.steamFriendCode ?? order.playerId,
+            contactPhone,
+            amountBs: order.pricing.totalBs,
+            amountUsd: order.pricing.totalUsd,
+            customer: order.user.email,
+          }
+        : {
+            code: order.code,
+            playerId: order.playerId,
+            customer: order.user.email,
+            contactPhone,
+          },
     }),
   ]);
 

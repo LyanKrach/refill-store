@@ -11,6 +11,7 @@ import { useConfig } from '@/providers/ConfigProvider';
 import { ROUTES } from '@/lib/constants';
 
 import { HomePage } from '@/pages/HomePage';
+import { SteamPage } from '@/pages/SteamPage';
 import { GamePage } from '@/pages/GamePage';
 import { FamilyPage } from '@/pages/FamilyPage';
 import { CheckoutPage } from '@/pages/CheckoutPage';
@@ -97,6 +98,7 @@ export function App() {
         {/* --- Tienda --- */}
         <Route element={<StoreMaintenanceGate />}>
           <Route index element={<HomePage />} />
+          <Route path="steam" element={<SteamPage />} />
           <Route path="familia/:family" element={<FamilyPage />} />
           <Route path="juego/:slug" element={<GamePage />} />
           {/* El checkout es público hasta el momento de pagar: así el usuario

@@ -45,11 +45,22 @@ function OrderRow({ order }: { order: Order }) {
                 MANUAL
               </span>
             )}
+            {order.orderType === 'steam_gift' && (
+              <span className="rounded-full bg-sky-500/20 px-2 py-0.5 text-[10px] font-semibold text-sky-300">
+                STEAM GIFT
+              </span>
+            )}
           </div>
 
-          <p className="mt-1 truncate text-sm text-white">{shortOrderItem(order)}</p>
+          <p className="mt-1 truncate text-sm text-white">
+            {order.orderType === 'steam_gift'
+              ? `${order.steamGameName ?? order.productName} (AppID ${order.steamAppId ?? '—'})`
+              : shortOrderItem(order)}
+          </p>
           <p className="mt-0.5 truncate text-xs text-slate-400">
-            {customerContact} · ID <span className="tabular">{order.playerId}</span>
+            {customerContact} ·{' '}
+            {order.orderType === 'steam_gift' ? 'Steam ' : 'ID '}
+            <span className="tabular">{order.steamFriendCode ?? order.playerId}</span>
           </p>
           <p className="mt-0.5 text-xs text-slate-500">{formatDateTime(order.createdAt)}</p>
         </div>

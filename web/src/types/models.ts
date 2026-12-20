@@ -446,9 +446,91 @@ export interface Order {
   estado?: OrderBusinessEstado;
   subOrdenes?: OrderSubOrden[];
   metricsAccounted?: boolean;
+  orderType?: 'steam_gift';
+  steamAppId?: number;
+  steamGameName?: string;
+  steamPriceUsd?: number;
+  steamFriendCode?: string;
+  steamHeaderImage?: string | null;
+  steamRegionConfirmed?: boolean;
+  quotaDate?: string;
   createdAt: TimestampLike;
   updatedAt: TimestampLike;
   expiresAt: TimestampLike;
+}
+
+export interface SteamSearchResultItem {
+  appId: number;
+  name: string;
+  image: string | null;
+  steamPriceUsd: number | null;
+  initialPriceUsd: number | null;
+  discountPercent: number;
+  isFree: boolean;
+  priceUsd: number | null;
+  priceBs: number | null;
+}
+
+export interface SteamSearchResponse {
+  query: string;
+  rate: number;
+  items: SteamSearchResultItem[];
+  cached: boolean;
+}
+
+export interface RecommendedSteamGiftCard {
+  productId: string;
+  gameId: string;
+  gameName: string;
+  region: string;
+  name: string;
+  nominalUsd: number;
+  priceUsd: number;
+  priceBs: number;
+  imageUrl: string | null;
+  checkoutPath: string;
+  gamePath: string;
+  coversFullPrice: boolean;
+}
+
+export interface SteamStatusResponse {
+  enabled: boolean;
+  dailyQuota: number;
+  usedToday: number;
+  remainingQuota: number;
+  quotaDate: string;
+  minGamePriceUsd: number;
+  maxGamePriceUsd: number;
+  deliveryEtaText: string;
+  steamSenderHint: string;
+  rate: number;
+}
+
+export interface SteamQuoteResponse {
+  appId: number;
+  name: string;
+  image: string | null;
+  shortDescription: string | null;
+  steamUrl: string;
+  isFree: boolean;
+  steamPriceUsd: number | null;
+  initialPriceUsd: number | null;
+  discountPercent: number;
+  priceUsd: number | null;
+  priceBs: number | null;
+  rate: number;
+  enabled: boolean;
+  canGiftDirect: boolean;
+  reasonUnavailable: string | null;
+  dailyQuota: number;
+  usedToday: number;
+  remainingQuota: number;
+  quotaDate: string;
+  minGamePriceUsd: number;
+  maxGamePriceUsd: number;
+  deliveryEtaText: string;
+  steamSenderHint: string;
+  recommendedGiftCard: RecommendedSteamGiftCard | null;
 }
 
 export interface OrderEvent {

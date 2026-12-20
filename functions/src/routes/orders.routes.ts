@@ -155,6 +155,63 @@ ordersRouter.post(
   })
 );
 
+const createSteamGiftOrderSchema = z.object({
+  appId: z.coerce.number().int().positive(),
+  steamFriendCode: z
+    .string()
+    .trim()
+    .regex(/^\d{4,15}$/, 'El Código de Amigo de Steam debe contener solo dígitos (4 a 15).'),
+  whatsapp: z
+    .string()
+    .trim()
+    .regex(/^[\d+\s()-]{7,20}$/, 'Ingresa un número de WhatsApp válido.'),
+  regionConfirmed: z.literal(true, {
+    errorMap: () => ({
+      message: 'Debes confirmar que tu cuenta de Steam es región Venezuela (USD-LATAM).',
+    }),
+  }),
+  paymentMethod: z.enum(['pagomovil_bdv', 'transfer', 'binance_pay']).default('pagomovil_bdv'),
+});
+
+/** Crea una orden `steam_gift` recalculando el precio directamente desde Steam `cc=VE`. */
+ordersRouter.post(
+  '/steam-gift',
+  orderCreateUidLimit,
+  orderCreateIpLimit,
+  asyncHandler(async (req, res) => {
+    const user = currentUser(req);
+    const currentConfig = await getConfig();
+    if (isEffectiveMaintenanceActive(currentConfig) && !user.isStaff) {
+      throw maintenance(currentConfig.features.maintenanceMessage);
+    }
+    const body = parseBody(req, createSteamGiftOrderSchema);
+    const profile = await usersService.ensureProfile(user, {
+      ip: clientIp(req),
+      userAgent: userAgent(req),
+    });
+
+    const order = await ordersService.createSteamGiftOrder(user, profile, {
+      appId: body.appId,
+      steamFriendCode: body.steamFriendCode,
+      whatsapp: body.whatsapp,
+      regionConfirmed: body.regionConfirmed,
+      paymentMethod: body.paymentMethod,
+      ip: clientIp(req),
+      userAgent: userAgent(req),
+    });
+
+    const config = await getConfig();
+    ok(
+      res,
+      {
+        order: ordersService.toCustomerOrder(order),
+        payment: ordersService.toPaymentInstructions(order, config),
+      },
+      201
+    );
+  })
+);
+
 const topupSchema = z.object({
   amountUsd: z.coerce.number().min(1, 'El mínimo es $1.').max(100, 'El máximo por ahora es $100.'),
   paymentMethod: z.enum(['pagomovil_bdv', 'transfer', 'binance_pay']).default('pagomovil_bdv'),
@@ -322,13 +379,19 @@ ordersRouter.get(
       payment: ordersService.toPaymentInstructions(order, config),
       // Etiquetas de los campos que se pidieron, para poder mostrarlos con su
       // nombre («Zone ID») en vez de con la clave interna.
-      playerFieldLabels: game
-        ? catalog.resolvePlayerFields(game).map((field) => ({
-            key: field.key,
-            label: field.label,
-            sensitive: field.sensitive,
-          }))
-        : [],
+      playerFieldLabels:
+        order.orderType === 'steam_gift'
+          ? [
+              { key: 'steamFriendCode', label: 'Código de Amigo Steam', sensitive: false },
+              { key: 'steamAppId', label: 'AppID Steam', sensitive: false },
+            ]
+          : game
+            ? catalog.resolvePlayerFields(game).map((field) => ({
+                key: field.key,
+                label: field.label,
+                sensitive: field.sensitive,
+              }))
+            : [],
     });
   })
 );

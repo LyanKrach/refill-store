@@ -19,7 +19,7 @@
  */
 import { FieldValue } from 'firebase-admin/firestore';
 import type { Query } from 'firebase-admin/firestore';
-import { db, orders, paymentRefs, playerIdCache, now, minutesFromNow } from '../config/firebase';
+import { db, orders, paymentRefs, playerIdCache, steamGifterConfigDoc, now, minutesFromNow } from '../config/firebase';
 import {
   failedPrecondition,
   forbidden,
@@ -60,6 +60,8 @@ import { buildManualOrderUrl } from './whatsapp';
 import { buildCallPlan } from './dispatch';
 import { isGuestWhatsappOrder } from '../lib/phone';
 import { resolveWebUserForWhatsappOrder } from './whatsappSync';
+import { todayCaracasKey } from './bcvRates';
+import * as steamGifter from './steamGifter';
 import type { AuthUser } from '../middleware/auth';
 import type {
   AppConfig,
@@ -985,6 +987,293 @@ export async function createWalletTopupOrder(
   log.info('Orden de recarga creada', { orderId: orderRef.id, code: order.code, totalBs });
 
   return { id: orderRef.id, ...order };
+}
+
+export interface CreateSteamGiftOrderInput {
+  appId: number;
+  steamFriendCode: string;
+  whatsapp: string;
+  regionConfirmed: boolean;
+  paymentMethod?: PaymentMethod;
+  ip: string | null;
+  userAgent: string | null;
+}
+
+/**
+ * Crea una orden `steam_gift` reutilizando el flujo estándar de Pago Móvil.
+ *
+ * Protecciones clave:
+ *  - Nunca confía en precios enviados por el cliente: vuelve a consultar
+ *    `appdetails?appids={appId}&cc=VE` sin caché.
+ *  - Valida `enabled`, rango de precio y cupo diario (`America/Caracas`) dentro
+ *    de una transacción de Firestore antes de escribir la orden.
+ *  - Fija vencimiento en 20 minutos para el Pago Móvil.
+ */
+export async function createSteamGiftOrder(
+  user: AuthUser,
+  profile: UserProfile,
+  input: CreateSteamGiftOrderInput
+): Promise<Order> {
+  if (isBlockedEmailDomain(user.email ?? profile.email)) {
+    throw invalidArgument('No se permiten correos de dominios de prueba o desechables.');
+  }
+
+  if (input.regionConfirmed !== true) {
+    throw invalidArgument(
+      'Debes confirmar que tu cuenta de Steam es región Venezuela (USD-LATAM).'
+    );
+  }
+
+  const steamFriendCode = String(input.steamFriendCode ?? '').trim();
+  if (!/^\d{4,15}$/.test(steamFriendCode)) {
+    throw invalidArgument('El Código de Amigo de Steam debe tener solo dígitos (4 a 15).');
+  }
+
+  const contactPhone = String(input.whatsapp ?? '').trim();
+  if (!/^[\d+\s()-]{7,20}$/.test(contactPhone)) {
+    throw invalidArgument('Ingresa un número de WhatsApp válido.');
+  }
+
+  const config = await getConfig();
+  assertStoreNotInMaintenance(config, user);
+  usersService.assertNotBanned(profile);
+  await usersService.assertEmailVerified(user, profile);
+
+  await expireOwnStaleOrders(user.uid);
+
+  const openOrders = await orders()
+    .where('uid', '==', user.uid)
+    .where('status', 'in', ['awaiting_payment', 'verifying', 'payment_rejected'])
+    .count()
+    .get();
+
+  if (openOrders.data().count >= config.checkout.maxOpenOrdersPerUser) {
+    throw failedPrecondition(
+      `Tienes ${openOrders.data().count} órdenes sin pagar. Complétalas o cancélalas antes de crear otra.`,
+      { code: 'too_many_open_orders', openOrders: openOrders.data().count }
+    );
+  }
+
+  await assertNotInUnpaidCancelCooldown(user);
+
+  // Re-consulta fresca a Steam (nunca usa caché ni valores del frontend).
+  const details = await steamGifter.fetchSteamAppDetails(input.appId, { bypassCache: true });
+  if (details.isFree) {
+    throw failedPrecondition('Este juego es gratuito (Free-to-Play) en Steam.');
+  }
+  if (details.steamPriceUsd === null || details.steamPriceUsd <= 0) {
+    throw failedPrecondition(
+      'Este juego no tiene precio disponible para compra directa en Steam Venezuela.'
+    );
+  }
+
+  const wantsTransfer = input.paymentMethod === 'transfer' && config.transfer.enabled;
+  const wantsBinancePay = input.paymentMethod === 'binance_pay' && config.binancePay.enabled;
+  if (input.paymentMethod === 'transfer' && !config.transfer.enabled) {
+    throw failedPrecondition('La transferencia bancaria no está disponible ahora mismo.');
+  }
+  if (input.paymentMethod === 'binance_pay' && !config.binancePay.enabled) {
+    throw failedPrecondition('Binance Pay no está disponible ahora mismo.');
+  }
+
+  const paymentMethod: PaymentMethod = wantsTransfer
+    ? 'transfer'
+    : wantsBinancePay
+      ? 'binance_pay'
+      : 'pagomovil_bdv';
+
+  const bankSnapshot =
+    paymentMethod === 'transfer'
+      ? {
+          code: config.transfer.code,
+          name: config.transfer.name,
+          idNumber: config.transfer.idNumber,
+          phone: '',
+          accountNumber: config.transfer.accountNumber,
+          accountType: config.transfer.accountType,
+        }
+      : paymentMethod === 'binance_pay'
+        ? { code: '', name: 'Binance Pay', idNumber: '', phone: '', binancePayId: config.binancePay.payId }
+        : {
+            code: config.bank.code,
+            name: config.bank.name,
+            idNumber: config.bank.idNumber,
+            phone: config.bank.phone,
+          };
+
+  const quotaDate = todayCaracasKey();
+  const rate = config.rate.value;
+  const roundToBs = config.pricing.roundToBs;
+  const orderRef = orders().doc();
+  const code = generateOrderCode();
+  const timestamp = now();
+  const expiresAt = minutesFromNow(steamGifter.STEAM_GIFT_ORDER_EXPIRY_MINUTES);
+
+  const createdOrder = await db.runTransaction(async (tx) => {
+    const [cfgSnap, quotaSnap] = await Promise.all([
+      tx.get(steamGifterConfigDoc()),
+      tx.get(orders().where('quotaDate', '==', quotaDate)),
+    ]);
+
+    const steamCfg = await steamGifter.readSteamGifterConfigFromSnap(cfgSnap);
+    if (!steamCfg.enabled) {
+      throw failedPrecondition(
+        'El servicio de Regalos Directos de Steam está pausado temporalmente. Puedes usar una Steam Wallet Gift Card.',
+        { code: 'steam_gifter_disabled' }
+      );
+    }
+
+    if (details.steamPriceUsd! < steamCfg.minGamePriceUsd) {
+      throw failedPrecondition(
+        `El precio mínimo para regalo directo es $${steamCfg.minGamePriceUsd.toFixed(2)} USD.`,
+        { code: 'steam_price_out_of_range' }
+      );
+    }
+
+    if (details.steamPriceUsd! > steamCfg.maxGamePriceUsd) {
+      throw failedPrecondition(
+        `Este juego supera el máximo de $${steamCfg.maxGamePriceUsd.toFixed(2)} USD para regalo directo. Puedes comprarlo con Steam Wallet Gift Card.`,
+        { code: 'steam_price_out_of_range' }
+      );
+    }
+
+    const { remainingQuota } = steamGifter.countSteamQuotaDocs(
+      quotaSnap.docs,
+      steamCfg.dailyQuota
+    );
+    if (remainingQuota <= 0) {
+      throw failedPrecondition(
+        'Ya se agotaron los cupos de regalos directos por hoy. Vuelve mañana a las 00:00 VET o compra una Steam Wallet Gift Card instantánea.',
+        { code: 'steam_quota_exhausted' }
+      );
+    }
+
+    const priceUsd = steamGifter.calculateSteamGiftPriceUsd(details.steamPriceUsd!, steamCfg);
+    const totalBs = usdToBs(priceUsd, rate, roundToBs);
+    const costUsd = details.steamPriceUsd!;
+    const profitUsd = round(priceUsd - costUsd, 4);
+
+    const order: Omit<Order, 'id'> = {
+      code,
+      uid: user.uid,
+      userId: user.uid,
+      canal: 'WEB',
+      origen: 'WEB',
+      clienteContacto: contactPhone,
+      juego: steamGifter.STEAM_GIFT_GAME_NAME,
+      paqueteNombre: details.name,
+      productIds: [details.appId],
+      montoBs: totalBs,
+      tasaBcv: rate,
+      montoUsd: priceUsd,
+      costoProveedorUsd: costUsd,
+      gananciaNetaUsd: profitUsd,
+      tipoDespacho: 'MANUAL',
+      subOrdenes: [],
+      user: {
+        email: user.email,
+        displayName: profile.displayName ?? user.displayName,
+        photoURL: profile.photoURL ?? user.photoURL,
+      },
+      gameId: steamGifter.STEAM_GIFT_GAME_ID,
+      gameName: steamGifter.STEAM_GIFT_GAME_NAME,
+      providerGameId: details.appId,
+      provider: 'manual',
+      providerFamily: 'game_key',
+      productId: `steam-app-${details.appId}`,
+      productName: details.name,
+      productSku: `STEAM-${details.appId}`,
+      productAmount: 1,
+      productBonus: 0,
+      fulfillment: 'manual',
+      playerId: steamFriendCode,
+      playerId2: null,
+      playerNickname: null,
+      playerFields: {
+        steamFriendCode,
+        steamAppId: String(details.appId),
+      },
+      pricing: {
+        unitUsd: priceUsd,
+        quantity: 1,
+        subtotalUsd: priceUsd,
+        discountUsd: 0,
+        totalUsd: priceUsd,
+        walletAppliedUsd: 0,
+        amountDueUsd: priceUsd,
+        rate,
+        totalBs,
+        couponCode: null,
+        creatorCode: null,
+        costUsd,
+        profitUsd,
+      },
+      creator: null,
+      contactPhone,
+      emailsSent: [],
+      payment: {
+        method: paymentMethod,
+        reference: null,
+        reportedAmountBs: null,
+        partials: [],
+        paidBs: 0,
+        verifiedAt: null,
+        attempts: 0,
+        providerResponse: null,
+        bankSnapshot,
+      },
+      dispatch: {
+        calls: [],
+        startedAt: null,
+        completedAt: null,
+        lastError: null,
+      },
+      whatsappUrl: null,
+      status: 'awaiting_payment',
+      customerNote: `Regalo Steam (AppID ${details.appId}) — Código de Amigo: ${steamFriendCode}`,
+      adminNote: null,
+      meta: { ip: input.ip, userAgent: input.userAgent },
+      orderType: 'steam_gift',
+      steamAppId: details.appId,
+      steamGameName: details.name,
+      steamPriceUsd: details.steamPriceUsd!,
+      steamFriendCode,
+      steamHeaderImage: details.image,
+      steamRegionConfirmed: true,
+      quotaDate,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      expiresAt,
+    };
+
+    tx.set(orderRef, order);
+    return { id: orderRef.id, ...order } as Order;
+  });
+
+  await Promise.all([
+    addEvent({
+      orderId: createdOrder.id,
+      type: 'created',
+      message: `Orden de regalo Steam creada (${details.name}) por ${createdOrder.pricing.totalBs.toFixed(2)} Bs.`,
+      status: createdOrder.status,
+      actor: 'customer',
+      actorUid: user.uid,
+    }),
+    usersService.registerCreatedOrder(user.uid),
+    stats.trackEvent({ type: 'order_created', order: createdOrder }),
+  ]);
+
+  log.info('Orden steam_gift creada', {
+    orderId: createdOrder.id,
+    code: createdOrder.code,
+    appId: details.appId,
+    steamPriceUsd: details.steamPriceUsd,
+    priceUsd: createdOrder.pricing.totalUsd,
+    totalBs: createdOrder.pricing.totalBs,
+    quotaDate,
+  });
+
+  return createdOrder;
 }
 
 // ---------------------------------------------------------------------------
@@ -2579,8 +2868,11 @@ export async function markCompleted(
     !isWhatsappGuest
       ? notifications.notify({
           uid: order.uid,
-          title: '¡Tu recarga fue entregada! 🎮',
-          body: `${describeOrder(order)} ya está acreditado en ${order.playerId}.`,
+          title: order.orderType === 'steam_gift' ? '¡Tu regalo de Steam fue enviado! 🎮' : '¡Tu recarga fue entregada! 🎮',
+          body:
+            order.orderType === 'steam_gift'
+              ? `${order.steamGameName ?? order.productName} ya fue enviado a tu cuenta de Steam (Código ${order.steamFriendCode ?? order.playerId}).`
+              : `${describeOrder(order)} ya está acreditado en ${order.playerId}.`,
           type: 'order',
           link: `/orden/${orderId}`,
         })

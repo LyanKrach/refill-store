@@ -702,10 +702,32 @@ export interface Order {
   estado?: OrderBusinessEstado;
   subOrdenes?: OrderSubOrden[];
   metricsAccounted?: boolean;
+  /** Tipo especial de orden (ej. `'steam_gift'` para regalos directos de Steam). */
+  orderType?: 'steam_gift';
+  steamAppId?: number;
+  steamGameName?: string;
+  steamPriceUsd?: number;
+  steamFriendCode?: string;
+  steamHeaderImage?: string | null;
+  steamRegionConfirmed?: boolean;
+  /** Fecha del cupo diario en `America/Caracas` (`YYYY-MM-DD`). */
+  quotaDate?: string;
   createdAt: TimestampLike;
   updatedAt: TimestampLike;
   /** Momento en que la orden caduca si no se paga. */
   expiresAt: TimestampLike;
+}
+
+/** Configuración editable sin redespliegue en `config/steamGifter`. */
+export interface SteamGifterConfig {
+  enabled: boolean;
+  dailyQuota: number;
+  marginPercent: number;
+  minProfitUsd: number;
+  minGamePriceUsd: number;
+  maxGamePriceUsd: number;
+  deliveryEtaText: string;
+  steamSenderHint: string;
 }
 
 /** Evento del historial de una orden (subcolección `orders/{id}/events`). */

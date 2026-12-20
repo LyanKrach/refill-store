@@ -569,13 +569,19 @@ adminRouter.get(
       guestCustomerStats,
       // Sin esto, una orden de Mobile Legends mostraría `zoneId: 2345` con la
       // clave interna en lugar de «Zone ID».
-      playerFieldLabels: game
-        ? catalog.resolvePlayerFields(game).map((field) => ({
-            key: field.key,
-            label: field.label,
-            sensitive: field.sensitive,
-          }))
-        : [],
+      playerFieldLabels:
+        order.orderType === 'steam_gift'
+          ? [
+              { key: 'steamFriendCode', label: 'Código de Amigo Steam', sensitive: false },
+              { key: 'steamAppId', label: 'AppID Steam', sensitive: false },
+            ]
+          : game
+            ? catalog.resolvePlayerFields(game).map((field) => ({
+                key: field.key,
+                label: field.label,
+                sensitive: field.sensitive,
+              }))
+            : [],
     });
   })
 );

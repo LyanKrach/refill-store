@@ -417,6 +417,53 @@ export function AdminOrderDetail() {
       </Card>
 
       <div className="grid gap-4 lg:grid-cols-2">
+        {order.orderType === 'steam_gift' && (
+          <Card className="border-sky-500/35 bg-sky-950/20 lg:col-span-2">
+            <CardHeader title="Regalo Directo de Steam (VE)" />
+            <div className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <p className="text-xs text-slate-400">Juego</p>
+                <p className="font-semibold text-white">{order.steamGameName ?? order.productName}</p>
+                {order.steamAppId && (
+                  <a
+                    href={`https://store.steampowered.com/app/${order.steamAppId}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="mt-0.5 inline-block text-xs font-semibold text-sky-400 hover:underline"
+                  >
+                    Abrir en Steam Store (AppID {order.steamAppId}) →
+                  </a>
+                )}
+              </div>
+              <div>
+                <p className="text-xs text-slate-400">Código de Amigo Steam</p>
+                <div className="mt-0.5 flex items-center gap-2">
+                  <span className="font-mono text-base font-bold text-white">
+                    {order.steamFriendCode ?? order.playerId}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void copy(order.steamFriendCode ?? order.playerId, 'steamFriendCode')}
+                    className="rounded p-1 text-slate-400 hover:bg-base-700 hover:text-white"
+                    aria-label="Copiar Código de Amigo Steam"
+                  >
+                    <Copy className="h-3.5 w-3.5" aria-hidden />
+                  </button>
+                </div>
+              </div>
+              <div>
+                <p className="text-xs text-slate-400">Precio Steam VE</p>
+                <p className="font-semibold tabular text-white">
+                  {typeof order.steamPriceUsd === 'number' ? formatUsd(order.steamPriceUsd) : '—'}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs text-slate-400">Fecha de cupo (VET)</p>
+                <p className="font-mono text-sm text-slate-200">{order.quotaDate ?? '—'}</p>
+              </div>
+            </div>
+          </Card>
+        )}
         <Card>
           <CardHeader title="Cliente y jugador" icon={<User className="h-4 w-4" aria-hidden />} />
           <dl className="space-y-2 text-sm">

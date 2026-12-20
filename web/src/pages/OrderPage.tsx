@@ -154,6 +154,16 @@ export function OrderPage() {
             </p>
             <h1 className="mt-1 text-xl font-bold text-white">{describeOrder(order)}</h1>
             <p className="mt-0.5 text-sm text-slate-400">{order.gameName}</p>
+            {order.orderType === 'steam_gift' && order.steamAppId && (
+              <a
+                href={`https://store.steampowered.com/app/${order.steamAppId}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-sky-400 hover:underline"
+              >
+                Ver juego en Steam Store →
+              </a>
+            )}
           </div>
           <OrderStatusBadge status={order.status} />
         </div>
@@ -228,7 +238,13 @@ export function OrderPage() {
               className="mt-4"
               // Retoma ESTA orden: mantiene el monto, la tasa, los datos del
               // jugador y el reloj. Antes abría un checkout nuevo desde cero.
-              to={order.gameId === 'wallet' ? `/cuenta/saldo?orden=${order.id}` : `${ROUTES.checkout(order.productId)}?orden=${order.id}`}
+              to={
+                order.gameId === 'wallet'
+                  ? `/cuenta/saldo?orden=${order.id}`
+                  : order.orderType === 'steam_gift'
+                    ? `${ROUTES.steam}?orden=${order.id}`
+                    : `${ROUTES.checkout(order.productId)}?orden=${order.id}`
+              }
               fullWidth
               size="lg"
             >
