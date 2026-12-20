@@ -20,7 +20,7 @@ import { ConfirmDialog } from '@/components/ui/Modal';
 import { OrderStatusBadge, FullPageLoader, ErrorState } from '@/components/ui/Feedback';
 import { CopyField } from '@/components/common/CopyField';
 import { ROUTES } from '@/lib/constants';
-import { formatBs, formatDateTime, formatOrderPaymentMethod, formatUsd, formatRefillCoins, statusMeta } from '@/lib/format';
+import { formatBs, formatDateTime, formatOrderPaymentMethod, formatUsd, formatRefillCoins, statusMeta, toMillis } from '@/lib/format';
 import { describeOrder } from '@/lib/orderItem';
 import { cn, errorMessage, openWhatsapp } from '@/lib/utils';
 import { buildTelegramOrderUrl, getActiveSupportChannels, resolveManualWhatsappUrl } from '@/lib/support';
@@ -62,6 +62,9 @@ function Timeline({ events }: { events: OrderEvent[] }) {
   );
 }
 
+const AUTO_DELIVERY_STATUSES = new Set(['paid', 'dispatching']);
+const WHATSAPP_COOLDOWN_MS = 10 * 60 * 1000;
+
 export function OrderPage() {
   const { orderId } = useParams<{ orderId: string }>();
   const navigate = useNavigate();
@@ -75,6 +78,33 @@ export function OrderPage() {
   // La cuenta atrás del pago corre aquí igual que en el checkout: si el cliente
   // vuelve a la orden, ve el tiempo que le queda de verdad.
   const { display: timeLeft, expired } = useCountdown(order?.expiresAt ?? 0);
+
+  const isActiveAutoDelivery = Boolean(
+    order &&
+      order.fulfillment === 'auto' &&
+      AUTO_DELIVERY_STATUSES.has(order.status) &&
+      !order.dispatch?.lastError &&
+      !order.providerError &&
+      !(order.dispatch?.calls ?? []).some((call) => call.status === 'error')
+  );
+
+  const autoDeliveryStartedAtMs = order
+    ? (toMillis(order.payment?.verifiedAt) ??
+      toMillis(order.dispatch?.startedAt) ??
+      toMillis(order.updatedAt) ??
+      toMillis(order.createdAt))
+    : null;
+
+  const whatsappCooldownEndsAt =
+    isActiveAutoDelivery && autoDeliveryStartedAtMs !== null
+      ? autoDeliveryStartedAtMs + WHATSAPP_COOLDOWN_MS
+      : null;
+
+  const { display: whatsappCooldownLeft, expired: whatsappCooldownExpired } =
+    useCountdown(whatsappCooldownEndsAt);
+
+  const isWhatsappCoolingDown =
+    isActiveAutoDelivery && !whatsappCooldownExpired && whatsappCooldownLeft !== null;
 
   useDocumentTitle(order ? `Orden ${order.code}` : 'Orden');
 
@@ -415,29 +445,56 @@ export function OrderPage() {
       )}
 
       {(showWhatsapp || showTelegram) && (
-        <div className="mt-4 grid gap-3 sm:grid-cols-2">
-          {showWhatsapp && config?.supportUrl && (
-            <ButtonLink
-              to={`${config.supportUrl}%0AOrden%3A%20${order.code}`}
-              external
-              variant="whatsapp"
-              fullWidth
-              leftIcon={<MessageCircle className="h-4 w-4" aria-hidden />}
-            >
-              Ayuda por WhatsApp
-            </ButtonLink>
+        <div className="mt-4 space-y-3">
+          {showWhatsapp && config?.supportUrl && isActiveAutoDelivery && (
+            <div className="flex items-start gap-2.5 rounded-xl border border-indigo-500/25 bg-indigo-500/10 px-3.5 py-2.5 text-xs leading-relaxed text-indigo-100">
+              <Clock className="mt-0.5 h-4 w-4 shrink-0 text-indigo-300" aria-hidden />
+              <p>
+                Tu recarga está en envío automático. A veces el sistema del juego tarda unos minutos
+                extra y <strong className="font-semibold text-white">escribir por WhatsApp no acelera la entrega</strong>. Esta pantalla se actualiza sola.
+              </p>
+            </div>
           )}
-          {showTelegram && (
-            <ButtonLink
-              to={buildTelegramOrderUrl(order.code, false, config)}
-              external
-              variant="telegram"
-              fullWidth
-              leftIcon={<Send className="h-4 w-4" aria-hidden />}
-            >
-              Ayuda por Telegram
-            </ButtonLink>
-          )}
+          <div className="grid gap-3 sm:grid-cols-2">
+            {showWhatsapp && config?.supportUrl && (
+              isWhatsappCoolingDown ? (
+                <Button
+                  type="button"
+                  variant="whatsapp"
+                  fullWidth
+                  disabled
+                  className="h-auto min-h-11 py-2.5 text-center leading-tight"
+                  leftIcon={<Clock className="h-4 w-4 shrink-0" aria-hidden />}
+                >
+                  <span>
+                    Soporte por WhatsApp disponible en{' '}
+                    <span className="tabular">{whatsappCooldownLeft}</span>
+                  </span>
+                </Button>
+              ) : (
+                <ButtonLink
+                  to={`${config.supportUrl}%0AOrden%3A%20${order.code}`}
+                  external
+                  variant="whatsapp"
+                  fullWidth
+                  leftIcon={<MessageCircle className="h-4 w-4" aria-hidden />}
+                >
+                  Ayuda por WhatsApp
+                </ButtonLink>
+              )
+            )}
+            {showTelegram && (
+              <ButtonLink
+                to={buildTelegramOrderUrl(order.code, false, config)}
+                external
+                variant="telegram"
+                fullWidth
+                leftIcon={<Send className="h-4 w-4" aria-hidden />}
+              >
+                Ayuda por Telegram
+              </ButtonLink>
+            )}
+          </div>
         </div>
       )}
 
