@@ -306,9 +306,7 @@ function CategoryNav() {
 
 function AccountDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { user, me, isStaff, signOut } = useAuth();
-  const { config } = useConfig();
   const { isLight, toggleTheme } = useTheme();
-  const { showWhatsapp, showTelegram } = getActiveSupportChannels(config);
 
   const tour = useRechargeTour();
 
@@ -473,30 +471,6 @@ function AccountDrawer({ open, onClose }: { open: boolean; onClose: () => void }
           >
             🎓 Enséñame a comprar, paso a paso
           </Button>
-          {showWhatsapp && config?.supportUrl && (
-            <ButtonLink
-              to={config.supportUrl}
-              external
-              variant="whatsapp"
-              size="sm"
-              fullWidth
-              leftIcon={<MessageCircle className="h-4 w-4" aria-hidden />}
-            >
-              Escríbenos por WhatsApp
-            </ButtonLink>
-          )}
-          {showTelegram && (
-            <ButtonLink
-              to={buildTelegramSupportUrl(config)}
-              external
-              variant="telegram"
-              size="sm"
-              fullWidth
-              leftIcon={<Send className="h-4 w-4" aria-hidden />}
-            >
-              Bot de Soporte en Telegram 24/7
-            </ButtonLink>
-          )}
           {user && (
             <Button
               variant="ghost"
