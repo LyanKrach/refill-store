@@ -267,6 +267,7 @@ export function GamePage() {
       /roblox|robux/i.test(`${game?.id ?? ''} ${game?.name ?? ''} ${game?.shortName ?? ''}`),
     [isGiftCard, isRobloxUser, game]
   );
+  const isRobloxUsdCard = game?.id === 'co-gift_card-roblox-us';
 
   const levelUp = useMemo(
     () => (isGiftCard ? [] : products.filter((p) => p.kind === 'level_up')),
@@ -953,8 +954,8 @@ export function GamePage() {
             isLoadingMore={carouselStarted && familyCatalog.isFetching} />
         </section>
 
-        {/* Aviso sutil de región si el juego es restringido */}
-        {regionInfo?.isRegionRestricted && (
+        {/* Aviso sutil de región si el juego es restringido (omitido en Gift Cards de Roblox USD/GLOBAL para no contradecir el aviso verde) */}
+        {regionInfo?.isRegionRestricted && !isRobloxGiftCard && (
           <div className="mx-1 mb-6 flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-950/20 px-3 py-1.5 text-xs text-amber-200">
             <span className="shrink-0" role="img" aria-label="Ubicación">📍</span>
             <span>
@@ -968,24 +969,46 @@ export function GamePage() {
           <div className="mb-6 rounded-2xl border border-emerald-500/30 bg-emerald-950/20 p-4 text-xs leading-relaxed text-emerald-100 max-sm:mb-4">
             <p className="mb-1.5 flex items-center gap-2 text-sm font-bold text-emerald-300">
               <BadgeCheck className="h-4 w-4 shrink-0" aria-hidden />
-              <span>PIN directo de Robux — Sin contraseña</span>
+              <span>
+                {isRobloxUsdCard
+                  ? 'Gift Card USD de Roblox — Sin contraseña'
+                  : 'PIN directo de Robux — Sin contraseña'}
+              </span>
             </p>
             <ul className="list-disc space-y-1 pl-5 text-slate-200">
-              <li>
-                Entrega automática de <strong>código/PIN directo de Robux</strong> al instante (no pedimos usuario ni contraseña).
-              </li>
-              <li>
-                Canjeable desde el <strong>navegador</strong> (no desde la app) en{' '}
-                <a
-                  href="https://www.roblox.com/es/redeem"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="font-semibold text-emerald-300 underline underline-offset-2 hover:text-emerald-200"
-                >
-                  https://www.roblox.com/es/redeem
-                </a>
-                .
-              </li>
+              {isRobloxUsdCard ? (
+                <li>
+                  Al canjear en{' '}
+                  <a
+                    href="https://www.roblox.com/es/redeem"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-emerald-300 underline underline-offset-2 hover:text-emerald-200"
+                  >
+                    https://www.roblox.com/es/redeem
+                  </a>{' '}
+                  se acredita como <strong>Crédito USD de Roblox</strong>; luego presiona{' '}
+                  <strong>&quot;Convertir crédito a Robux&quot;</strong> (sin pedir usuario ni contraseña).
+                </li>
+              ) : (
+                <>
+                  <li>
+                    Entrega automática de <strong>código/PIN directo de Robux</strong> al instante (no pedimos usuario ni contraseña).
+                  </li>
+                  <li>
+                    Canjeable desde el <strong>navegador</strong> (no desde la app) en{' '}
+                    <a
+                      href="https://www.roblox.com/es/redeem"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-semibold text-emerald-300 underline underline-offset-2 hover:text-emerald-200"
+                    >
+                      https://www.roblox.com/es/redeem
+                    </a>
+                    .
+                  </li>
+                </>
+              )}
               <li>
                 Válido solo para cuentas en moneda <strong>USD (Venezuela / EE. UU.)</strong> sin VPN.
               </li>
