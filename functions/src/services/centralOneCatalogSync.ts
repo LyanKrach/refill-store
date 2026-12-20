@@ -148,6 +148,33 @@ export function isFreeFireSouthVariant(input: {
 }
 
 const FREE_FIRE_NO_BONUS_RE = /\bsin\s+bono\b|\bno\s+bonus\b|\bwithout\s+bonus\b/i;
+const ROBLOX_NAME_RE = /\b(?:roblox|robux)\b/i;
+
+/**
+ * Gift cards de Roblox habilitadas en la tienda: únicamente los 5 PINs directos
+ * de Robux (GLOBAL/US) que coinciden con la política oficial de precios.
+ * Los duplicados más caros (1000/2500 GLOBAL), las tarjetas de saldo en USD,
+ * los paquetes 3000/4500 y todas las demás regiones quedan excluidos para que
+ * futuras corridas de sync no los vuelvan a encender.
+ */
+export const ROBLOX_GIFT_CARD_ALLOWED_IDS = new Set([
+  '1418ad82-0ca5-47a3-bd1b-38de2f2b6e0b', // 800 Robux GLOBAL (C1-F0MFH78E)
+  '586763f0-6a06-4f5b-9eaf-cb7f66ae2ce2', // 1000 Robux US (C1-0VETWEFA)
+  '898ed399-6901-4582-9755-e5299f7dfb40', // 2000 Robux GLOBAL (C1-WA122423)
+  '2cff1042-2bb7-4507-a533-ca97e035e203', // 2500 Robux US (C1-86WADZRQ)
+  'dc9b7a7b-5bd2-4b4f-b9f5-e8f9b26e187e', // 5250 Robux US (C1-N6FZ0F1V)
+]);
+
+export function isExcludedRobloxGiftCard(input: {
+  family: CoFamily;
+  productId: string;
+  familyName: string;
+  name: string;
+}): boolean {
+  if (input.family !== 'gift_card') return false;
+  if (!ROBLOX_NAME_RE.test(`${input.familyName ?? ''} ${input.name ?? ''}`)) return false;
+  return !ROBLOX_GIFT_CARD_ALLOWED_IDS.has(input.productId);
+}
 
 /**
  * Excluye de Free Fire LATAM los paquetes marcados como "sin bono" (100, 210,
@@ -1000,6 +1027,20 @@ export function mapCentralOneCatalog(
       })
     ) {
       skip('free_fire_no_bonus');
+      continue;
+    }
+    // Roblox Gift Cards: permitir únicamente los 5 PINs directos de Robux oficiales (US/GLOBAL).
+    // No afecta `Roblox por usuario` (family === 'topup').
+    if (
+      isExcludedRobloxGiftCard({
+        family,
+        productId,
+        familyName,
+        name: String(item.name ?? ''),
+      })
+    ) {
+      skip('roblox_gift_card_excluded');
+      inactiveProductIds.add(coProductId(coGameId(family, familyId, region), productId));
       continue;
     }
     // Regiones visibles por familia (antes de los demás filtros) para decidir

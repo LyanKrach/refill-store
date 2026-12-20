@@ -260,6 +260,14 @@ export function GamePage() {
     );
   }, [game]);
 
+  const isRobloxGiftCard = useMemo(
+    () =>
+      isGiftCard &&
+      !isRobloxUser &&
+      /roblox|robux/i.test(`${game?.id ?? ''} ${game?.name ?? ''} ${game?.shortName ?? ''}`),
+    [isGiftCard, isRobloxUser, game]
+  );
+
   const levelUp = useMemo(
     () => (isGiftCard ? [] : products.filter((p) => p.kind === 'level_up')),
     [isGiftCard, products]
@@ -952,6 +960,36 @@ export function GamePage() {
             <span>
               <strong className="font-semibold text-amber-300">Región activa: {regionInfo.regionBadge}</strong> (Válido solo para cuentas de esta región)
             </span>
+          </div>
+        )}
+
+        {/* Ficha informativa para Gift Cards de Roblox */}
+        {isRobloxGiftCard && (
+          <div className="mb-6 rounded-2xl border border-emerald-500/30 bg-emerald-950/20 p-4 text-xs leading-relaxed text-emerald-100 max-sm:mb-4">
+            <p className="mb-1.5 flex items-center gap-2 text-sm font-bold text-emerald-300">
+              <BadgeCheck className="h-4 w-4 shrink-0" aria-hidden />
+              <span>PIN directo de Robux — Sin contraseña</span>
+            </p>
+            <ul className="list-disc space-y-1 pl-5 text-slate-200">
+              <li>
+                Entrega automática de <strong>código/PIN directo de Robux</strong> al instante (no pedimos usuario ni contraseña).
+              </li>
+              <li>
+                Canjeable desde el <strong>navegador</strong> (no desde la app) en{' '}
+                <a
+                  href="https://www.roblox.com/es/redeem"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-semibold text-emerald-300 underline underline-offset-2 hover:text-emerald-200"
+                >
+                  https://www.roblox.com/es/redeem
+                </a>
+                .
+              </li>
+              <li>
+                Válido solo para cuentas en moneda <strong>USD (Venezuela / EE. UU.)</strong> sin VPN.
+              </li>
+            </ul>
           </div>
         )}
 
