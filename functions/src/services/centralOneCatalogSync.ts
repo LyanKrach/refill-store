@@ -252,6 +252,30 @@ export function isFreeFireNoBonusVariant(input: {
   return FREE_FIRE_NO_BONUS_RE.test(source);
 }
 
+/**
+ * Totales de Blood Strike (Central One) que duplican un escalón con menor bono
+ * (`420 BC` = 400+20 vs combo `400+25`; `640 BC` = 600+40 vs `600+45`).
+ */
+export const BLOOD_STRIKE_EXCLUDED_TOTALS = new Set<number>([420, 640]);
+
+export function isBloodStrikeExcludedVariant(input: {
+  familyName: string;
+  name: string;
+  gameId?: string;
+  amount?: number;
+  bonus?: number;
+}): boolean {
+  if (!isBloodStrike(`${input.gameId ?? ''} ${input.familyName}`)) return false;
+  const name = input.name ?? '';
+  if (/^\s*(?:420|640)\s*(?:bc|gold|oro)\b/i.test(name)) return true;
+  if (/deal/i.test(name)) return false;
+  const total =
+    typeof input.amount === 'number' && typeof input.bonus === 'number'
+      ? input.amount + input.bonus
+      : parseOfferAmount(name).amount;
+  return total !== null && BLOOD_STRIKE_EXCLUDED_TOTALS.has(total);
+}
+
 // ---------------------------------------------------------------------------
 // Ids y textos
 // ---------------------------------------------------------------------------
@@ -1084,8 +1108,21 @@ export function mapCentralOneCatalog(
       skip('free_fire_no_bonus');
       continue;
     }
-    // Filtro regional y lista de exclusión para Gift Cards (no afecta `family === 'topup'`).
+    // Blood Strike: excluir escalones duplicados con menor bono (420 BC y 640 BC).
     const gcGameId = coGameId(family, familyId, region);
+    if (
+      family === 'topup' &&
+      isBloodStrikeExcludedVariant({
+        familyName,
+        name: String(item.name ?? ''),
+        gameId: gcGameId,
+      })
+    ) {
+      skip('blood_strike_duplicate_tier');
+      inactiveProductIds.add(coProductId(gcGameId, productId));
+      continue;
+    }
+    // Filtro regional y lista de exclusión para Gift Cards (no afecta `family === 'topup'`).
     if (
       isExcludedGiftCardRegion({
         family,
@@ -1200,15 +1237,24 @@ export function mapCentralOneCatalog(
       const preliminaryKind = classifyCentralOneKind(baseLabel, family);
       const distinctBooyah = isFreeFireLatamBooyahPass(isFreeFireLatam, baseLabel, preliminaryKind);
       const rawDisplayLabel = distinctBooyah ? resolveFreeFireLatamBooyahLabel(item, baseLabel) : baseLabel;
-      const label = normalizeRobloxProductDisplayName(rawDisplayLabel, id);
-      const kind = classifyCentralOneKind(label, family);
-      const parsed = parseOfferAmount(label);
-      const amount =
+      const preLabel = normalizeRobloxProductDisplayName(rawDisplayLabel, id);
+      const kind = classifyCentralOneKind(preLabel, family);
+      const parsed = parseOfferAmount(preLabel);
+      const preAmount =
         family === 'gift_card'
           ? 1
           : kind === 'level_up'
-            ? levelOf(label) ?? parsed.amount ?? 0
+            ? levelOf(preLabel) ?? parsed.amount ?? 0
             : parsed.amount ?? 0;
+      const preBonus = family === 'topup' ? parsed.bonus : 0;
+      const bsNormalized =
+        isBloodStrikeGame && kind === 'package'
+          ? normalizeBloodStrikeGoldOffer(preLabel, preAmount, preBonus)
+          : null;
+      const label = bsNormalized ? bsNormalized.label : preLabel;
+      const amount = bsNormalized ? bsNormalized.amount : preAmount;
+      const bonus = bsNormalized ? bsNormalized.bonus : preBonus;
+      const sortOrder = bsNormalized ? bsNormalized.sortOrder : family === 'topup' ? amount || 99 : 99;
       const stock = stockOf(item);
       const isGamingPin =
         String(item.category ?? '') === 'gaming_topup' &&
@@ -1235,12 +1281,12 @@ export function mapCentralOneCatalog(
         providerAvailable: stock === null || stock > 0,
         kind,
         amount,
-        bonus: family === 'topup' ? parsed.bonus : 0,
+        bonus,
         targetFields,
         isFreeFireCard: card,
         isPin,
         preserveDistinct: distinctBooyah,
-        sortOrder: family === 'topup' ? amount || 99 : 99,
+        sortOrder,
         badge,
         deliveryEtaMinutes: family === 'topup' ? 2 : 5,
       });
@@ -1783,13 +1829,13 @@ export const BLOOD_STRIKE_COMBO_SPECS: CentralOneComboSpec[] = [
     idSuffix: 'c-425',
     legacyId: 'bs-c-425',
     skuSuffix: 'C-425',
-    name: '425 Gold',
-    description: 'Combo de 425 Gold para Blood Strike (105 + 320 Gold). Recarga rápida y directa a tu cuenta.',
+    name: '425 Oro',
+    description: 'Combo de 425 Oro para Blood Strike (105 + 320 Oro). Recarga rápida y directa a tu cuenta.',
     amount: 400,
     bonus: 25,
-    sortOrder: 25,
+    sortOrder: 425,
     badge: 'COMBO',
-    baseRequirements: [100, 300], // 105 Gold + 320 Gold
+    baseRequirements: [100, 300], // 105 Oro + 320 Oro
   },
 ];
 
@@ -1857,11 +1903,14 @@ export function freeFireComboProfitFloor(baseRequirements: readonly number[]): n
 export const BLOOD_STRIKE_GOLD_PROFIT_FLOOR_USD: Readonly<Record<number, number>> = {
   50: 0.10,
   100: 0.20,
+  200: 0.40,
   300: 0.60,
   400: 0.80,
   500: 1.00,
   600: 1.20,
+  700: 1.40,
   800: 1.60,
+  900: 1.80,
   1000: 2.00,
   1200: 2.40,
   1500: 3.00,
@@ -1888,11 +1937,14 @@ export const BLOOD_STRIKE_GOLD_PROFIT_FLOOR_USD: Readonly<Record<number, number>
 export const BLOOD_STRIKE_TOTAL_TO_BASE_AMOUNT: Readonly<Record<number, number>> = {
   51: 50,
   105: 100,
+  210: 200,
   320: 300,
   425: 400,
   540: 500,
   645: 600,
+  750: 700,
   860: 800,
+  965: 900,
   1100: 1000,
   1310: 1200,
   1640: 1500,
@@ -1911,6 +1963,48 @@ export const BLOOD_STRIKE_TOTAL_TO_BASE_AMOUNT: Readonly<Record<number, number>>
   29000: 25000,
   58000: 50000,
 };
+
+/**
+ * Normaliza etiqueta y desglose (`base`, `bonus`, `name`, `sortOrder`) para
+ * paquetes de Oro de Blood Strike: convierte `BC`/`Gold` → `Oro` y separa el
+ * total en `base + extra` usando `BLOOD_STRIKE_TOTAL_TO_BASE_AMOUNT`.
+ */
+export function normalizeBloodStrikeGoldOffer(
+  label: string,
+  amount: number,
+  bonus: number
+): { label: string; amount: number; bonus: number; sortOrder: number } {
+  let normalizedLabel = label.replace(/\b(?:BC|Gold)\b/gi, 'Oro').replace(/\s+/g, ' ').trim();
+  const parsed = parseOfferAmount(normalizedLabel);
+  const candidateAmount = amount > 0 ? amount : parsed.amount ?? 0;
+  const candidateBonus = bonus > 0 ? bonus : parsed.bonus;
+  const total = candidateAmount + candidateBonus;
+
+  const mappedBase =
+    BLOOD_STRIKE_TOTAL_TO_BASE_AMOUNT[total] ??
+    BLOOD_STRIKE_TOTAL_TO_BASE_AMOUNT[candidateAmount];
+
+  if (mappedBase !== undefined) {
+    const finalTotal = mappedBase < total ? total : candidateAmount;
+    const finalBonus = finalTotal - mappedBase;
+    if (/^\s*\d[\d.,]*(?:\s*\+\s*\d[\d.,]*)?\s+Oro\s*$/i.test(normalizedLabel)) {
+      normalizedLabel = `${finalTotal} Oro`;
+    }
+    return {
+      label: normalizedLabel,
+      amount: mappedBase,
+      bonus: finalBonus,
+      sortOrder: finalTotal,
+    };
+  }
+
+  return {
+    label: normalizedLabel,
+    amount: candidateAmount,
+    bonus: candidateBonus,
+    sortOrder: total || 99,
+  };
+}
 
 /** Devuelve el piso de ganancia en USD para un paquete de oro de Blood Strike, o `0`. */
 export function bloodStrikeBaseProfitFloor(amount: number | null | undefined): number {
@@ -2850,8 +2944,17 @@ function upsertGame(
       robloxNormalizedName !== null && robloxNormalizedName !== current.name
         ? { name: robloxNormalizedName }
         : {};
+    const bloodStrikePatch =
+      isBloodStrike(plan.id) && offer.kind === 'package'
+        ? {
+            name: offer.label,
+            amount: offer.amount,
+            bonus: offer.bonus,
+            sortOrder: offer.sortOrder,
+          }
+        : {};
     const changed = changedPatch(current, {
-      ...(offer.preserveDistinct ? { name: offer.label, badge: offer.badge ?? null } : robloxNamePatch),
+      ...(offer.preserveDistinct ? { name: offer.label, badge: offer.badge ?? null } : { ...robloxNamePatch, ...bloodStrikePatch }),
       provider: 'centralone',
       providerOfferId: offer.productId,
       providerSku: offer.providerSku ?? null,
