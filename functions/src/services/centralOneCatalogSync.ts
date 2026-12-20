@@ -169,14 +169,52 @@ export const GIFT_CARD_ALLOWED_REGIONS = new Set([
 const BLOCKED_GIFT_CARD_CURRENCY_RE =
   /\b(?:EUR|GBP|PLN|BRL|MXN|CAD|AUD|JPY|TRY|RUB|SGD|HKD|CHF|SEK|NOK|DKK|ZAR|AED|SAR|IDR|THB|KRW|TWD|INR|PHP|MYR|NZD|ARS|CLP|COP|PEN)\b/i;
 
+export const EXCLUDED_GIFT_CARD_GAME_IDS = new Set([
+  'co-gift_card-google-play-us',
+  'co-gift_card-valorant-vp-us',
+  'co-gift_card-league-of-legends-rp-us',
+  'co-gift_card-wild-rift-wc-us',
+  'co-gift_card-riot-access-us',
+  'co-gift_card-fortnite-us',
+  'co-gift_card-razer-gold-us',
+  'co-gift_card-discord-us',
+  'co-gift_card-netflix-us',
+  'co-gift_card-disney-us',
+  'co-gift_card-chatgpt-us',
+  'co-gift_card-airbnb-us',
+  'co-gift_card-astropay-us',
+  'co-gift_card-meta-quest-gift-card-us',
+  'co-gift_card-battle-net-gift-cards-us',
+  'co-gift_card-imvu-gift-card-us',
+  'co-gift_card-karma-koin-us',
+  'co-gift_card-kinguin-us',
+  'co-gift_card-garena-shells-global',
+  'co-gift_card-walmart-us',
+  'co-gift_card-sephora-us',
+  'co-gift_card-gamestop-gift-card-us',
+  'co-gift_card-ea-sports-fc-24-ea-points-global',
+  'co-gift_card-nida-al-harb-gift-card-global',
+  'co-gift_card-jawaker-gift-card-global',
+  'co-gift_card-cherry-credits-gift-card-global',
+  'co-gift_card-domino-cafe-gift-card-global',
+  'co-gift_card-hello-yo-gift-card-global',
+  'co-gift_card-fashion-queen-global',
+  'co-gift_card-hakuna-global',
+  'co-gift_card-nexon-game-card-global',
+]);
+
 export function isExcludedGiftCardRegion(input: {
   family: CoFamily;
+  gameId?: string | null;
   region?: string | null;
   name?: string | null;
   familyName?: string | null;
   currency?: string | null;
 }): boolean {
   if (input.family !== 'gift_card') return false;
+  if (input.gameId && EXCLUDED_GIFT_CARD_GAME_IDS.has(input.gameId)) {
+    return true;
+  }
   const reg = String(input.region ?? '').trim().toUpperCase();
   if (reg && !GIFT_CARD_ALLOWED_REGIONS.has(reg)) {
     return true;
@@ -1046,18 +1084,20 @@ export function mapCentralOneCatalog(
       skip('free_fire_no_bonus');
       continue;
     }
-    // Filtro regional general para TODAS las Gift Cards (no afecta `family === 'topup'`).
+    // Filtro regional y lista de exclusión para Gift Cards (no afecta `family === 'topup'`).
+    const gcGameId = coGameId(family, familyId, region);
     if (
       isExcludedGiftCardRegion({
         family,
+        gameId: gcGameId,
         region,
         familyName,
         name: String(item.name ?? ''),
         currency: text(item.currency),
       })
     ) {
-      skip('gift_card_excluded_region');
-      inactiveProductIds.add(coProductId(coGameId(family, familyId, region), productId));
+      skip(EXCLUDED_GIFT_CARD_GAME_IDS.has(gcGameId) ? 'gift_card_excluded_game' : 'gift_card_excluded_region');
+      inactiveProductIds.add(coProductId(gcGameId, productId));
       continue;
     }
     // Regiones visibles por familia (antes de los demás filtros) para decidir
