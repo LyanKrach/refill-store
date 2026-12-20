@@ -36,7 +36,11 @@ import { authErrorMessage, useAuth } from '@/providers/AuthProvider';
 import { useConfig } from '@/providers/ConfigProvider';
 import { useTheme } from '@/context/ThemeContext';
 import { BrandMark, BrandLockup } from '@/components/common/Brand';
-import { SantaHatIcon, useChristmasFx } from '@/components/common/ChristmasOverlay';
+import {
+  isChristmasSeason,
+  SantaHatIcon,
+  useChristmasFx,
+} from '@/components/common/ChristmasOverlay';
 import { ROUTES } from '@/lib/constants';
 import { cn, initials, isImageUrl } from '@/lib/utils';
 import { captureCreatorCodeFromUrl } from '@/lib/creatorCode';
@@ -92,7 +96,6 @@ function Header({ onOpenMenu }: { onOpenMenu: () => void }) {
   const { user, me, isStaff } = useAuth();
   const tour = useRechargeTour();
   const [soundOn, setSoundOn] = useState(() => isUiSoundEnabled());
-  const { enabled: christmasOn, toggle: toggleChristmas } = useChristmasFx();
 
   // El AudioContext sólo se crea tras la primera interacción del usuario
   // (política de autoplay de los navegadores).
@@ -111,11 +114,6 @@ function Header({ onOpenMenu }: { onOpenMenu: () => void }) {
     setUiSoundEnabled(next);
     setSoundOn(next);
     if (next) playUiPop();
-  };
-
-  const handleToggleChristmas = () => {
-    toggleChristmas();
-    if (soundOn) playUiPop();
   };
 
   return (
@@ -144,20 +142,6 @@ function Header({ onOpenMenu }: { onOpenMenu: () => void }) {
             title={soundOn ? 'Silenciar sonidos' : 'Activar sonidos'}
           >
             {soundOn ? <Volume2 className="h-5 w-5" aria-hidden /> : <VolumeX className="h-5 w-5" aria-hidden />}
-          </button>
-
-          <button
-            type="button"
-            onClick={handleToggleChristmas}
-            className={cn(
-              'flex h-9 w-9 items-center justify-center rounded-xl transition hover:bg-base-700',
-              christmasOn ? 'text-sky-300 hover:text-sky-200' : 'text-slate-400 hover:text-white'
-            )}
-            aria-label={christmasOn ? 'Desactivar efecto navideño' : 'Activar efecto navideño'}
-            aria-pressed={christmasOn}
-            title={christmasOn ? 'Desactivar efecto navideño' : 'Activar efecto navideño'}
-          >
-            <Snowflake className="h-5 w-5" aria-hidden />
           </button>
 
           <RateChip />
@@ -316,6 +300,8 @@ function AccountDrawer({
 }) {
   const { user, me, isStaff, signOut } = useAuth();
   const { isLight, toggleTheme } = useTheme();
+  const { enabled: christmasOn, toggle: toggleChristmas } = useChristmasFx();
+  const showChristmasToggle = isChristmasSeason();
 
   const tour = useRechargeTour();
 
@@ -433,7 +419,7 @@ function AccountDrawer({
           )}
         </nav>
 
-        <div className="border-t border-base-600 px-4 py-3">
+        <div className="space-y-3 border-t border-base-600 px-4 py-3">
           <div className="flex items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-3">
               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-base-700 text-neon-crimson">
@@ -469,6 +455,47 @@ function AccountDrawer({
               />
             </button>
           </div>
+
+          {showChristmasToggle && (
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-3">
+                <span
+                  className={cn(
+                    'flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-base-700 transition-colors',
+                    christmasOn ? 'text-sky-400' : 'text-slate-400'
+                  )}
+                >
+                  <Snowflake className="h-4 w-4" aria-hidden />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-white">Modo Navidad</p>
+                  <p className="text-xs text-slate-400">
+                    {christmasOn ? 'Activado' : 'Desactivado'}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={christmasOn}
+                aria-label="Activar o desactivar modo Navidad"
+                onClick={toggleChristmas}
+                className={cn(
+                  'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400/60',
+                  christmasOn ? 'border-sky-500 bg-sky-500' : 'border-base-500 bg-base-500'
+                )}
+              >
+                <span
+                  aria-hidden
+                  className={cn(
+                    'pointer-events-none inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200',
+                    christmasOn ? 'translate-x-[22px]' : 'translate-x-1'
+                  )}
+                />
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="safe-bottom space-y-2 border-t border-base-600 p-3">
