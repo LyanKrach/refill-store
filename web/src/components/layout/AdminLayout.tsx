@@ -35,7 +35,7 @@ const NAV = [
   { to: ROUTES.adminAlerts, label: 'Avisos', icon: BellRing, end: false },
   { to: ROUTES.adminPushNotifications, label: 'Notificaciones push', icon: Send, end: false },
   { to: ROUTES.adminProducts, label: 'Productos', icon: Package, end: false },
-  { to: ROUTES.adminGames, label: 'Juegos', icon: Gamepad2, end: false },
+  { to: ROUTES.adminGames, label: 'Catálogo', icon: Gamepad2, end: false },
   { to: ROUTES.adminUsers, label: 'Usuarios', icon: Users, end: false },
   { to: ROUTES.adminCoupons, label: 'Cupones', icon: Tag, end: false },
   { to: ROUTES.adminTickets, label: 'Soporte', icon: LifeBuoy, end: false },

@@ -285,7 +285,7 @@ export function AdminGames() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold">Juegos</h1>
+          <h1 className="text-2xl font-bold">Catálogo</h1>
           <p className="text-sm text-slate-400">
             Identificadores del proveedor y validación del ID de jugador
           </p>
@@ -311,9 +311,9 @@ export function AdminGames() {
         <input
           value={search}
           onChange={(event) => setSearch(event.target.value.slice(0, 80))}
-          placeholder="Buscar juego por nombre…"
+          placeholder="Buscar en el catálogo por nombre…"
           className="w-full bg-transparent text-sm text-white outline-none placeholder:text-slate-500"
-          aria-label="Buscar juego"
+          aria-label="Buscar en el catálogo"
         />
       </label>
 
@@ -326,7 +326,7 @@ export function AdminGames() {
       ) : filteredGames.length === 0 ? (
         <EmptyState
           icon={<Gamepad2 className="h-7 w-7" aria-hidden />}
-          title={list.length === 0 ? 'Sin juegos' : 'No encontramos ese juego'}
+          title={list.length === 0 ? 'Catálogo vacío' : 'No encontramos ese elemento'}
           description={list.length === 0 ? 'Siembra el catálogo desde la sección de Productos o crea un juego manualmente.' : 'Prueba con otro nombre o identificador.'}
         />
       ) : (
