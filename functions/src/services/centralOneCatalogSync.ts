@@ -148,25 +148,49 @@ export function isFreeFireSouthVariant(input: {
 }
 
 const FREE_FIRE_NO_BONUS_RE = /\bsin\s+bono\b|\bno\s+bonus\b|\bwithout\s+bonus\b/i;
-const ROBLOX_NAME_RE = /\b(?:roblox|robux)\b/i;
-
 /**
- * Excluye de Gift Cards de Roblox únicamente las regiones fuera de GLOBAL / US / USA.
- * Todo lo de `GLOBAL` y `US` (`co-gift_card-roblox-global`, `co-gift_card-roblox-robux-us`
- * y `co-gift_card-roblox-us`) se sincroniza normalmente. No afecta `Roblox por usuario`.
+ * Filtro regional general para TODAS las Gift Cards (`family === 'gift_card'`).
+ * Permite únicamente regiones compatibles con Venezuela / LATAM:
+ * `GLOBAL`, `WW`, `INTL`, `US`, `USA`, `LATAM`, `LA`, `VE`.
+ * Además descarta Gift Cards con divisas/códigos extranjeros en el nombre o
+ * moneda cuando la región es vacía o ambigua. No afecta `family === 'topup'`.
  */
-const ROBLOX_ALLOWED_GIFT_CARD_REGIONS = new Set(['GLOBAL', 'US', 'USA']);
+export const GIFT_CARD_ALLOWED_REGIONS = new Set([
+  'GLOBAL',
+  'WW',
+  'INTL',
+  'US',
+  'USA',
+  'LATAM',
+  'LA',
+  'VE',
+]);
 
-export function isExcludedRobloxGiftCard(input: {
+const BLOCKED_GIFT_CARD_CURRENCY_RE =
+  /\b(?:EUR|GBP|PLN|BRL|MXN|CAD|AUD|JPY|TRY|RUB|SGD|HKD|CHF|SEK|NOK|DKK|ZAR|AED|SAR|IDR|THB|KRW|TWD|INR|PHP|MYR|NZD|ARS|CLP|COP|PEN)\b/i;
+
+export function isExcludedGiftCardRegion(input: {
   family: CoFamily;
   region?: string | null;
-  familyName: string;
-  name: string;
+  name?: string | null;
+  familyName?: string | null;
+  currency?: string | null;
 }): boolean {
   if (input.family !== 'gift_card') return false;
-  if (!ROBLOX_NAME_RE.test(`${input.familyName ?? ''} ${input.name ?? ''}`)) return false;
   const reg = String(input.region ?? '').trim().toUpperCase();
-  return !ROBLOX_ALLOWED_GIFT_CARD_REGIONS.has(reg);
+  if (reg && !GIFT_CARD_ALLOWED_REGIONS.has(reg)) {
+    return true;
+  }
+  const source = `${input.name ?? ''} ${input.familyName ?? ''}`.trim();
+  if (!reg) {
+    return BLOCKED_GIFT_CARD_CURRENCY_RE.test(source);
+  }
+  // Incluso si el proveedor etiqueta GLOBAL/US, si el título indica explícitamente
+  // otra divisa extranjera (ej. "10 EUR", "50 BRL"), se excluye defensivamente.
+  if (BLOCKED_GIFT_CARD_CURRENCY_RE.test(source)) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -1022,17 +1046,17 @@ export function mapCentralOneCatalog(
       skip('free_fire_no_bonus');
       continue;
     }
-    // Roblox Gift Cards: permitir únicamente regiones GLOBAL y US/USA.
-    // No afecta `Roblox por usuario` (family === 'topup').
+    // Filtro regional general para TODAS las Gift Cards (no afecta `family === 'topup'`).
     if (
-      isExcludedRobloxGiftCard({
+      isExcludedGiftCardRegion({
         family,
         region,
         familyName,
         name: String(item.name ?? ''),
+        currency: text(item.currency),
       })
     ) {
-      skip('roblox_gift_card_excluded_region');
+      skip('gift_card_excluded_region');
       inactiveProductIds.add(coProductId(coGameId(family, familyId, region), productId));
       continue;
     }
