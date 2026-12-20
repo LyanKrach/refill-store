@@ -1,5 +1,5 @@
 /** Cascarón de la tienda: cabecera, contenido, navegación inferior y pie. */
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -45,6 +45,7 @@ import { FirstRechargePrompt } from '@/components/common/FirstRechargePrompt';
 import { RefillChatbot } from '@/features/chatbot';
 import { useRechargeTour } from '@/features/tour/useRechargeTour';
 import { useCatalog } from '@/hooks/useCatalog';
+import { useBodyScrollLock } from '@/hooks/useBodyScrollLock';
 import { formatBs, formatRefillCoins } from '@/lib/format';
 import { Button, ButtonLink } from '@/components/ui/Button';
 import type { StoreNotice } from '@/types/models';
@@ -304,7 +305,15 @@ function CategoryNav() {
   );
 }
 
-function AccountDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
+function AccountDrawer({
+  open,
+  onClose,
+  onNavigate,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onNavigate: () => void;
+}) {
   const { user, me, isStaff, signOut } = useAuth();
   const { isLight, toggleTheme } = useTheme();
 
@@ -322,10 +331,13 @@ function AccountDrawer({ open, onClose }: { open: boolean; onClose: () => void }
   ];
 
   return (
-    <div className="fixed inset-0 z-50 sm:justify-end">
-      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
+    <div className="fixed inset-0 z-50 overscroll-none sm:justify-end">
+      <div
+        className="absolute inset-0 touch-none overscroll-none bg-black/70 backdrop-blur-sm"
+        onClick={onClose}
+      />
 
-      <aside className="absolute right-0 top-0 flex h-full w-full max-w-xs flex-col border-l border-base-600 bg-base-800 shadow-2xl animate-slide-up">
+      <aside className="absolute right-0 top-0 flex h-screen supports-[height:100dvh]:h-[100dvh] w-full max-w-xs flex-col overflow-hidden overscroll-none border-l border-base-600 bg-base-800 shadow-2xl animate-slide-up">
         <div className="flex items-center justify-between border-b border-base-600 px-4 py-4">
           <span className="text-sm font-semibold text-white">Menú</span>
           <button
@@ -373,14 +385,14 @@ function AccountDrawer({ open, onClose }: { open: boolean; onClose: () => void }
           </div>
         )}
 
-        <nav className="flex-1 overflow-y-auto p-3">
+        <nav className="flex-1 overflow-y-auto overscroll-y-contain p-3">
           {user ? (
             <ul className="space-y-1">
               {links.map((link) => (
                 <li key={link.to}>
                   <NavLink
                     to={link.to}
-                    onClick={onClose}
+                    onClick={onNavigate}
                     className={({ isActive }) =>
                       cn(
                         'flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition',
@@ -400,7 +412,7 @@ function AccountDrawer({ open, onClose }: { open: boolean; onClose: () => void }
                 <li>
                   <NavLink
                     to={ROUTES.admin}
-                    onClick={onClose}
+                    onClick={onNavigate}
                     className="flex items-center gap-3 rounded-xl border border-neon-red/30 bg-neon-red/10 px-3 py-2.5 text-sm font-semibold text-neon-crimson"
                   >
                     <LayoutDashboard className="h-5 w-5" aria-hidden />
@@ -414,7 +426,7 @@ function AccountDrawer({ open, onClose }: { open: boolean; onClose: () => void }
               <p className="text-sm text-slate-400">
                 Inicia sesión con Google para comprar, ver tu historial y guardar tus IDs.
               </p>
-              <ButtonLink to={ROUTES.login} fullWidth onClick={onClose}>
+              <ButtonLink to={ROUTES.login} fullWidth onClick={onNavigate}>
                 Iniciar sesión
               </ButtonLink>
             </div>
@@ -913,6 +925,41 @@ function EmailVerificationBanner() {
 
 export function StoreLayout() {
   const [menuOpen, setMenuOpen] = useState(false);
+  const location = useLocation();
+  const skipScrollRestoreRef = useRef(false);
+  const previousPathRef = useRef(location.pathname);
+
+  useBodyScrollLock(menuOpen, {
+    skipRestore: () => skipScrollRestoreRef.current,
+  });
+
+  const openMenu = useCallback(() => {
+    skipScrollRestoreRef.current = false;
+    setMenuOpen(true);
+  }, []);
+
+  const closeMenu = useCallback(() => {
+    skipScrollRestoreRef.current = false;
+    setMenuOpen(false);
+  }, []);
+
+  // Al navegar desde el menú, la nueva vista arranca arriba en vez de volver
+  // al scrollY de la página anterior.
+  const closeMenuForNavigation = useCallback(() => {
+    skipScrollRestoreRef.current = true;
+    setMenuOpen(false);
+  }, []);
+
+  // Si la ruta cambia con el drawer abierto (p. ej. atrás/adelante del
+  // navegador), ciérralo y libera el scroll sin restaurar la posición vieja.
+  useEffect(() => {
+    if (previousPathRef.current === location.pathname) return;
+    previousPathRef.current = location.pathname;
+    if (menuOpen) {
+      skipScrollRestoreRef.current = true;
+      setMenuOpen(false);
+    }
+  }, [location.pathname, menuOpen]);
 
   // El código del creador llega por `?c=` en el enlace que él comparte. Se
   // guarda al aterrizar, en cualquier página, porque el cliente puede entrar
@@ -924,7 +971,7 @@ export function StoreLayout() {
   return (
     <div className="flex min-h-dvh w-full max-w-full flex-col overflow-x-hidden">
       <StaffMaintenanceBanner />
-      <Header onOpenMenu={() => setMenuOpen(true)} />
+      <Header onOpenMenu={openMenu} />
       <EmailVerificationBanner />
       <CategoryNav />
       <AnnouncementBar />
@@ -940,7 +987,7 @@ export function StoreLayout() {
       <Footer />
       <BottomNav />
       <RefillChatbot />
-      <AccountDrawer open={menuOpen} onClose={() => setMenuOpen(false)} />
+      <AccountDrawer open={menuOpen} onClose={closeMenu} onNavigate={closeMenuForNavigation} />
     </div>
   );
 }
