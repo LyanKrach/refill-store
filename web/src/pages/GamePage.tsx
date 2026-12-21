@@ -237,10 +237,7 @@ export function GamePage() {
   const selectedProductId = searchParams.get('pkg') ?? '';
 
   const products = useMemo(
-    () =>
-      (catalog.data?.products ?? []).filter(
-        (p) => p.active !== false && (p.stock === null || p.stock > 0)
-      ),
+    () => (catalog.data?.products ?? []).filter((p) => p.active !== false),
     [catalog.data]
   );
 

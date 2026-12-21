@@ -173,6 +173,8 @@ export interface Product {
   featured: boolean;
   sortOrder: number;
   stock: number | null;
+  inStock?: boolean;
+  availability?: 'in_stock' | 'out_of_stock';
   deliveryEtaMinutes: number;
   provider?: 'inefable' | 'fazercards' | 'centralone' | 'manual';
   providerOfferId?: string | null;
@@ -240,6 +242,8 @@ export interface PublicProduct {
   featured: boolean;
   sortOrder: number;
   stock: number | null;
+  inStock?: boolean;
+  availability?: 'in_stock' | 'out_of_stock';
   deliveryEtaMinutes: number;
 }
 

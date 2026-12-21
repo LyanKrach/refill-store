@@ -422,10 +422,24 @@ export async function createOrder(
     throw invalidArgument('Ese producto no pertenece al juego seleccionado.');
   }
 
-  const stockMap = centralOne.productUsesCentralOne(product)
-    ? await centralOne.getLiveCatalogStockMap()
-    : null;
-  const availability = centralOne.resolveProductLiveAvailability(product, stockMap);
+  const usesCentralOne = centralOne.productUsesCentralOne(product);
+  let stockMap = usesCentralOne ? await centralOne.getLiveCatalogStockMap() : null;
+  let availability = centralOne.resolveProductLiveAvailability(product, stockMap);
+  // Si el stock guardado/cacheado es bajo (<= 5), fuerza una lectura fresca contra el
+  // proveedor para evitar sobreventa sin añadir latencia a productos ilimitados.
+  if (
+    usesCentralOne &&
+    availability.available &&
+    availability.stock !== null &&
+    availability.stock > 0 &&
+    availability.stock <= 5
+  ) {
+    const freshStockMap = await centralOne.getLiveCatalogStockMap({ forceRefresh: true });
+    if (freshStockMap) {
+      stockMap = freshStockMap;
+      availability = centralOne.resolveProductLiveAvailability(product, stockMap);
+    }
+  }
   const effectiveProduct = availability.checked
     ? { ...product, active: availability.available, stock: availability.stock }
     : product;
@@ -442,7 +456,11 @@ export async function createOrder(
   }
 
   if (effectiveProduct.stock !== null && effectiveProduct.stock < input.quantity) {
-    throw failedPrecondition(`Sólo quedan ${effectiveProduct.stock} unidades de ese producto.`);
+    throw failedPrecondition(
+      effectiveProduct.stock === 1
+        ? 'Sólo queda 1 unidad de ese producto.'
+        : `Sólo quedan ${effectiveProduct.stock} unidades de ese producto.`
+    );
   }
 
   // La ruta ya lo valida, pero el servicio también lo exige para cualquier

@@ -331,22 +331,50 @@ export function auditActionLabel(action: string): string {
   return labels[action] ?? action;
 }
 
+export type StockIndicatorTone = 'sold_out' | 'critical' | 'low' | 'available';
+
+export interface StockIndicator {
+  label: string;
+  tone: StockIndicatorTone;
+}
+
 /**
- * Etiqueta visible de un producto. Si tiene stock numérico positivo acotado
- * (p. ej. Pases Booyah limitados, tokens o cajas Evo), muestra la cantidad real
- * en vivo (`4 en stock`) salvo que tenga otra etiqueta propia (como `COMBO` o `GIFT CARD`).
+ * Indicador visual de stock limitado para cualquier producto/paquete con stock
+ * numérico finito (`stock !== null`). `null` = disponibilidad abierta/ilimitada.
+ */
+export function formatStockIndicator(stock?: number | null): StockIndicator | null {
+  if (typeof stock !== 'number' || !Number.isFinite(stock) || stock >= 999_999) {
+    return null;
+  }
+  const units = Math.max(0, Math.floor(stock));
+  if (units <= 0) {
+    return { label: 'Agotado', tone: 'sold_out' };
+  }
+  if (units === 1) {
+    return { label: 'Queda 1', tone: 'critical' };
+  }
+  if (units <= 5) {
+    return { label: `Quedan ${units}`, tone: 'low' };
+  }
+  return { label: `${units} disponibles`, tone: 'available' };
+}
+
+/**
+ * Etiqueta comercial de la esquina de la tarjeta (`COMBO`, `PIN`, `GIFT CARD`,
+ * `POPULAR`, etc.). El indicador numérico de stock ahora se renderiza aparte
+ * mediante `formatStockIndicator`, así que evitamos duplicar `X en stock` o
+ * `LIMITADO` cuando ya hay stock finito.
  */
 export function formatProductBadge(product: {
   badge: string | null;
   stock?: number | null;
 }): string | null {
-  if (
+  const hasFiniteStock =
     typeof product.stock === 'number' &&
-    product.stock > 0 &&
-    product.stock < 999_999 &&
-    (product.badge === 'LIMITADO' || !product.badge)
-  ) {
-    return `${product.stock} en stock`;
+    Number.isFinite(product.stock) &&
+    product.stock < 999_999;
+  if (hasFiniteStock && product.badge && (product.badge === 'LIMITADO' || /^\d+\s+en\s+stock$/i.test(product.badge))) {
+    return null;
   }
   return product.badge;
 }

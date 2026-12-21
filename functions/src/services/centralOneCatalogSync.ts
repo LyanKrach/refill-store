@@ -2421,10 +2421,17 @@ export function planCentralOneCombos(input: CentralOneComboPlanInput): {
       4
     );
 
-    // Stock: si alguno no tiene stock o providerAvailable es false, sin stock
+    // Stock: si alguno no tiene stock o providerAvailable es false, sin stock.
+    // Si algún componente reporta stock finito, conserva el mínimo real.
     const inStock = matchedOffers.every(
       (offer) => offer.providerAvailable && (offer.stock === null || offer.stock > 0)
     );
+    const finiteComboStock = inStock
+      ? matchedOffers.reduce<number | null>(
+          (min, offer) => (offer.stock === null ? min : min === null ? offer.stock : Math.min(min, offer.stock)),
+          null
+        )
+      : 0;
 
     const profitFloorUsd = isFreeFire
       ? freeFireComboProfitFloor(spec.baseRequirements)
@@ -2442,7 +2449,7 @@ export function planCentralOneCombos(input: CentralOneComboPlanInput): {
 
     const adminDisabled = current?.adminDisabled === true;
     const active = inStock && !adminDisabled;
-    const stock = inStock ? null : 0;
+    const stock = finiteComboStock;
 
     const data: DocData = {
       id: docId,
@@ -2523,6 +2530,12 @@ export function planFreeFireLevelUpCombo(input: FreeFireLevelUpComboInput): DocD
     4
   );
   const inStock = matched.every((offer) => offer.providerAvailable && (offer.stock === null || offer.stock > 0));
+  const finiteLevelUpStock = inStock
+    ? matched.reduce<number | null>(
+        (min, offer) => (offer.stock === null ? min : min === null ? offer.stock : Math.min(min, offer.stock)),
+        null
+      )
+    : 0;
   const freshPrice = applyMargin(costUsd, input.pricing.marginPercent, input.pricing.roundToUsd);
   const current = input.existingProduct;
 
@@ -2533,7 +2546,7 @@ export function planFreeFireLevelUpCombo(input: FreeFireLevelUpComboInput): DocD
 
   const adminDisabled = current?.adminDisabled === true;
   const active = inStock && !adminDisabled;
-  const stock = inStock ? null : 0;
+  const stock = finiteLevelUpStock;
   const docId = `${input.plan.id}--nivel-completo`;
 
   const data: DocData = {

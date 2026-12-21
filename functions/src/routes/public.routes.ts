@@ -278,7 +278,13 @@ async function filterAvailableProducts(productList: Product[]): Promise<Product[
     if (!status.available) continue;
     available.push(
       status.checked
-        ? { ...product, active: true, stock: status.stock }
+        ? {
+            ...product,
+            active: true,
+            stock: status.stock,
+            inStock: status.available,
+            availability: (status.available ? 'in_stock' : 'out_of_stock') as 'in_stock' | 'out_of_stock',
+          }
         : product
     );
   }
@@ -389,7 +395,13 @@ publicRouter.get(
       scheduleGameSummaryRefresh([game.id]);
     }
     const effectiveProduct = availability.checked
-      ? { ...product, active: true, stock: availability.stock }
+      ? {
+          ...product,
+          active: true,
+          stock: availability.stock,
+          inStock: availability.available,
+          availability: (availability.available ? 'in_stock' : 'out_of_stock') as 'in_stock' | 'out_of_stock',
+        }
       : product;
 
     ok(res, {

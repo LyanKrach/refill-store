@@ -12,7 +12,7 @@
 import { motion } from 'framer-motion';
 import { Check, Lock, MessageCircle, Star, Zap } from 'lucide-react';
 import { CurrencyIcon } from '@/components/common/CurrencyIcon';
-import { formatBs, formatProductBadge, formatUsd } from '@/lib/format';
+import { formatBs, formatProductBadge, formatStockIndicator, formatUsd } from '@/lib/format';
 import { cn, hexToRgb } from '@/lib/utils';
 import type { Game, PublicProduct } from '@/types/models';
 
@@ -42,7 +42,8 @@ export function PackageCard({
 }: PackageCardProps) {
   const accent = game.accentColor || '#F03030';
   const displayBadge = formatProductBadge(product);
-  const soldOut = product.stock !== null && product.stock <= 0;
+  const stockInfo = formatStockIndicator(product.stock);
+  const soldOut = stockInfo?.tone === 'sold_out';
   const isBlocked = !soldOut && Boolean(disabledBadge);
   const isDisabled = soldOut || isBlocked;
   const isManual = product.fulfillment === 'manual';
@@ -191,42 +192,64 @@ export function PackageCard({
         </p>
       </div>
 
-      {isBlocked && disabledBadge ? (
-        <span
-          className={cn(
-            'mt-2 inline-flex w-fit max-w-full items-center gap-1 self-start rounded-full border px-2 py-0.5 text-[9.5px] font-bold tracking-wide',
-            disabledKind === 'owned'
-              ? 'border-red-500/40 bg-red-500/15 text-red-300'
-              : 'border-amber-500/35 bg-amber-500/15 text-amber-300'
-          )}
-        >
-          <Lock className="h-2.5 w-2.5 shrink-0" aria-hidden />
-          <span className="truncate">{disabledBadge}</span>
-        </span>
-      ) : (
-        <span
-          className={cn(
-            'mt-2 inline-flex items-center gap-1 self-start rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide',
-            isManual ? 'bg-green-500/15 text-green-300' : 'bg-neon-red/15 text-neon-crimson'
-          )}
-        >
-          {isManual ? (
-            <>
-              <MessageCircle className="h-2.5 w-2.5" aria-hidden />
-              {product.manualFlow === 'whatsapp' ? 'WhatsApp' : 'Manual'}
-            </>
-          ) : (
-            <>
-              <Zap className="h-2.5 w-2.5" aria-hidden />
-              Instantáneo
-            </>
-          )}
-        </span>
-      )}
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        {isBlocked && disabledBadge ? (
+          <span
+            className={cn(
+              'inline-flex w-fit max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[9.5px] font-bold tracking-wide',
+              disabledKind === 'owned'
+                ? 'border-red-500/40 bg-red-500/15 text-red-300'
+                : 'border-amber-500/35 bg-amber-500/15 text-amber-300'
+            )}
+          >
+            <Lock className="h-2.5 w-2.5 shrink-0" aria-hidden />
+            <span className="truncate">{disabledBadge}</span>
+          </span>
+        ) : (
+          <span
+            className={cn(
+              'inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide',
+              isManual ? 'bg-green-500/15 text-green-300' : 'bg-neon-red/15 text-neon-crimson'
+            )}
+          >
+            {isManual ? (
+              <>
+                <MessageCircle className="h-2.5 w-2.5" aria-hidden />
+                {product.manualFlow === 'whatsapp' ? 'WhatsApp' : 'Manual'}
+              </>
+            ) : (
+              <>
+                <Zap className="h-2.5 w-2.5" aria-hidden />
+                Instantáneo
+              </>
+            )}
+          </span>
+        )}
+
+        {stockInfo && !soldOut && (
+          <span
+            className={cn(
+              'inline-flex shrink-0 items-center whitespace-nowrap rounded-full border px-1.5 py-0.5 text-[9px] font-bold leading-none tabular',
+              stockInfo.tone === 'critical'
+                ? 'border-red-500/45 bg-red-500/15 text-red-300'
+                : stockInfo.tone === 'low'
+                  ? 'border-amber-500/45 bg-amber-500/15 text-amber-300'
+                  : 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
+            )}
+          >
+            {stockInfo.label}
+          </span>
+        )}
+      </div>
 
       {soldOut && (
-        <span className="absolute inset-0 z-10 flex items-center justify-center rounded-2xl bg-base-900/70 text-xs font-bold text-red-300">
-          AGOTADO
+        <span className="absolute inset-0 z-10 flex items-center justify-center rounded-2xl bg-slate-950/65 text-xs font-extrabold uppercase tracking-wider text-red-200 backdrop-blur-[1px]">
+          <span
+            data-keep-white="true"
+            className="rounded-full border border-red-400/50 bg-red-600/90 px-3 py-1 text-[10px] font-black uppercase tracking-wider text-white shadow-sm"
+          >
+            Agotado
+          </span>
         </span>
       )}
     </motion.button>

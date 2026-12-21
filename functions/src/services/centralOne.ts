@@ -1561,19 +1561,22 @@ export interface LiveAvailabilityResult {
 
 const LIVE_CATALOG_CACHE_TTL_MS = 15_000;
 const LIVE_CATALOG_ERROR_COOLDOWN_MS = 5_000;
+const LIVE_CATALOG_FORCE_MIN_AGE_MS = 2_000;
 
 let liveStockCache: {
   expiresAt: number;
+  fetchedAt: number;
   map: Map<string, LiveCatalogStockEntry> | null;
   inFlight: Promise<Map<string, LiveCatalogStockEntry> | null> | null;
 } = {
   expiresAt: 0,
+  fetchedAt: 0,
   map: null,
   inFlight: null,
 };
 
 export function invalidateLiveCatalogStockCache(): void {
-  liveStockCache = { expiresAt: 0, map: null, inFlight: null };
+  liveStockCache = { expiresAt: 0, fetchedAt: 0, map: null, inFlight: null };
 }
 
 export function productUsesCentralOne(
@@ -1584,17 +1587,25 @@ export function productUsesCentralOne(
 }
 
 /**
- * Caché en memoria de corta duración (30 s) sobre `GET /catalog` de Central One.
- * Evita mostrar paquetes con inventario limitado (tokens/cajas Evo) cuando se
- * acaban y permite que vuelvan a mostrarse automáticamente apenas el proveedor
- * repone unidades sin esperar al próximo cron.
+ * Caché en memoria de corta duración (15 s) sobre `GET /catalog` de Central One.
+ * Evita mostrar paquetes con inventario limitado (tokens/cajas Evo, PINs, etc.)
+ * cuando se acaban y permite que vuelvan a mostrarse automáticamente apenas el
+ * proveedor repone unidades sin esperar al próximo cron.
+ * Con `forceRefresh: true` salta el TTL (respetando un piso anti-ráfaga de 2 s).
  */
-export async function getLiveCatalogStockMap(): Promise<Map<string, LiveCatalogStockEntry> | null> {
+export async function getLiveCatalogStockMap(
+  options: { forceRefresh?: boolean } = {}
+): Promise<Map<string, LiveCatalogStockEntry> | null> {
   const nowMs = Date.now();
-  if (liveStockCache.map && nowMs < liveStockCache.expiresAt) {
+  const canUseCache =
+    liveStockCache.map &&
+    (options.forceRefresh
+      ? nowMs - liveStockCache.fetchedAt < LIVE_CATALOG_FORCE_MIN_AGE_MS
+      : nowMs < liveStockCache.expiresAt);
+  if (canUseCache) {
     return liveStockCache.map;
   }
-  if (!liveStockCache.map && nowMs < liveStockCache.expiresAt) {
+  if (!liveStockCache.map && nowMs < liveStockCache.expiresAt && !options.forceRefresh) {
     return null;
   }
   if (liveStockCache.inFlight) {
@@ -1630,8 +1641,10 @@ export async function getLiveCatalogStockMap(): Promise<Map<string, LiveCatalogS
         next.set(productId, { inStock, availableStock, active });
       }
 
+      const refreshedAt = Date.now();
       liveStockCache.map = next;
-      liveStockCache.expiresAt = Date.now() + LIVE_CATALOG_CACHE_TTL_MS;
+      liveStockCache.fetchedAt = refreshedAt;
+      liveStockCache.expiresAt = refreshedAt + LIVE_CATALOG_CACHE_TTL_MS;
       return next;
     } catch (error) {
       log.warn('Central One live stock lookup threw', {
