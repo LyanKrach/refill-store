@@ -54,6 +54,10 @@ const SOURCE_META: Record<BankLedgerSource, { label: string; className: string }
     label: 'Retiro',
     className: 'border-rose-500/30 bg-rose-500/15 text-rose-300',
   },
+  manual_reposition: {
+    label: 'Reposición',
+    className: 'border-teal-500/30 bg-teal-500/15 text-teal-300',
+  },
 };
 
 const RATE_SOURCE_META: Record<BcvRateSource, { label: string; className: string }> = {
@@ -151,7 +155,7 @@ function downloadCsv(
 
     return [
       fecha,
-      m.type === 'withdrawal' ? 'Retiro' : 'Ingreso',
+      m.type === 'withdrawal' ? 'Retiro' : m.type === 'reposition' ? 'Reposición' : 'Ingreso',
       SOURCE_META[m.source]?.label ?? m.source,
       m.reference ?? '',
       m.orderCode ?? m.orderId ?? '',
@@ -354,11 +358,17 @@ export function AdminBankLedger() {
     let inflowBs = 0;
     let withdrawalCount = 0;
     let withdrawalBs = 0;
+    let repositionCount = 0;
+    let repositionBs = 0;
     for (const entry of movements) {
       const amt = Number(entry.amountBs) || 0;
       if (entry.type === 'withdrawal') {
         withdrawalCount += 1;
         withdrawalBs += amt;
+      } else if (entry.type === 'reposition') {
+        repositionCount += 1;
+        repositionBs += amt;
+        withdrawalBs -= amt;
       } else {
         inflowCount += 1;
         inflowBs += amt;
@@ -370,6 +380,8 @@ export function AdminBankLedger() {
       inflowBs: Math.round(inflowBs * 100) / 100,
       withdrawalCount,
       withdrawalBs: Math.round(withdrawalBs * 100) / 100,
+      repositionCount,
+      repositionBs: Math.round(repositionBs * 100) / 100,
       netBs: Math.round(netBs * 100) / 100,
     };
   }, [movements]);
@@ -1122,7 +1134,10 @@ export function AdminBankLedger() {
                 </div>
                 <div className="flex items-center justify-between gap-2 sm:block">
                   <p className="text-[11px] font-medium uppercase tracking-wide text-slate-400">
-                    Retiros ({formatNumber(movementsTotals.withdrawalCount)})
+                    Retiros netos ({formatNumber(movementsTotals.withdrawalCount)}
+                    {movementsTotals.repositionCount > 0
+                      ? ` · ${formatNumber(movementsTotals.repositionCount)} rep.`
+                      : ''})
                   </p>
                   <p className="text-sm font-bold text-rose-400 tabular sm:mt-0.5">
                     -{formatBs(movementsTotals.withdrawalBs)}
@@ -1154,6 +1169,7 @@ export function AdminBankLedger() {
                   <div className="space-y-3 md:hidden">
                     {movements.map((entry) => {
                       const isWithdrawal = entry.type === 'withdrawal';
+                      const isReposition = entry.type === 'reposition';
                       const badge = SOURCE_META[entry.source] ?? SOURCE_META.web;
                       return (
                         <article
@@ -1168,7 +1184,11 @@ export function AdminBankLedger() {
                             </span>
                             <span
                               className={`shrink-0 text-base font-bold tabular ${
-                                isWithdrawal ? 'text-rose-400' : 'text-emerald-400'
+                                isWithdrawal
+                                  ? 'text-rose-400'
+                                  : isReposition
+                                    ? 'text-teal-400'
+                                    : 'text-emerald-400'
                               }`}
                             >
                               {isWithdrawal ? '-' : '+'}
@@ -1246,6 +1266,7 @@ export function AdminBankLedger() {
                       <tbody className="divide-y divide-base-700/70">
                         {movements.map((entry) => {
                           const isWithdrawal = entry.type === 'withdrawal';
+                          const isReposition = entry.type === 'reposition';
                           const badge = SOURCE_META[entry.source] ?? SOURCE_META.web;
                           return (
                             <tr key={entry.id} className="hover:bg-base-800/50">
@@ -1282,7 +1303,11 @@ export function AdminBankLedger() {
                               </td>
                               <td
                                 className={`whitespace-nowrap py-3 pr-3 text-right font-semibold tabular ${
-                                  isWithdrawal ? 'text-rose-400' : 'text-emerald-400'
+                                  isWithdrawal
+                                    ? 'text-rose-400'
+                                    : isReposition
+                                      ? 'text-teal-400'
+                                      : 'text-emerald-400'
                                 }`}
                               >
                                 {isWithdrawal ? '-' : '+'}

@@ -445,6 +445,8 @@ function summarizeAccountEntries(
     } else if (entry.type === 'withdrawal') {
       totalWithdrawalBs += amount;
       withdrawalCount += 1;
+    } else if (entry.type === 'reposition') {
+      totalWithdrawalBs -= amount;
     }
   }
 
@@ -577,6 +579,7 @@ export async function getLedgerReport(
     const amt = Number(m.amountBs) || 0;
     if (m.type === 'inflow') filteredInflowBs += amt;
     else if (m.type === 'withdrawal') filteredWithdrawalBs += amt;
+    else if (m.type === 'reposition') filteredWithdrawalBs -= amt;
   }
 
   const requestedValuationDate = options.valuationDate?.trim() || '';
@@ -622,6 +625,8 @@ export async function getLedgerReport(
       }
     } else if (entry.type === 'withdrawal') {
       bucket.withdrawalBsRaw += amt;
+    } else if (entry.type === 'reposition') {
+      bucket.withdrawalBsRaw -= amt;
     }
   }
 

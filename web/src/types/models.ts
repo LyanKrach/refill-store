@@ -1214,9 +1214,9 @@ export interface ProviderSync {
 // Control de Caja en Bs por Cuenta Bancaria (`bankLedger`)
 // ---------------------------------------------------------------------------
 
-export type BankLedgerType = 'inflow' | 'withdrawal';
+export type BankLedgerType = 'inflow' | 'withdrawal' | 'reposition';
 
-export type BankLedgerSource = 'web' | 'whatsapp' | 'manual_transfer' | 'withdrawal';
+export type BankLedgerSource = 'web' | 'whatsapp' | 'manual_transfer' | 'withdrawal' | 'manual_reposition';
 
 export type BcvRateSource = 'auto' | 'manual' | 'carry_forward';
 
