@@ -246,7 +246,7 @@ function downloadCsv(
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dateKeyCaracasFromDate(new Date()) || new Date().toISOString().slice(0, 10);
   link.href = url;
   link.download = `caja-bs-${accountKey}-${today}.csv`;
   document.body.appendChild(link);
@@ -347,6 +347,32 @@ export function AdminBankLedger() {
   const summary = report?.summary;
   const movements = report?.movements ?? [];
   const usdBcv = report?.usdBcvSummary;
+  const hasDateFilter = Boolean(fromDate || toDate);
+
+  const movementsTotals = useMemo(() => {
+    let inflowCount = 0;
+    let inflowBs = 0;
+    let withdrawalCount = 0;
+    let withdrawalBs = 0;
+    for (const entry of movements) {
+      const amt = Number(entry.amountBs) || 0;
+      if (entry.type === 'withdrawal') {
+        withdrawalCount += 1;
+        withdrawalBs += amt;
+      } else {
+        inflowCount += 1;
+        inflowBs += amt;
+      }
+    }
+    const netBs = inflowBs - withdrawalBs;
+    return {
+      inflowCount,
+      inflowBs: Math.round(inflowBs * 100) / 100,
+      withdrawalCount,
+      withdrawalBs: Math.round(withdrawalBs * 100) / 100,
+      netBs: Math.round(netBs * 100) / 100,
+    };
+  }, [movements]);
 
   const filteredDailyRows = useMemo(() => {
     const rows = usdBcv?.dailyBreakdown ?? [];
@@ -445,7 +471,20 @@ export function AdminBankLedger() {
         </Card>
       ) : (
         <>
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
+                  Histórico acumulado
+                </span>
+                <span className="text-xs text-slate-400">
+                  {hasDateFilter
+                    ? 'Fijos sobre toda la cuenta (no cambian con el filtro Desde / Hasta).'
+                    : 'Totales completos registrados en esta cuenta (hora America/Caracas).'}
+                </span>
+              </div>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <StatCard
               label="Saldo tuyo en cuenta (Bs)"
               value={formatBs(summary.netBalanceBs)}
@@ -475,18 +514,29 @@ export function AdminBankLedger() {
               icon={<TrendingUp className="h-5 w-5" />}
               accent="amber"
             />
+            </div>
           </div>
 
           {usdBcv && (
             <section className="min-w-0 space-y-4 rounded-2xl border border-base-600/80 bg-base-900/50 p-3.5 sm:p-5">
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                 <div>
-                  <h2 className="flex items-center gap-2 font-display text-lg font-bold text-white">
-                    <DollarSign className="h-5 w-5 text-emerald-400" />
-                    Equivalente en USD (Tasa BCV Real)
-                  </h2>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="flex items-center gap-2 font-display text-lg font-bold text-white">
+                      <DollarSign className="h-5 w-5 text-emerald-400" />
+                      Equivalente en USD (Tasa BCV Real)
+                    </h2>
+                    <span className="inline-flex items-center rounded-full border border-sky-500/30 bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-medium text-sky-300">
+                      Histórico acumulado
+                    </span>
+                  </div>
                   <p className="mt-0.5 text-xs text-slate-400">
                     Calculado estrictamente con la tasa oficial pura del BCV (sin el margen comercial de la web), agrupado en hora Caracas (UTC-4).
+                    {hasDateFilter && (
+                      <span className="ml-1 font-medium text-amber-300">
+                        Los totales USD de arriba son históricos; el filtro Desde / Hasta solo aplica al detalle diario y a Movimientos.
+                      </span>
+                    )}
                   </p>
                 </div>
               </div>
@@ -997,11 +1047,24 @@ export function AdminBankLedger() {
             <Card className="min-w-0 xl:col-span-2">
               <CardHeader
                 className="flex-col gap-3 sm:flex-row sm:items-start"
-                title="Movimientos de la cuenta"
+                title={
+                  <span className="flex flex-wrap items-center gap-2">
+                    <span>Movimientos de la cuenta</span>
+                    <span
+                      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                        hasDateFilter
+                          ? 'border-amber-500/30 bg-amber-500/15 text-amber-300'
+                          : 'border-sky-500/30 bg-sky-500/15 text-sky-300'
+                      }`}
+                    >
+                      {hasDateFilter ? 'Del rango seleccionado' : 'Histórico completo'}
+                    </span>
+                  </span>
+                }
                 description={
-                  fromDate || toDate
-                    ? `Mostrando ${movements.length} movimientos · Ingresos en rango: ${formatBs(report?.filteredInflowBs)} · Retiros en rango: ${formatBs(report?.filteredWithdrawalBs)}`
-                    : `${movements.length} movimientos registrados en ${summary.label}`
+                  hasDateFilter
+                    ? `Mostrando ${formatNumber(movements.length)} movimientos entre ${fromDate || 'el inicio'} y ${toDate || 'hoy'} (hora Caracas).`
+                    : `${formatNumber(movements.length)} movimientos registrados en ${summary.label}.`
                 }
                 icon={<Calendar className="h-5 w-5" />}
                 action={
@@ -1045,6 +1108,38 @@ export function AdminBankLedger() {
                   >
                     Limpiar fechas
                   </Button>
+                </div>
+              </div>
+
+              <div className="mb-4 grid gap-2 rounded-xl border border-base-600/80 bg-base-800/50 p-3 sm:grid-cols-3">
+                <div className="flex items-center justify-between gap-2 sm:block">
+                  <p className="text-[11px] font-medium uppercase tracking-wide text-slate-400">
+                    Ingresos ({formatNumber(movementsTotals.inflowCount)})
+                  </p>
+                  <p className="text-sm font-bold text-emerald-400 tabular sm:mt-0.5">
+                    +{formatBs(movementsTotals.inflowBs)}
+                  </p>
+                </div>
+                <div className="flex items-center justify-between gap-2 sm:block">
+                  <p className="text-[11px] font-medium uppercase tracking-wide text-slate-400">
+                    Retiros ({formatNumber(movementsTotals.withdrawalCount)})
+                  </p>
+                  <p className="text-sm font-bold text-rose-400 tabular sm:mt-0.5">
+                    -{formatBs(movementsTotals.withdrawalBs)}
+                  </p>
+                </div>
+                <div className="flex items-center justify-between gap-2 sm:block">
+                  <p className="text-[11px] font-medium uppercase tracking-wide text-slate-400">
+                    Neto {hasDateFilter ? 'del rango' : 'histórico'}
+                  </p>
+                  <p
+                    className={`text-sm font-bold tabular sm:mt-0.5 ${
+                      movementsTotals.netBs >= 0 ? 'text-sky-300' : 'text-rose-400'
+                    }`}
+                  >
+                    {movementsTotals.netBs > 0 ? '+' : ''}
+                    {formatBs(movementsTotals.netBs)}
+                  </p>
                 </div>
               </div>
 
