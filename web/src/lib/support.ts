@@ -131,8 +131,11 @@ export function buildManualHandoff(
     (Boolean(order.payment?.verifiedAt) || ['paid', 'awaiting_manual', 'completed'].includes(order.status));
   const referenceLast5 = extractReferenceLast5(options?.referenceOverride ?? order.payment?.reference);
   const category =
-    order.gameName ||
-    (order.providerFamily === 'ia' ? 'IA' : order.providerFamily === 'streaming' ? 'Streaming' : 'Manual');
+    order.providerFamily === 'ia'
+      ? 'IA'
+      : order.providerFamily === 'streaming'
+        ? 'Streaming'
+        : order.gameName || 'Manual';
   const amountBs = Number(order.pricing?.totalBs ?? 0);
   const amountUsd = Number(order.pricing?.totalUsd ?? 0);
   const message = buildManualHandoffMessage({
@@ -196,7 +199,12 @@ export function resolveManualWhatsappUrl(
     ['paid', 'awaiting_manual', 'completed'].includes(order.status ?? '');
   const message = buildManualHandoffMessage({
     code: order.code,
-    category: order.gameName || (order.providerFamily === 'ia' ? 'IA' : order.providerFamily === 'streaming' ? 'Streaming' : 'Manual'),
+    category:
+      order.providerFamily === 'ia'
+        ? 'IA'
+        : order.providerFamily === 'streaming'
+          ? 'Streaming'
+          : order.gameName || 'Manual',
     productName: order.productName,
     amountBs: Number(order.pricing?.totalBs ?? 0),
     amountUsd: Number(order.pricing?.totalUsd ?? 0),

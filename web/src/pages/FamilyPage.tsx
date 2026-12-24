@@ -97,7 +97,11 @@ export function FamilyPage() {
           <EmptyState title="No encontramos productos" description="Prueba con otro nombre, plataforma o región." />
         ) : (
           <>
-            <p className="mb-3 text-xs text-slate-500">Mostrando {games.length}{catalog.data?.total != null ? ` de ${catalog.data.total}` : ''} categorías</p>
+            <p className="mb-3 text-xs text-slate-500">
+              Mostrando {games.length}
+              {catalog.data?.total != null ? ` de ${catalog.data.total}` : ''}{' '}
+              {family === 'streaming' || family === 'ia' ? 'servicios' : 'categorías'}
+            </p>
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4">
               {games.map((game, index) => (
                 <GameTile key={game.id} game={game} index={index} packageCount={game.productCount ?? 0}

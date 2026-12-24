@@ -951,7 +951,9 @@ export function GamePage() {
             <span className="flex h-5 w-5 items-center justify-center rounded-md bg-brand-gradient text-[10px] font-black text-white">
               1
             </span>
-            Selecciona el juego
+            {game.providerFamily === 'streaming' || game.providerFamily === 'ia'
+              ? 'Servicio seleccionado'
+              : 'Selecciona el juego'}
           </h2>
           <GameSelector games={games} selectedId={game.id} onSelect={selectGame}
             onEnd={loadMoreGames}
@@ -960,7 +962,10 @@ export function GamePage() {
         </section>
 
         {/* Aviso sutil de región si el juego es restringido (omitido en Gift Cards de Roblox USD/GLOBAL para no contradecir el aviso verde) */}
-        {regionInfo?.isRegionRestricted && !isRobloxGiftCard && (
+        {regionInfo?.isRegionRestricted &&
+          !isRobloxGiftCard &&
+          game.providerFamily !== 'streaming' &&
+          game.providerFamily !== 'ia' && (
           <div className="mx-1 mb-6 flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-950/20 px-3 py-1.5 text-xs text-amber-200">
             <span className="shrink-0" role="img" aria-label="Ubicación">📍</span>
             <span>

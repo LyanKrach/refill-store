@@ -47,6 +47,14 @@ export function GameTile({
   const accent = game.accentColor || '#F03030';
   const accentSecondary = game.accentColorSecondary || '#3018F0';
   const regionInfo = resolveRegionInfo(game.regionCode || game.region, game.name, game.shortName);
+  const isManualService = game.providerFamily === 'streaming' || game.providerFamily === 'ia';
+  const regionBadgeText =
+    game.providerFamily === 'ia'
+      ? (game.regionBadge || 'SIN VPN')
+      : game.providerFamily === 'streaming'
+        ? (game.regionBadge || 'GLOBAL')
+        : regionInfo.regionBadge;
+  const showRestrictedStyle = !isManualService && regionInfo.isRegionRestricted;
   const deliveryLabel = game.providerFamily === 'gift_card'
     ? 'Código digital'
     : game.providerFamily === 'game_key'
@@ -92,25 +100,35 @@ export function GameTile({
           <span
             data-surface="dark"
             className={`absolute left-2.5 top-2.5 z-10 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold shadow-md backdrop-blur-sm border ${
-              regionInfo.isRegionRestricted
+              showRestrictedStyle
                 ? 'bg-amber-950/95 text-amber-300 border-amber-500/50'
-                : 'bg-emerald-950/90 text-emerald-300 border-emerald-500/40'
+                : isManualService
+                  ? 'bg-black/80 text-white border-neon-red/40'
+                  : 'bg-emerald-950/90 text-emerald-300 border-emerald-500/40'
             }`}
           >
-            {regionInfo.isRegionRestricted ? (
+            {showRestrictedStyle ? (
               <MapPin className="h-2.5 w-2.5 shrink-0 text-amber-400" aria-hidden />
+            ) : isManualService ? (
+              <Sparkles className="h-2.5 w-2.5 shrink-0 text-neon-crimson" aria-hidden />
             ) : (
               <Globe className="h-2.5 w-2.5 shrink-0 text-emerald-400" aria-hidden />
             )}
-            <span>{regionInfo.regionBadge}</span>
+            <span>{regionBadgeText}</span>
           </span>
 
           {!game.coverUrl && !game.logoUrl && (
             <span
-              className="absolute inset-0 flex items-center justify-center text-6xl opacity-90 drop-shadow-2xl transition-transform duration-500 group-hover:scale-110"
+              className="absolute inset-0 flex items-center justify-center text-6xl opacity-95 drop-shadow-2xl transition-transform duration-500 group-hover:scale-110"
               aria-hidden
             >
-              <CurrencyIcon game={game} className="h-16 w-16 text-6xl" />
+              {isManualService ? (
+                <span className="flex h-16 min-w-16 items-center justify-center rounded-2xl border border-neon-red/40 bg-black/75 px-3 text-2xl font-black tracking-tight text-white shadow-lg shadow-neon-red/20">
+                  {game.currencyIcon || game.shortName?.slice(0, 3).toUpperCase()}
+                </span>
+              ) : (
+                <CurrencyIcon game={game} className="h-16 w-16 text-6xl" />
+              )}
             </span>
           )}
 

@@ -340,10 +340,10 @@ const TEST_PROFILE = {
 };
 
 const IA_GAME = {
-  id: 'ia',
-  name: 'IA',
-  shortName: 'IA',
-  apiGameId: 'manual-ia',
+  id: 'ia-muse',
+  name: 'Muse',
+  shortName: 'Muse',
+  apiGameId: 'manual-ia-muse',
   apiGameType: 'manual',
   provider: 'manual',
   providerFamily: 'ia',
@@ -371,7 +371,7 @@ const IA_GAME = {
 
 const IA_PRODUCT_OWN_EMAIL = {
   id: 'ia-cuenta-muse',
-  gameId: 'ia',
+  gameId: 'ia-muse',
   sku: 'IA-MUSE-EMAIL',
   name: 'Cuenta Muse (A tu correo)',
   description: 'Cuenta privada de Muse transferida directamente a tu propio correo.',
@@ -392,7 +392,7 @@ const IA_PRODUCT_OWN_EMAIL = {
 
 const IA_PRODUCT_INCLUDED_EMAIL = {
   id: 'ia-cuenta-muse-incluido',
-  gameId: 'ia',
+  gameId: 'ia-muse',
   sku: 'IA-MUSE-INCLUDED',
   name: 'Cuenta Muse (Con correo incluido)',
   description: 'Cuenta privada de Muse ya creada (se entrega con correo y contraseña).',
@@ -412,10 +412,10 @@ const IA_PRODUCT_INCLUDED_EMAIL = {
 };
 
 const STREAMING_GAME = {
-  id: 'streaming',
-  name: 'Streaming',
-  shortName: 'Streaming',
-  apiGameId: 'manual-streaming',
+  id: 'streaming-netflix',
+  name: 'Netflix',
+  shortName: 'Netflix',
+  apiGameId: 'manual-streaming-netflix',
   apiGameType: 'manual',
   provider: 'manual',
   providerFamily: 'streaming',
@@ -431,7 +431,7 @@ const STREAMING_GAME = {
 
 const STREAMING_PRODUCT = {
   id: 'streaming-netflix-completa',
-  gameId: 'streaming',
+  gameId: 'streaming-netflix',
   sku: 'STR-NFLX-FULL',
   name: 'Netflix Cuenta Completa',
   description: 'Suscripción de streaming con entrega manual rápida.',
@@ -455,10 +455,10 @@ test.beforeEach(() => {
   dispatchOrderCalls = 0;
   prepareManualCalls = [];
   bankLedgerEntries = [];
-  store.set('games/ia', clone(IA_GAME));
+  store.set('games/ia-muse', clone(IA_GAME));
   store.set('products/ia-cuenta-muse', clone(IA_PRODUCT_OWN_EMAIL));
   store.set('products/ia-cuenta-muse-incluido', clone(IA_PRODUCT_INCLUDED_EMAIL));
-  store.set('games/streaming', clone(STREAMING_GAME));
+  store.set('games/streaming-netflix', clone(STREAMING_GAME));
   store.set('products/streaming-netflix-completa', clone(STREAMING_PRODUCT));
 });
 
@@ -467,7 +467,7 @@ test('1) Muse Con correo incluido ($2.50): pasa sin deliveryEmail ni playerId y 
     TEST_USER,
     TEST_PROFILE,
     {
-      gameId: 'ia',
+      gameId: 'ia-muse',
       productId: 'ia-cuenta-muse-incluido',
       playerFields: {},
       quantity: 1,
@@ -512,7 +512,7 @@ test('2) Muse A tu correo ($3.00): rechaza si falta deliveryEmail y pasa con cor
         TEST_USER,
         TEST_PROFILE,
         {
-          gameId: 'ia',
+          gameId: 'ia-muse',
           productId: 'ia-cuenta-muse',
           playerFields: {},
           quantity: 1,
@@ -530,7 +530,7 @@ test('2) Muse A tu correo ($3.00): rechaza si falta deliveryEmail y pasa con cor
         TEST_USER,
         TEST_PROFILE,
         {
-          gameId: 'ia',
+          gameId: 'ia-muse',
           productId: 'ia-cuenta-muse',
           playerFields: { deliveryEmail: 'correo-invalido' },
           quantity: 1,
@@ -546,7 +546,7 @@ test('2) Muse A tu correo ($3.00): rechaza si falta deliveryEmail y pasa con cor
     TEST_USER,
     TEST_PROFILE,
     {
-      gameId: 'ia',
+      gameId: 'ia-muse',
       productId: 'ia-cuenta-muse',
       playerFields: { deliveryEmail: 'destino@gmail.com' },
       deliveryEmail: 'destino@gmail.com',
@@ -568,6 +568,7 @@ test('2) Muse A tu correo ($3.00): rechaza si falta deliveryEmail y pasa con cor
   assert.ok(result.handoff);
   assert.equal(result.handoff.referenceLast5, '54321');
   assert.equal(result.handoff.deliveryEmail, 'destino@gmail.com');
+  assert.match(result.handoff.message, /Categoría: IA/);
   assert.match(result.handoff.message, /Correo destino: destino@gmail\.com/);
 });
 
@@ -576,7 +577,7 @@ test('3) Streaming: crea orden sin correo ni playerId, valida pago, NO llama pro
     TEST_USER,
     TEST_PROFILE,
     {
-      gameId: 'streaming',
+      gameId: 'streaming-netflix',
       productId: 'streaming-netflix-completa',
       playerFields: {},
       quantity: 1,

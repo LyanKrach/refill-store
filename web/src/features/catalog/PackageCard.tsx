@@ -154,7 +154,18 @@ export function PackageCard({
               className="card-title line-clamp-2 text-xs sm:text-sm font-bold leading-tight text-white"
               style={{ color: 'var(--card-title, #ffffff)' }}
             >
-              {product.name}
+              {(() => {
+                if (game.providerFamily === 'ia') {
+                  const m = /\(([^)]+)\)\s*$/.exec(product.name);
+                  if (m?.[1]) return m[1].trim();
+                }
+                if (game.providerFamily === 'streaming' && game.name) {
+                  const prefix = game.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                  const stripped = product.name.replace(new RegExp(`^${prefix}\\s+`, 'i'), '').trim();
+                  if (stripped) return stripped;
+                }
+                return product.name;
+              })()}
             </p>
           ) : (
             <>
