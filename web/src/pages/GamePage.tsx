@@ -430,7 +430,15 @@ export function GamePage() {
   const selectedNotice = selected ? (selected.regionNotice || extractPackageRegionNotice(selected.name)) : null;
 
   const fields = useMemo(() => gameFields(game), [game]);
-  const requiresPlayerData = game?.requiresPlayerData !== false;
+  const requiresPlayerData =
+    game?.requiresPlayerData !== false &&
+    (selected
+      ? typeof selected.requiresDeliveryEmail === 'boolean'
+        ? selected.requiresDeliveryEmail
+        : true
+      : game?.providerFamily === 'ia'
+        ? false
+        : true);
   const idIsValid = !requiresPlayerData || fieldsAreValid(fields, playerValues);
   const roblox2FaField = isRobloxUser
     ? fields.find((field) => field.key === 'additional_information')
@@ -703,7 +711,7 @@ export function GamePage() {
     // El checkout recibe todo hecho: no vuelve a pedir los datos del jugador.
     navigate(ROUTES.checkout(selected.id), {
       state: {
-        playerFields: cleanValues(fields, playerValues),
+        playerFields: requiresPlayerData ? cleanValues(fields, playerValues) : {},
         playerIdVerified: requiresFazerValidation && playerIdVerified,
         playerNickname: playerValidation?.playerName || null,
         quantity,

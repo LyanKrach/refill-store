@@ -192,6 +192,7 @@ export interface Product {
   adminDisabled?: boolean;
   /** Precio fijado a mano: la sincronización sólo actualiza el costo. */
   priceLocked?: boolean;
+  requiresDeliveryEmail?: boolean;
   /** El proveedor ya no lo ofrece; oculto por la sincronización. */
   providerRemoved?: boolean;
   providerSyncedAt?: TimestampLike;
@@ -245,6 +246,7 @@ export interface PublicProduct {
   inStock?: boolean;
   availability?: 'in_stock' | 'out_of_stock';
   deliveryEtaMinutes: number;
+  requiresDeliveryEmail?: boolean;
 }
 
 // ---------------------------------------------------------------------------

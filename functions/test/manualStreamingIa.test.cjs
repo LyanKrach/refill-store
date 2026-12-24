@@ -369,12 +369,33 @@ const IA_GAME = {
   ],
 };
 
-const IA_PRODUCT = {
+const IA_PRODUCT_OWN_EMAIL = {
   id: 'ia-cuenta-muse',
   gameId: 'ia',
   sku: 'IA-MUSE-EMAIL',
   name: 'Cuenta Muse (A tu correo)',
-  description: 'Cuenta privada de Muse transferida a tu propio correo.',
+  description: 'Cuenta privada de Muse transferida directamente a tu propio correo.',
+  fulfillment: 'manual',
+  manualFlow: 'whatsapp',
+  provider: 'manual',
+  kind: 'special',
+  amount: 1,
+  bonus: 0,
+  costUsd: 0,
+  priceUsd: 3.0,
+  calls: [],
+  active: true,
+  stock: null,
+  priceLocked: true,
+  requiresDeliveryEmail: true,
+};
+
+const IA_PRODUCT_INCLUDED_EMAIL = {
+  id: 'ia-cuenta-muse-incluido',
+  gameId: 'ia',
+  sku: 'IA-MUSE-INCLUDED',
+  name: 'Cuenta Muse (Con correo incluido)',
+  description: 'Cuenta privada de Muse ya creada (se entrega con correo y contraseña).',
   fulfillment: 'manual',
   manualFlow: 'whatsapp',
   provider: 'manual',
@@ -387,6 +408,7 @@ const IA_PRODUCT = {
   active: true,
   stock: null,
   priceLocked: true,
+  requiresDeliveryEmail: false,
 };
 
 const STREAMING_GAME = {
@@ -425,6 +447,7 @@ const STREAMING_PRODUCT = {
   active: true,
   stock: null,
   priceLocked: true,
+  requiresDeliveryEmail: false,
 };
 
 test.beforeEach(() => {
@@ -433,74 +456,56 @@ test.beforeEach(() => {
   prepareManualCalls = [];
   bankLedgerEntries = [];
   store.set('games/ia', clone(IA_GAME));
-  store.set('products/ia-cuenta-muse', clone(IA_PRODUCT));
+  store.set('products/ia-cuenta-muse', clone(IA_PRODUCT_OWN_EMAIL));
+  store.set('products/ia-cuenta-muse-incluido', clone(IA_PRODUCT_INCLUDED_EMAIL));
   store.set('games/streaming', clone(STREAMING_GAME));
   store.set('products/streaming-netflix-completa', clone(STREAMING_PRODUCT));
 });
 
-test('1) IA (Muse): crea orden con deliveryEmail, valida pago con bankLedger + paymentRefs, NO despacha externo y queda awaiting_manual', async () => {
+test('1) Muse Con correo incluido ($2.50): pasa sin deliveryEmail ni playerId y queda awaiting_manual', async () => {
   const order = await ordersService.createOrder(
     TEST_USER,
     TEST_PROFILE,
     {
       gameId: 'ia',
-      productId: 'ia-cuenta-muse',
-      playerFields: { deliveryEmail: 'destino@gmail.com' },
-      deliveryEmail: 'destino@gmail.com',
+      productId: 'ia-cuenta-muse-incluido',
+      playerFields: {},
       quantity: 1,
       ip: '127.0.0.1',
       userAgent: 'test',
     },
-    { game: IA_GAME, product: IA_PRODUCT }
+    { game: IA_GAME, product: IA_PRODUCT_INCLUDED_EMAIL }
   );
 
   assert.equal(order.fulfillment, 'manual');
   assert.equal(order.provider, 'manual');
   assert.equal(order.providerFamily, 'ia');
-  assert.equal(order.deliveryEmail, 'destino@gmail.com');
+  assert.equal(order.pricing.totalUsd, 2.5);
+  assert.equal(order.playerId, '');
+  assert.equal(order.deliveryEmail, null);
 
-  const result = await ordersService.verifyPayment(TEST_USER, order.id, '00987654321', '127.0.0.1');
+  const result = await ordersService.verifyPayment(TEST_USER, order.id, '00777888999', '127.0.0.1');
 
   assert.equal(result.verified, true);
   assert.equal(result.order.status, 'awaiting_manual');
   assert.equal(dispatchOrderCalls, 0, 'NO debe llamar a proveedores externos');
   assert.deepEqual(prepareManualCalls, [order.id]);
 
-  // Verifica lock en paymentRefs y asiento en bankLedger
   const lockDocs = [...store.keys()].filter((k) => k.startsWith('paymentRefs/'));
   const ledgerDocs = [...store.keys()].filter((k) => k.startsWith('bankLedger/'));
   assert.ok(lockDocs.length > 0, 'Debe bloquear paymentRefs');
   assert.ok(ledgerDocs.length > 0, 'Debe registrar asiento en bankLedger');
 
-  // Verifica handoff a WhatsApp con correo destino y últimos 5 dígitos
   assert.ok(result.handoff);
-  assert.equal(result.handoff.referenceLast5, '54321');
-  assert.equal(result.handoff.deliveryEmail, 'destino@gmail.com');
+  assert.equal(result.handoff.referenceLast5, '88999');
+  assert.equal(result.handoff.deliveryEmail, null);
   assert.equal(result.handoff.paymentVerified, true);
-  assert.match(result.handoff.message, /Correo destino: destino@gmail\.com/);
+  assert.doesNotMatch(result.handoff.message, /Correo destino:/);
+  assert.match(result.handoff.message, /Producto: Cuenta Muse \(Con correo incluido\)/);
   assert.match(result.handoff.message, /Validado automáticamente ✅/);
-  assert.match(result.handoff.whatsappUrl, /^https:\/\/wa\.me\/584122686326\?text=/);
 });
 
-test('2) IA (Muse): rechaza creación de orden sin correo electrónico válido', async () => {
-  await assert.rejects(
-    () =>
-      ordersService.createOrder(
-        TEST_USER,
-        TEST_PROFILE,
-        {
-          gameId: 'ia',
-          productId: 'ia-cuenta-muse',
-          playerFields: { deliveryEmail: 'correo-invalido' },
-          quantity: 1,
-          ip: '127.0.0.1',
-          userAgent: 'test',
-        },
-        { game: IA_GAME, product: IA_PRODUCT }
-      ),
-    /correo electrónico válido/i
-  );
-
+test('2) Muse A tu correo ($3.00): rechaza si falta deliveryEmail y pasa con correo válido', async () => {
   await assert.rejects(
     () =>
       ordersService.createOrder(
@@ -514,10 +519,56 @@ test('2) IA (Muse): rechaza creación de orden sin correo electrónico válido',
           ip: '127.0.0.1',
           userAgent: 'test',
         },
-        { game: IA_GAME, product: IA_PRODUCT }
+        { game: IA_GAME, product: IA_PRODUCT_OWN_EMAIL }
       ),
     /Correo para transferir|correo electrónico válido/i
   );
+
+  await assert.rejects(
+    () =>
+      ordersService.createOrder(
+        TEST_USER,
+        TEST_PROFILE,
+        {
+          gameId: 'ia',
+          productId: 'ia-cuenta-muse',
+          playerFields: { deliveryEmail: 'correo-invalido' },
+          quantity: 1,
+          ip: '127.0.0.1',
+          userAgent: 'test',
+        },
+        { game: IA_GAME, product: IA_PRODUCT_OWN_EMAIL }
+      ),
+    /correo electrónico válido/i
+  );
+
+  const order = await ordersService.createOrder(
+    TEST_USER,
+    TEST_PROFILE,
+    {
+      gameId: 'ia',
+      productId: 'ia-cuenta-muse',
+      playerFields: { deliveryEmail: 'destino@gmail.com' },
+      deliveryEmail: 'destino@gmail.com',
+      quantity: 1,
+      ip: '127.0.0.1',
+      userAgent: 'test',
+    },
+    { game: IA_GAME, product: IA_PRODUCT_OWN_EMAIL }
+  );
+
+  assert.equal(order.pricing.totalUsd, 3.0);
+  assert.equal(order.deliveryEmail, 'destino@gmail.com');
+
+  const result = await ordersService.verifyPayment(TEST_USER, order.id, '00987654321', '127.0.0.1');
+
+  assert.equal(result.verified, true);
+  assert.equal(result.order.status, 'awaiting_manual');
+  assert.equal(dispatchOrderCalls, 0);
+  assert.ok(result.handoff);
+  assert.equal(result.handoff.referenceLast5, '54321');
+  assert.equal(result.handoff.deliveryEmail, 'destino@gmail.com');
+  assert.match(result.handoff.message, /Correo destino: destino@gmail\.com/);
 });
 
 test('3) Streaming: crea orden sin correo ni playerId, valida pago, NO llama proveedores externos y genera handoff con últimos 5 dígitos', async () => {

@@ -327,6 +327,8 @@ export interface Product {
   providerPausedUntil?: TimestampLike | null;
   providerPauseReason?: string | null;
   consecutiveDispatchFailures?: number;
+  /** Producto manual que exige correo destino del cliente (ej. Muse A tu correo). */
+  requiresDeliveryEmail?: boolean;
   /** Última vez que la sincronización del proveedor escribió este producto. */
   providerSyncedAt?: TimestampLike | null;
   /**

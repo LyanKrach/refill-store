@@ -463,15 +463,23 @@ export async function createOrder(
             ? { deliveryEmail: rawEmailInput }
             : {}),
         };
-  const playerData = catalog.resolvePlayerData(normalizedPlayerFieldsInput, effectiveGame);
-  const isIaEmailOrder =
-    effectiveGame.providerFamily === 'ia' ||
-    effectiveGame.playerFields?.some((field) => field.key === 'deliveryEmail' || field.key === 'targetEmail');
-  const deliveryEmail =
-    (isIaEmailOrder
-      ? (playerData.values.deliveryEmail ?? playerData.values.targetEmail ?? rawEmailInput).trim()
-      : rawEmailInput) || null;
-  if (isIaEmailOrder && (!deliveryEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(deliveryEmail))) {
+  const productRequiresDeliveryEmail = effectiveProduct.requiresDeliveryEmail === true;
+  const productSkipsPlayerData = effectiveProduct.requiresDeliveryEmail === false;
+  const playerData = productSkipsPlayerData
+    ? { playerId: '', playerId2: null, values: {} }
+    : catalog.resolvePlayerData(normalizedPlayerFieldsInput, effectiveGame);
+  const deliveryEmail = productRequiresDeliveryEmail
+    ? (
+        (typeof normalizedPlayerFieldsInput === 'object'
+          ? ((normalizedPlayerFieldsInput as Record<string, string>).deliveryEmail ??
+              (normalizedPlayerFieldsInput as Record<string, string>).targetEmail)
+          : undefined) ??
+        playerData.values.deliveryEmail ??
+        playerData.values.targetEmail ??
+        rawEmailInput
+      ).trim() || null
+    : null;
+  if (productRequiresDeliveryEmail && (!deliveryEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(deliveryEmail))) {
     throw invalidArgument('Ingresa un correo electrónico válido para transferir la cuenta.');
   }
 

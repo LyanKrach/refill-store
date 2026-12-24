@@ -127,7 +127,13 @@ export function PlayerIdStep({
   const fields = useMemo(() => gameFields(game), [game]);
   const primaryField = fields[0];
   const secondaryField = fields[1];
-  const requiresPlayerData = game.requiresPlayerData !== false;
+  const requiresPlayerData =
+    game.requiresPlayerData !== false &&
+    (typeof product.requiresDeliveryEmail === 'boolean'
+      ? product.requiresDeliveryEmail
+      : game.providerFamily === 'ia'
+        ? false
+        : true);
 
   const gameSavedIds = (savedIds.data?.playerIds ?? []).filter(
     (saved) => saved.gameId === game.id

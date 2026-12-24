@@ -113,7 +113,13 @@ export function CheckoutPage() {
     () => Object.values(playerValues).some((value) => value.trim().length > 0),
     [playerValues]
   );
-  const requiresPlayerData = game?.requiresPlayerData !== false;
+  const requiresPlayerData =
+    game?.requiresPlayerData !== false &&
+    (product && typeof product.requiresDeliveryEmail === 'boolean'
+      ? product.requiresDeliveryEmail
+      : game?.providerFamily === 'ia'
+        ? false
+        : true);
 
   /**
    * La orden retomada se resuelve una sola vez.
@@ -174,7 +180,9 @@ export function CheckoutPage() {
         creatorCode: readCreatorCode() || null,
         contactPhone: needsPhone ? contactPhone.trim() : null,
         deliveryEmail:
-          (playerValues.deliveryEmail ?? playerValues.targetEmail ?? '').trim() || null,
+          requiresPlayerData
+            ? ((playerValues.deliveryEmail ?? playerValues.targetEmail ?? '').trim() || null)
+            : null,
         useWallet: useWalletChecked,
         ...(useWalletChecked && walletAmountUsd !== undefined ? { walletAmountUsd } : {}),
       },
