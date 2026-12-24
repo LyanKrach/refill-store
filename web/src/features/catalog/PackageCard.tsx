@@ -47,6 +47,8 @@ export function PackageCard({
   const isBlocked = !soldOut && Boolean(disabledBadge);
   const isDisabled = soldOut || isBlocked;
   const isManual = product.fulfillment === 'manual';
+  const isMusePackage =
+    product.id === 'ia-cuenta-muse-incluido' || product.id === 'ia-cuenta-muse';
   const hasDiscount = product.compareAtUsd !== null && product.compareAtUsd > product.priceUsd;
   const effectiveImageUrl =
     product.imageUrl === '/products/caja-evo.svg' ||
@@ -150,23 +152,31 @@ export function PackageCard({
         )}
         <div className="min-w-0 flex-1">
           {showOfferName ? (
-            <p
-              className="card-title line-clamp-2 text-xs sm:text-sm font-bold leading-tight text-white"
-              style={{ color: 'var(--card-title, #ffffff)' }}
-            >
-              {(() => {
-                if (game.providerFamily === 'ia') {
-                  const m = /\(([^)]+)\)\s*$/.exec(product.name);
-                  if (m?.[1]) return m[1].trim();
-                }
-                if (game.providerFamily === 'streaming' && game.name) {
-                  const prefix = game.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-                  const stripped = product.name.replace(new RegExp(`^${prefix}\\s+`, 'i'), '').trim();
-                  if (stripped) return stripped;
-                }
-                return product.name;
-              })()}
-            </p>
+            <>
+              <p
+                className="card-title line-clamp-2 text-xs sm:text-sm font-bold leading-tight text-white"
+                style={{ color: 'var(--card-title, #ffffff)' }}
+              >
+                {(() => {
+                  if (isMusePackage) return 'Muse IA';
+                  if (game.providerFamily === 'ia') {
+                    const m = /\(([^)]+)\)\s*$/.exec(product.name);
+                    if (m?.[1]) return m[1].trim();
+                  }
+                  if (game.providerFamily === 'streaming' && game.name) {
+                    const prefix = game.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                    const stripped = product.name.replace(new RegExp(`^${prefix}\\s+`, 'i'), '').trim();
+                    if (stripped) return stripped;
+                  }
+                  return product.name;
+                })()}
+              </p>
+              {isMusePackage && (
+                <p className="mt-0.5 whitespace-nowrap text-[11px] font-semibold leading-tight text-slate-300">
+                  1B de tokens
+                </p>
+              )}
+            </>
           ) : (
             <>
               <p
