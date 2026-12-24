@@ -18,7 +18,7 @@ export async function listGames(options: { onlyActive?: boolean } = {}): Promise
   return options.onlyActive ? all.filter((game) => game.active) : all;
 }
 
-export type FazerFamily = 'topup' | 'gift_card' | 'game_key';
+export type FazerFamily = 'topup' | 'gift_card' | 'game_key' | 'streaming' | 'ia';
 /** Familia del catálogo sincronizado de la tienda .com (FazerCards o Central One). */
 export type StorefrontFamily = FazerFamily;
 
@@ -207,7 +207,21 @@ export async function listManualInefableGames(): Promise<Game[]> {
   const snap = await games().where('manual', '==', true).get();
   return snap.docs
     .map((doc) => ({ id: doc.id, ...doc.data() }) as Game)
-    .filter((game) => game.active && game.provider !== 'fazercards' && game.provider !== 'inefable')
+    .filter(
+      (game) =>
+        game.active &&
+        game.provider !== 'fazercards' &&
+        game.provider !== 'inefable' &&
+        (!game.providerFamily || game.providerFamily === 'topup')
+    )
+    .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.id.localeCompare(b.id));
+}
+
+export async function listManualGamesByFamily(family: FazerFamily): Promise<Game[]> {
+  const snap = await games().where('manual', '==', true).get();
+  return snap.docs
+    .map((doc) => ({ id: doc.id, ...doc.data() }) as Game)
+    .filter((game) => game.active && game.providerFamily === family)
     .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.id.localeCompare(b.id));
 }
 

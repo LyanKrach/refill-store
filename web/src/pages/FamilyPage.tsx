@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, Gamepad2, Gift, KeyRound, Search } from 'lucide-react';
+import { ArrowLeft, Gamepad2, Gift, KeyRound, Search, Sparkles, Tv } from 'lucide-react';
 import { useFamilyCatalog } from '@/hooks/useCatalog';
 import { useDocumentTitle } from '@/hooks/useMisc';
 import { AnimatedBackground } from '@/components/common/Decor';
@@ -24,6 +24,16 @@ const FAMILIES = {
     title: 'Game keys',
     description: 'Claves digitales de juegos para distintas plataformas.',
     icon: KeyRound,
+  },
+  streaming: {
+    title: 'Streaming',
+    description: 'Cuentas y pantallas de streaming con entrega manual rápida por WhatsApp.',
+    icon: Tv,
+  },
+  ia: {
+    title: 'IA',
+    description: 'Cuentas de inteligencia artificial transferidas a tu correo con entrega manual.',
+    icon: Sparkles,
   },
 } as const;
 

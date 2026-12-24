@@ -12,6 +12,7 @@ import {
   Globe,
   KeyRound,
   MapPin,
+  Tv,
   Zap,
 } from 'lucide-react';
 import { useCatalog } from '@/hooks/useCatalog';
@@ -50,7 +51,9 @@ export function GameTile({
     ? 'Código digital'
     : game.providerFamily === 'game_key'
       ? 'Game key'
-      : 'Al instante';
+      : game.providerFamily === 'streaming' || game.providerFamily === 'ia'
+        ? 'Entrega manual'
+        : 'Al instante';
 
   return (
     <motion.div
@@ -119,6 +122,10 @@ export function GameTile({
               <Gift className="h-3 w-3 text-emerald-300" aria-hidden />
             ) : game.providerFamily === 'game_key' ? (
               <KeyRound className="h-3 w-3 text-sky-300" aria-hidden />
+            ) : game.providerFamily === 'streaming' ? (
+              <Tv className="h-3 w-3 text-neon-crimson" aria-hidden />
+            ) : game.providerFamily === 'ia' ? (
+              <Sparkles className="h-3 w-3 text-neon-crimson" aria-hidden />
             ) : (
               <Zap className="h-3 w-3 text-emerald-400" aria-hidden />
             )}
@@ -376,7 +383,7 @@ export function HomePage() {
 
   const games = data?.games ?? [];
   const grouped = useMemo(() => {
-    const groups = new Map<'topup' | 'gift_card' | 'game_key', Game[]>();
+    const groups = new Map<'topup' | 'gift_card' | 'game_key' | 'streaming' | 'ia', Game[]>();
     for (const game of games) {
       const key = game.providerFamily ?? 'topup';
       const items = groups.get(key) ?? [];
@@ -391,6 +398,8 @@ export function HomePage() {
   const familySections = [
     { id: 'topup' as const, label: 'Recargas de juegos', titleIcon: Zap },
     { id: 'gift_card' as const, label: 'Gift cards', titleIcon: Gift },
+    { id: 'streaming' as const, label: 'Streaming', titleIcon: Tv },
+    { id: 'ia' as const, label: 'IA', titleIcon: Sparkles },
     { id: 'game_key' as const, label: 'Game keys', titleIcon: KeyRound },
   ].filter((family) => (data?.familyCounts?.[family.id] ?? grouped.get(family.id)?.length ?? 0) > 0);
 
@@ -459,7 +468,17 @@ export function HomePage() {
                   </span>
                   <div>
                     <h2 className="text-xl font-black text-white sm:text-2xl">{family.label}</h2>
-                    <p className="text-xs text-slate-400">{family.id === 'topup' ? 'Diamantes, monedas y pases directo a tu cuenta.' : family.id === 'gift_card' ? 'Códigos digitales para tus tiendas y servicios.' : 'Claves digitales de juegos para distintas plataformas.'}</p>
+                    <p className="text-xs text-slate-400">
+                      {family.id === 'topup'
+                        ? 'Diamantes, monedas y pases directo a tu cuenta.'
+                        : family.id === 'gift_card'
+                          ? 'Códigos digitales para tus tiendas y servicios.'
+                          : family.id === 'streaming'
+                            ? 'Cuentas y pantallas de streaming con entrega manual por WhatsApp.'
+                            : family.id === 'ia'
+                              ? 'Cuentas de inteligencia artificial transferidas directo a tu correo.'
+                              : 'Claves digitales de juegos para distintas plataformas.'}
+                    </p>
                   </div>
                 </div>
                 <Link to={ROUTES.family(family.id)} className="inline-flex shrink-0 items-center gap-1 text-xs font-bold text-neon-crimson hover:underline sm:text-sm">

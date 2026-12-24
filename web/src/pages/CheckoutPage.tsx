@@ -28,7 +28,7 @@ import { ROUTES } from '@/lib/constants';
 import { readCreatorCode } from '@/lib/creatorCode';
 import { ApiError, isGatewayTimeout } from '@/lib/api';
 import { errorMessage } from '@/lib/utils';
-import type { CreateOrderResponse, Order } from '@/types/models';
+import type { CreateOrderResponse, ManualWhatsappHandoff, Order } from '@/types/models';
 
 /** Datos que envía la pantalla de compra al pulsar «Continuar». */
 interface CheckoutState {
@@ -78,6 +78,9 @@ export function CheckoutPage() {
   const [couponCode, setCouponCode] = useState(incoming?.couponCode ?? '');
   const [orderData, setOrderData] = useState<CreateOrderResponse | null>(null);
   const [finalOrder, setFinalOrder] = useState<Order | null>(null);
+  const [manualHandoff, setManualHandoff] = useState<ManualWhatsappHandoff | null>(null);
+  const [lastReference, setLastReference] = useState<string | null>(null);
+  const [autoRedirectWa, setAutoRedirectWa] = useState(false);
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const [timeoutPendingAt, setTimeoutPendingAt] = useState<number | null>(null);
   const [attempts, setAttempts] = useState(0);
@@ -170,6 +173,8 @@ export function CheckoutPage() {
         // El código del creador viaja desde el enlace, no lo escribe el cliente.
         creatorCode: readCreatorCode() || null,
         contactPhone: needsPhone ? contactPhone.trim() : null,
+        deliveryEmail:
+          (playerValues.deliveryEmail ?? playerValues.targetEmail ?? '').trim() || null,
         useWallet: useWalletChecked,
         ...(useWalletChecked && walletAmountUsd !== undefined ? { walletAmountUsd } : {}),
       },
@@ -300,16 +305,19 @@ export function CheckoutPage() {
 
   const handleVerify = (reference: string) => {
     setVerifyError(null);
+    setLastReference(reference);
 
     verifyPayment.mutate(reference, {
       onSuccess: (result) => {
         setFinalOrder(result.order);
+        setManualHandoff(result.handoff ?? null);
+        setAutoRedirectWa(result.order.fulfillment === 'manual');
         setStep('result');
 
         if (result.order.status === 'completed') {
           toast.success('¡Recarga entregada!');
         } else if (result.order.status === 'awaiting_manual') {
-          toast.success('Pago verificado. Continúa por WhatsApp.');
+          toast.success('Pago verificado. Redirigiendo a WhatsApp…');
         }
       },
       onError: (error) => {
@@ -319,6 +327,7 @@ export function CheckoutPage() {
         // la orden en vivo y va a mostrar la entrega en cuanto ocurra.
         if (isGatewayTimeout(error) && orderData) {
           setFinalOrder({ ...orderData.order, status: 'verifying' });
+          setAutoRedirectWa(orderData.order.fulfillment === 'manual');
           setStep('result');
           toast('Tu pago está en proceso. Te avisamos aquí mismo en unos segundos.', {
             icon: '⏳',
@@ -472,6 +481,9 @@ export function CheckoutPage() {
           order={(liveOrder ?? finalOrder)!}
           game={game}
           supportUrl={config?.supportUrl}
+          handoff={manualHandoff}
+          referenceHint={lastReference}
+          autoRedirectWhatsapp={autoRedirectWa}
         />
       )}
 

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Download, Search, SlidersHorizontal } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { useAdminOrders, useAdminOrderSearch, useAdminGames } from '@/hooks/useAdmin';
+import { useAdminOrders, useAdminOrderSearch, useAdminGames, useCompleteOrder } from '@/hooks/useAdmin';
 import { useDebouncedValue, useDocumentTitle } from '@/hooks/useMisc';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -17,7 +17,10 @@ import { errorMessage } from '@/lib/utils';
 import type { Order } from '@/types/models';
 
 function OrderRow({ order }: { order: Order }) {
+  const complete = useCompleteOrder();
   const isWhatsapp = order.origen === 'WHATSAPP' || order.canal === 'WHATSAPP';
+  const canQuickComplete = order.fulfillment === 'manual' && order.status === 'awaiting_manual';
+  const deliveryEmail = order.deliveryEmail ?? order.playerFields?.deliveryEmail ?? null;
   const customerContact =
     order.user?.email ??
     order.customerPhoneNormalized ??
@@ -58,9 +61,19 @@ function OrderRow({ order }: { order: Order }) {
               : shortOrderItem(order)}
           </p>
           <p className="mt-0.5 truncate text-xs text-slate-400">
-            {customerContact} ·{' '}
-            {order.orderType === 'steam_gift' ? 'Steam ' : 'ID '}
-            <span className="tabular">{order.steamFriendCode ?? order.playerId}</span>
+            {customerContact}
+            {deliveryEmail ? (
+              <>
+                {' · Correo destino: '}
+                <span className="font-medium text-white">{deliveryEmail}</span>
+              </>
+            ) : (order.steamFriendCode ?? order.playerId) ? (
+              <>
+                {' · '}
+                {order.orderType === 'steam_gift' ? 'Steam ' : 'ID '}
+                <span className="tabular">{order.steamFriendCode ?? order.playerId}</span>
+              </>
+            ) : null}
           </p>
           <p className="mt-0.5 text-xs text-slate-500">{formatDateTime(order.createdAt)}</p>
         </div>
@@ -79,6 +92,28 @@ function OrderRow({ order }: { order: Order }) {
             <p className="text-xs tabular text-emerald-400">
               +{formatUsd(order.pricing.profitUsd)}
             </p>
+          )}
+          {canQuickComplete && (
+            <div className="mt-2">
+              <Button
+                size="sm"
+                variant="success"
+                loading={complete.isPending}
+                onClick={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  complete.mutate(
+                    { orderId: order.id },
+                    {
+                      onSuccess: () => toast.success(`Orden ${order.code} completada.`),
+                      onError: (err) => toast.error(errorMessage(err)),
+                    }
+                  );
+                }}
+              >
+                Completar
+              </Button>
+            </div>
           )}
         </div>
       </div>

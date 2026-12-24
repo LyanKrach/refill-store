@@ -16,6 +16,7 @@ import * as ordersService from '../services/orders';
 import * as usersService from '../services/users';
 import * as couponsService from '../services/coupons';
 import * as creatorsService from '../services/creators';
+import { buildManualHandoff } from '../services/whatsapp';
 import * as catalog from '../services/catalog';
 import * as centralOne from '../services/centralOne';
 import * as paymentProofVision from '../services/paymentProofVision';
@@ -79,6 +80,8 @@ const createOrderSchema = z.object({
     .regex(/^[\d+\s()-]{7,20}$/, 'Teléfono inválido.')
     .optional()
     .nullable(),
+  deliveryEmail: z.string().trim().max(120).optional().nullable(),
+  targetEmail: z.string().trim().max(120).optional().nullable(),
   useWallet: z.boolean().default(false),
   walletAmountUsd: z.number().min(0).finite().optional(),
   customerNote: z.string().trim().max(300).optional().nullable(),
@@ -136,6 +139,8 @@ ordersRouter.post(
       creatorCode: body.creatorCode ?? null,
       paymentMethod: body.paymentMethod,
       contactPhone: body.contactPhone ?? null,
+      deliveryEmail: body.deliveryEmail ?? null,
+      targetEmail: body.targetEmail ?? null,
       useWallet: body.useWallet,
       walletAmountUsd: body.walletAmountUsd,
       customerNote: body.customerNote ?? null,
@@ -321,7 +326,8 @@ ordersRouter.post(
       order: ordersService.toCustomerOrder(result.order),
       verified: result.verified,
       message: result.message,
-      whatsappUrl: result.order.whatsappUrl,
+      whatsappUrl: result.handoff?.whatsappUrl ?? result.order.whatsappUrl,
+      handoff: result.handoff ?? null,
     });
   })
 );
@@ -371,12 +377,23 @@ ordersRouter.get(
       catalog.getGame(order.gameId).catch(() => null),
     ]);
 
+    const adminPhone =
+      config.whatsapp?.adminNumber?.trim() ||
+      config.whatsapp?.supportNumber?.trim() ||
+      '584122686326';
+    const handoff =
+      order.fulfillment === 'manual' &&
+      ['awaiting_manual', 'in_review', 'verifying', 'paid', 'completed'].includes(order.status)
+        ? buildManualHandoff(order, adminPhone)
+        : null;
+
     ok(res, {
       order: ordersService.toCustomerOrder(order),
       events,
       // Con esto la pantalla de pago se puede reconstruir tal cual sin volver a
       // crear la orden ni pedir de nuevo los datos del jugador.
       payment: ordersService.toPaymentInstructions(order, config),
+      handoff,
       // Etiquetas de los campos que se pidieron, para poder mostrarlos con su
       // nombre («Zone ID») en vez de con la clave interna.
       playerFieldLabels:

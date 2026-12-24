@@ -37,12 +37,14 @@ interface GameFormState {
   sortOrder: string;
 }
 
-type Family = 'topup' | 'gift_card' | 'game_key';
+type Family = 'topup' | 'gift_card' | 'game_key' | 'streaming' | 'ia';
 
 const FAMILY_LABEL: Record<Family, string> = {
   topup: 'Recarga',
   gift_card: 'Gift card',
   game_key: 'Game key',
+  streaming: 'Streaming',
+  ia: 'IA',
 };
 
 type Provider = GameFormState['provider'];

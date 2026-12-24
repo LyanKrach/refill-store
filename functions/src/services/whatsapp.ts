@@ -6,7 +6,7 @@
  */
 import { formatBs } from '../lib/money';
 import { describeOrder } from '../lib/orderItem';
-import type { Order, PlayerField } from '../types/models';
+import type { ManualWhatsappHandoff, Order, PlayerField } from '../types/models';
 
 /**
  * Deja el número en el formato internacional que exige `wa.me`.
@@ -53,6 +53,112 @@ export interface ManualMessageInput {
   orderCode: string;
 }
 
+export function extractReferenceLast5(reference: string | null | undefined): string {
+  const cleaned = String(reference ?? '').replace(/[^A-Za-z0-9]/g, '');
+  if (!cleaned) return 'N/D';
+  return cleaned.slice(-5);
+}
+
+export function resolveOrderDeliveryEmail(order: Pick<Order, 'deliveryEmail' | 'playerFields' | 'playerId' | 'providerFamily'>): string | null {
+  const direct = typeof order.deliveryEmail === 'string' ? order.deliveryEmail.trim() : '';
+  if (direct) return direct;
+  const fromFields =
+    (typeof order.playerFields?.deliveryEmail === 'string' ? order.playerFields.deliveryEmail.trim() : '') ||
+    (typeof order.playerFields?.targetEmail === 'string' ? order.playerFields.targetEmail.trim() : '');
+  if (fromFields) return fromFields;
+  if (order.providerFamily === 'ia' && typeof order.playerId === 'string' && order.playerId.includes('@')) {
+    return order.playerId.trim();
+  }
+  return null;
+}
+
+export interface ManualHandoffMessageInput {
+  orderCode: string;
+  category: string;
+  productName: string;
+  amountBs: number;
+  amountUsd: number;
+  referenceLast5: string;
+  paymentVerified: boolean;
+  deliveryEmail?: string | null;
+  playerId?: string | null;
+  extraFields?: Array<{ label: string; value: string }>;
+}
+
+export function buildManualHandoffMessage(input: ManualHandoffMessageInput): string {
+  const lines = [
+    'Hola Refill Store, completé mi pedido en la web:',
+    '',
+    `Orden: ${input.orderCode}`,
+    `Categoría: ${input.category}`,
+    `Producto: ${input.productName}`,
+    `Monto pagado: ${formatBs(input.amountBs)} Bs ($${Number(input.amountUsd ?? 0).toFixed(2)} USD)`,
+    `Referencia (últimos 5): ${input.referenceLast5 || 'N/D'}`,
+    `Estado de pago: ${input.paymentVerified ? 'Validado automáticamente ✅' : 'Pendiente de validación ⏳'}`,
+  ];
+
+  const email = input.deliveryEmail?.trim();
+  if (email) {
+    lines.push(`Correo destino: ${email}`);
+  } else if (input.playerId?.trim()) {
+    lines.push(`Datos de la cuenta: ${input.playerId.trim()}`);
+  }
+
+  for (const field of input.extraFields ?? []) {
+    if (field.value.trim()) lines.push(`${field.label}: ${field.value.trim()}`);
+  }
+
+  return lines.join('\n');
+}
+
+export function buildManualHandoff(
+  order: Order,
+  adminNumber: string,
+  fields: PlayerField[] = [],
+  options?: { paymentVerified?: boolean; referenceOverride?: string | null }
+): ManualWhatsappHandoff {
+  const deliveryEmail = resolveOrderDeliveryEmail(order);
+  const paymentVerified =
+    options?.paymentVerified ??
+    (Boolean(order.payment?.verifiedAt) || ['paid', 'awaiting_manual', 'completed'].includes(order.status));
+  const referenceLast5 = extractReferenceLast5(options?.referenceOverride ?? order.payment?.reference);
+  const productName = describeOrder(order);
+  const category = order.gameName || (order.providerFamily === 'ia' ? 'IA' : order.providerFamily === 'streaming' ? 'Streaming' : 'Manual');
+  const amountBs = Number(order.pricing?.totalBs ?? order.montoBs ?? 0);
+  const amountUsd = Number(order.pricing?.totalUsd ?? order.montoUsd ?? 0);
+
+  const extraFields = fields
+    .filter((field) => field.providerField !== 'player_id' && field.key !== 'deliveryEmail' && field.key !== 'targetEmail')
+    .map((field) => ({ label: field.label, value: order.playerFields?.[field.key] ?? '' }))
+    .filter((entry) => entry.value.length > 0);
+
+  const message = buildManualHandoffMessage({
+    orderCode: order.code,
+    category,
+    productName,
+    amountBs,
+    amountUsd,
+    referenceLast5,
+    paymentVerified,
+    deliveryEmail,
+    playerId: deliveryEmail ? null : order.playerId,
+    extraFields,
+  });
+
+  return {
+    code: order.code,
+    category,
+    productName,
+    amountBs,
+    amountUsd,
+    referenceLast5,
+    paymentVerified,
+    deliveryEmail,
+    whatsappUrl: buildWhatsappUrl(adminNumber, message),
+    message,
+  };
+}
+
 export function buildManualMessage(input: ManualMessageInput): string {
   const extras = (input.extraFields ?? []).map(
     (field) => `   • ${field.label}: ${field.value}`
@@ -82,23 +188,7 @@ export function buildManualOrderUrl(
   adminNumber: string,
   fields: PlayerField[] = []
 ): string {
-  // El campo principal ya se muestra aparte; aquí van los demás (Zone ID,
-  // correo, contraseña) con la etiqueta que definió el juego.
-  const extraFields = fields
-    .filter((field) => field.providerField !== 'player_id')
-    .map((field) => ({ label: field.label, value: order.playerFields?.[field.key] ?? '' }))
-    .filter((entry) => entry.value.length > 0);
-
-  const message = buildManualMessage({
-    gameName: order.gameName,
-    productName: describeOrder(order),
-    playerId: order.playerId,
-    extraFields,
-    amountBs: order.pricing.totalBs,
-    reference: order.payment.reference ?? 'N/D',
-    orderCode: order.code,
-  });
-  return buildWhatsappUrl(adminNumber, message);
+  return buildManualHandoff(order, adminNumber, fields).whatsappUrl;
 }
 
 /** Enlace genérico de soporte, con la orden como contexto si aplica. */

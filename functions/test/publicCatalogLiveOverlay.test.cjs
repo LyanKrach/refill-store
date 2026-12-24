@@ -146,6 +146,7 @@ stubModule('../lib/services/catalog.js', {
   },
   countStorefrontGamesByFamily: async (family) => (family === 'topup' ? 1 : 0),
   listManualInefableGames: async () => [],
+  listManualGamesByFamily: async () => [],
   listOutOfStockCentralOneGames: async () => [],
   getGame: async (id) => {
     catalogBaseReads += 1;

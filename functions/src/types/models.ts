@@ -92,8 +92,8 @@ export interface Game {
   apiGameType: string;
   /** Proveedor que entrega este juego. Se congela al crear cada orden. */
   provider?: 'inefable' | 'fazercards' | 'centralone' | 'manual';
-  /** Familia de FazerCards que define cómo se entrega el producto. */
-  providerFamily?: 'topup' | 'gift_card' | 'game_key';
+  /** Familia que define cómo se agrupa y entrega el producto. */
+  providerFamily?: 'topup' | 'gift_card' | 'game_key' | 'streaming' | 'ia';
   /** Las gift cards y keys se compran sin ID de jugador. */
   requiresPlayerData?: boolean;
   /**
@@ -402,6 +402,19 @@ export const TERMINAL_STATUSES: OrderStatus[] = [
  * puede reintentar: el pedido ya está puesto y repetirlo cobraría dos veces.
  * Se resuelve consultando el estado al proveedor.
  */
+export interface ManualWhatsappHandoff {
+  code: string;
+  category: string;
+  productName: string;
+  amountBs: number;
+  amountUsd: number;
+  referenceLast5: string;
+  paymentVerified: boolean;
+  deliveryEmail: string | null;
+  whatsappUrl: string;
+  message: string;
+}
+
 export type DispatchCallStatus = 'pending' | 'processing' | 'success' | 'error';
 
 export type OrderChannel = 'WEB' | 'WHATSAPP';
@@ -592,7 +605,7 @@ export interface Order {
   providerGameId: number | string | null;
   /** Proveedor congelado al comprar; `'inefable'` se conserva solo en órdenes históricas. */
   provider?: 'inefable' | 'fazercards' | 'centralone' | 'manual';
-  providerFamily?: 'topup' | 'gift_card' | 'game_key';
+  providerFamily?: 'topup' | 'gift_card' | 'game_key' | 'streaming' | 'ia';
   productId: string;
   productName: string;
   productSku: string;
@@ -648,6 +661,8 @@ export interface Order {
   whatsappUrl: string | null;
   /** Teléfono que dejó el cliente, cuando el producto usa el flujo `phone`. */
   contactPhone: string | null;
+  /** Correo destino para transferencias de cuentas manuales (ej. IA / Muse). */
+  deliveryEmail?: string | null;
   customerPhone?: string | null;
   customerPhoneNormalized?: string | null;
   customerEmail?: string | null;

@@ -1,4 +1,5 @@
-import type { PublicConfig } from '@/types/models';
+import type { ManualWhatsappHandoff, Order, PublicConfig } from '@/types/models';
+import { formatBs } from '@/lib/format';
 
 /**
  * Obtiene el username del bot de Telegram de soporte sin '@'.
@@ -50,7 +51,118 @@ export function getActiveSupportChannels(config?: PublicConfig | null) {
 }
 
 /**
- * Resuelve el enlace de WhatsApp para órdenes de entrega manual (`awaiting_manual`).
+ * Extrae los últimos 5 caracteres alfanuméricos de una referencia bancaria.
+ */
+export function extractReferenceLast5(reference: string | null | undefined): string {
+  const cleaned = String(reference ?? '').replace(/[^A-Za-z0-9]/g, '');
+  if (!cleaned) return 'N/D';
+  return cleaned.slice(-5);
+}
+
+export function resolveOrderDeliveryEmail(order: {
+  deliveryEmail?: string | null;
+  playerFields?: Record<string, string> | null;
+  playerId?: string | null;
+  providerFamily?: string | null;
+}): string | null {
+  const direct = typeof order.deliveryEmail === 'string' ? order.deliveryEmail.trim() : '';
+  if (direct) return direct;
+  const fromFields =
+    (typeof order.playerFields?.deliveryEmail === 'string' ? order.playerFields.deliveryEmail.trim() : '') ||
+    (typeof order.playerFields?.targetEmail === 'string' ? order.playerFields.targetEmail.trim() : '');
+  if (fromFields) return fromFields;
+  if (order.providerFamily === 'ia' && typeof order.playerId === 'string' && order.playerId.includes('@')) {
+    return order.playerId.trim();
+  }
+  return null;
+}
+
+export function buildManualHandoffMessage(input: {
+  code: string;
+  category: string;
+  productName: string;
+  amountBs: number;
+  amountUsd: number;
+  referenceLast5: string;
+  paymentVerified: boolean;
+  deliveryEmail?: string | null;
+  playerId?: string | null;
+}): string {
+  const lines = [
+    'Hola Refill Store, completé mi pedido en la web:',
+    '',
+    `Orden: ${input.code}`,
+    `Categoría: ${input.category}`,
+    `Producto: ${input.productName}`,
+    `Monto pagado: ${formatBs(input.amountBs)} ($${Number(input.amountUsd ?? 0).toFixed(2)} USD)`,
+    `Referencia (últimos 5): ${input.referenceLast5 || 'N/D'}`,
+    `Estado de pago: ${input.paymentVerified ? 'Validado automáticamente ✅' : 'Pendiente de validación ⏳'}`,
+  ];
+
+  const email = input.deliveryEmail?.trim();
+  if (email) {
+    lines.push(`Correo destino: ${email}`);
+  } else if (input.playerId?.trim()) {
+    lines.push(`Datos de la cuenta: ${input.playerId.trim()}`);
+  }
+
+  return lines.join('\n');
+}
+
+export function resolveWhatsappTargetNumber(config?: PublicConfig | null): string {
+  const rawNumber =
+    config?.whatsapp?.supportNumber ||
+    (config?.supportUrl ? config.supportUrl.replace(/.*wa\.me\/(\d+).*/, '$1') : null) ||
+    '584122686326';
+  return String(rawNumber).replace(/\D/g, '') || '584122686326';
+}
+
+export function buildManualHandoff(
+  order: Pick<
+    Order,
+    'code' | 'productName' | 'gameName' | 'providerFamily' | 'playerId' | 'playerFields' | 'deliveryEmail' | 'pricing' | 'payment' | 'status'
+  >,
+  config?: PublicConfig | null,
+  options?: { paymentVerified?: boolean; referenceOverride?: string | null }
+): ManualWhatsappHandoff {
+  const deliveryEmail = resolveOrderDeliveryEmail(order);
+  const paymentVerified =
+    options?.paymentVerified ??
+    (Boolean(order.payment?.verifiedAt) || ['paid', 'awaiting_manual', 'completed'].includes(order.status));
+  const referenceLast5 = extractReferenceLast5(options?.referenceOverride ?? order.payment?.reference);
+  const category =
+    order.gameName ||
+    (order.providerFamily === 'ia' ? 'IA' : order.providerFamily === 'streaming' ? 'Streaming' : 'Manual');
+  const amountBs = Number(order.pricing?.totalBs ?? 0);
+  const amountUsd = Number(order.pricing?.totalUsd ?? 0);
+  const message = buildManualHandoffMessage({
+    code: order.code,
+    category,
+    productName: order.productName,
+    amountBs,
+    amountUsd,
+    referenceLast5,
+    paymentVerified,
+    deliveryEmail,
+    playerId: deliveryEmail ? null : order.playerId,
+  });
+  const cleanNumber = resolveWhatsappTargetNumber(config);
+  return {
+    code: order.code,
+    category,
+    productName: order.productName,
+    amountBs,
+    amountUsd,
+    referenceLast5,
+    paymentVerified,
+    deliveryEmail,
+    whatsappUrl: `https://wa.me/${cleanNumber}?text=${encodeURIComponent(message)}`,
+    message,
+  };
+}
+
+/**
+ * Resuelve el enlace de WhatsApp para órdenes de entrega manual (`awaiting_manual` o en revisión).
  * Si `order.whatsappUrl` ya viene generado, lo devuelve directamente.
  * Si viene vacío o null, construye automáticamente el enlace `https://wa.me/...`
  * con el teléfono administrativo o de soporte de `config` y el mensaje prellenado.
@@ -60,9 +172,13 @@ export function resolveManualWhatsappUrl(
     code: string;
     productName: string;
     playerId?: string | null;
+    playerFields?: Record<string, string> | null;
+    deliveryEmail?: string | null;
     gameName?: string | null;
+    providerFamily?: string | null;
+    status?: string;
     pricing?: { totalBs?: number; totalUsd?: number } | null;
-    payment?: { reference?: string | null } | null;
+    payment?: { reference?: string | null; verifiedAt?: unknown } | null;
     whatsappUrl?: string | null;
   },
   config?: PublicConfig | null
@@ -71,18 +187,24 @@ export function resolveManualWhatsappUrl(
     return order.whatsappUrl.trim();
   }
 
-  // Extraer número telefónico destino
-  const rawNumber =
-    config?.whatsapp?.supportNumber ||
-    (config?.supportUrl ? config.supportUrl.replace(/.*wa\.me\/(\d+).*/, '$1') : null) ||
-    '584122686326';
-  const cleanNumber = String(rawNumber).replace(/\D/g, '');
-
+  const cleanNumber = resolveWhatsappTargetNumber(config);
   if (!cleanNumber) return null;
 
-  const playerPart = order.playerId ? ` para el ID *${order.playerId}*` : '';
-  const refPart = order.payment?.reference ? ` (Ref: ${order.payment.reference})` : '';
-  const message = `Hola, acabo de pagar mi orden *${order.code}* (${order.productName})${playerPart}${refPart}. ¿Me ayudan a activarla, por favor?`;
+  const deliveryEmail = resolveOrderDeliveryEmail(order);
+  const paymentVerified =
+    Boolean(order.payment?.verifiedAt) ||
+    ['paid', 'awaiting_manual', 'completed'].includes(order.status ?? '');
+  const message = buildManualHandoffMessage({
+    code: order.code,
+    category: order.gameName || (order.providerFamily === 'ia' ? 'IA' : order.providerFamily === 'streaming' ? 'Streaming' : 'Manual'),
+    productName: order.productName,
+    amountBs: Number(order.pricing?.totalBs ?? 0),
+    amountUsd: Number(order.pricing?.totalUsd ?? 0),
+    referenceLast5: extractReferenceLast5(order.payment?.reference),
+    paymentVerified,
+    deliveryEmail,
+    playerId: deliveryEmail ? null : order.playerId,
+  });
 
   return `https://wa.me/${cleanNumber}?text=${encodeURIComponent(message)}`;
 }

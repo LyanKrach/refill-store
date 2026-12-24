@@ -66,7 +66,7 @@ export interface Game {
   apiGameId: number | string;
   apiGameType: string;
   provider?: 'inefable' | 'fazercards' | 'centralone';
-  providerFamily?: 'topup' | 'gift_card' | 'game_key';
+  providerFamily?: 'topup' | 'gift_card' | 'game_key' | 'streaming' | 'ia';
   requiresPlayerData?: boolean;
   /** Creado a mano desde el panel; la sincronización no lo toca. */
   manual?: boolean;
@@ -396,7 +396,7 @@ export interface Order {
   gameName: string;
   providerGameId?: number | string | null;
   provider?: 'inefable' | 'fazercards' | 'centralone' | 'manual';
-  providerFamily?: 'topup' | 'gift_card' | 'game_key';
+  providerFamily?: 'topup' | 'gift_card' | 'game_key' | 'streaming' | 'ia';
   productId: string;
   productName: string;
   productSku: string;
@@ -417,6 +417,7 @@ export interface Order {
   deliveredCodes?: string[];
   whatsappUrl: string | null;
   contactPhone: string | null;
+  deliveryEmail?: string | null;
   customerPhone?: string | null;
   customerPhoneNormalized?: string | null;
   customerEmail?: string | null;
@@ -932,7 +933,7 @@ export interface CatalogResponse {
   games: Game[];
   products: PublicProduct[];
   /** Conteo por familia. En portada se usa para el enlace «Ver todos». */
-  familyCounts?: Partial<Record<'topup' | 'gift_card' | 'game_key', number>>;
+  familyCounts?: Partial<Record<'topup' | 'gift_card' | 'game_key' | 'streaming' | 'ia', number>>;
   nextCursor?: string | null;
   total?: number;
 }
@@ -978,11 +979,25 @@ export interface PlayerFieldLabel {
   sensitive: boolean;
 }
 
+export interface ManualWhatsappHandoff {
+  code: string;
+  category: string;
+  productName: string;
+  amountBs: number;
+  amountUsd: number;
+  referenceLast5: string;
+  paymentVerified: boolean;
+  deliveryEmail: string | null;
+  whatsappUrl: string;
+  message: string;
+}
+
 export interface VerifyPaymentResponse {
   order: Order;
   verified: boolean;
   message: string;
   whatsappUrl: string | null;
+  handoff?: ManualWhatsappHandoff | null;
 }
 
 export type SupportedProofMimeType = 'image/jpeg' | 'image/png' | 'image/webp';

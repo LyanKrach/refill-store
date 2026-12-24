@@ -29,7 +29,7 @@ export function useCatalog() {
 
 /** Catálogo completo de una familia, consultado al entrar en «Ver todos». */
 export function useFamilyCatalog(
-  family: 'topup' | 'gift_card' | 'game_key' | undefined,
+  family: 'topup' | 'gift_card' | 'game_key' | 'streaming' | 'ia' | undefined,
   pageSize = 30,
   enabled = true,
   search = ''

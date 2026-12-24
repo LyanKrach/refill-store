@@ -247,9 +247,13 @@ function CategoryNav() {
   // mostrar un enlace que luego desaparece.
   const catalog = useCatalog();
   const hasGameKeys = (catalog.data?.familyCounts?.game_key ?? 0) > 0;
+  const hasStreaming = (catalog.data?.familyCounts?.streaming ?? 0) > 0;
+  const hasIa = (catalog.data?.familyCounts?.ia ?? 0) > 0;
   const links = [
     { to: ROUTES.family('topup'), label: 'Juegos' },
     { to: ROUTES.family('gift_card'), label: 'Gift cards' },
+    ...(hasStreaming ? [{ to: ROUTES.family('streaming'), label: 'Streaming' }] : []),
+    ...(hasIa ? [{ to: ROUTES.family('ia'), label: 'IA' }] : []),
     ...(hasGameKeys ? [{ to: ROUTES.family('game_key'), label: 'Game key' }] : []),
   ];
 

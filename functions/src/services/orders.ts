@@ -56,7 +56,7 @@ import { addEvent } from './orderEvents';
 import { getConfig } from './settings';
 import { isEffectiveMaintenanceActive } from '../lib/maintenance';
 import * as bankLedgerService from './bankLedger';
-import { buildManualOrderUrl } from './whatsapp';
+import { buildManualHandoff, buildManualOrderUrl } from './whatsapp';
 import { buildCallPlan } from './dispatch';
 import { isGuestWhatsappOrder } from '../lib/phone';
 import { resolveWebUserForWhatsappOrder } from './whatsappSync';
@@ -66,6 +66,7 @@ import type { AuthUser } from '../middleware/auth';
 import type {
   AppConfig,
   DispatchCallResult,
+  ManualWhatsappHandoff,
   Order,
   OrderCreatorRef,
   OrderPricing,
@@ -285,6 +286,9 @@ export interface CreateOrderInput {
   paymentMethod?: PaymentMethod;
   /** Teléfono de contacto, cuando el producto manual lo pide. */
   contactPhone?: string | null;
+  /** Correo destino para transferencias de cuentas manuales (ej. IA / Muse). */
+  deliveryEmail?: string | null;
+  targetEmail?: string | null;
   /** Descontar del saldo a favor lo que alcance. */
   useWallet?: boolean;
   /** Monto personalizado a aplicar desde RefillCoins (si se omite, aplica el máximo posible). */
@@ -449,7 +453,27 @@ export async function createOrder(
       : game;
 
   catalog.assertPurchasable(effectiveProduct, effectiveGame);
-  const playerData = catalog.resolvePlayerData(input.playerFields, effectiveGame);
+  const rawEmailInput = (input.deliveryEmail ?? input.targetEmail ?? '').trim();
+  const normalizedPlayerFieldsInput =
+    typeof input.playerFields === 'string'
+      ? input.playerFields
+      : {
+          ...(input.playerFields ?? {}),
+          ...(rawEmailInput && !input.playerFields?.deliveryEmail
+            ? { deliveryEmail: rawEmailInput }
+            : {}),
+        };
+  const playerData = catalog.resolvePlayerData(normalizedPlayerFieldsInput, effectiveGame);
+  const isIaEmailOrder =
+    effectiveGame.providerFamily === 'ia' ||
+    effectiveGame.playerFields?.some((field) => field.key === 'deliveryEmail' || field.key === 'targetEmail');
+  const deliveryEmail =
+    (isIaEmailOrder
+      ? (playerData.values.deliveryEmail ?? playerData.values.targetEmail ?? rawEmailInput).trim()
+      : rawEmailInput) || null;
+  if (isIaEmailOrder && (!deliveryEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(deliveryEmail))) {
+    throw invalidArgument('Ingresa un correo electrónico válido para transferir la cuenta.');
+  }
 
   if (effectiveProduct.fulfillment === 'manual' && !config.features.manualProductsEnabled) {
     throw failedPrecondition('Los productos manuales están desactivados temporalmente.');
@@ -638,7 +662,7 @@ export async function createOrder(
       userId: user.uid,
       canal: 'WEB',
       origen: 'WEB',
-      clienteContacto: contactPhone ?? user.email ?? '',
+      clienteContacto: contactPhone ?? deliveryEmail ?? user.email ?? '',
       juego: game.name,
       paqueteNombre: product.name,
       productIds,
@@ -690,6 +714,7 @@ export async function createOrder(
       },
       creator: creatorRef,
       contactPhone,
+      deliveryEmail,
       emailsSent: [],
       payment: {
         method: paymentMethod,
@@ -1801,6 +1826,7 @@ export interface VerifyPaymentResult {
   order: Order;
   verified: boolean;
   message: string;
+  handoff?: ManualWhatsappHandoff | null;
 }
 
 /**
@@ -1847,6 +1873,14 @@ export async function verifyPayment(
   // Se responde con el estado real y `verified: true`, para que la pantalla
   // siga esperando la entrega en vez de pintar un fallo.
   if (PAID_STATES.includes(order.status)) {
+    const adminPhone =
+      config.whatsapp?.adminNumber?.trim() ||
+      config.whatsapp?.supportNumber?.trim() ||
+      '584122686326';
+    const handoff =
+      order.fulfillment === 'manual'
+        ? buildManualHandoff(order, adminPhone, [], { paymentVerified: true })
+        : null;
     return {
       order,
       verified: true,
@@ -1858,6 +1892,7 @@ export async function verifyPayment(
             : order.status === 'awaiting_manual'
               ? 'Tu pago ya estaba verificado. El equipo está preparando tu recarga.'
               : 'Tu pago ya estaba verificado. Estamos entregando tu recarga.',
+      handoff,
     };
   }
 
@@ -2540,6 +2575,14 @@ export async function verifyPayment(
   }
 
   const updated = await getOrder(orderId);
+  const adminPhone =
+    config.whatsapp?.adminNumber?.trim() ||
+    config.whatsapp?.supportNumber?.trim() ||
+    '584122686326';
+  const handoff =
+    updated.fulfillment === 'manual'
+      ? buildManualHandoff(updated, adminPhone, [], { paymentVerified: true })
+      : null;
   return {
     order: updated,
     verified: true,
@@ -2551,6 +2594,7 @@ export async function verifyPayment(
           : updated.status === 'awaiting_manual'
             ? 'Pago verificado. Continúa por WhatsApp para recibir tu producto.'
             : 'Pago verificado. Estamos procesando tu entrega.',
+    handoff,
   };
 }
 

@@ -38,7 +38,7 @@ import { resolveFazerValidationCategory } from '../lib/validation';
  * (no vende keys), pero se conserva: el conteo da 0 y la tienda oculta la
  * sección, mientras que quitarla rompería `?family=game_key` en enlaces viejos.
  */
-const FAZER_FAMILIES = ['topup', 'gift_card', 'game_key'] as const;
+const FAZER_FAMILIES = ['topup', 'gift_card', 'game_key', 'streaming', 'ia'] as const;
 const HOME_CATEGORIES_PER_FAMILY = 8;
 
 export const publicRouter = Router();
@@ -132,18 +132,34 @@ publicRouter.get(
         const families = family ? [family] : [...FAZER_FAMILIES];
         return Promise.all(
           families.map(async (currentFamily) => {
-            const [page, total] = await Promise.all([
-              family
-                ? search
-                  ? catalog.searchStorefrontGamesByFamily(currentFamily, search, { cursor, limit })
-                  : catalog.pageStorefrontGamesByFamily(currentFamily, { cursor, limit })
-                : catalog.listStorefrontHomeGamesByFamily(currentFamily, HOME_CATEGORIES_PER_FAMILY).then((items) => ({
-                    items,
-                    nextCursor: null,
-                    total: undefined,
-                  })),
-              family ? Promise.resolve(undefined) : catalog.countStorefrontGamesByFamily(currentFamily),
-            ]);
+            const isManualOnlyFamily = currentFamily === 'streaming' || currentFamily === 'ia';
+            const [page, total] = isManualOnlyFamily
+              ? await Promise.all([
+                  catalog.listManualGamesByFamily(currentFamily).then((all) => {
+                    const term = search?.toLowerCase();
+                    const filtered = term
+                      ? all.filter((item) => item.name.toLowerCase().includes(term) || item.id.includes(term))
+                      : all;
+                    return {
+                      items: filtered,
+                      nextCursor: null,
+                      total: filtered.length,
+                    };
+                  }),
+                  catalog.listManualGamesByFamily(currentFamily).then((all) => all.length),
+                ])
+              : await Promise.all([
+                  family
+                    ? search
+                      ? catalog.searchStorefrontGamesByFamily(currentFamily, search, { cursor, limit })
+                      : catalog.pageStorefrontGamesByFamily(currentFamily, { cursor, limit })
+                    : catalog.listStorefrontHomeGamesByFamily(currentFamily, HOME_CATEGORIES_PER_FAMILY).then((items) => ({
+                        items,
+                        nextCursor: null,
+                        total: undefined,
+                      })),
+                  family ? Promise.resolve(undefined) : catalog.countStorefrontGamesByFamily(currentFamily),
+                ]);
             let extraCount = 0;
             if (currentFamily === 'topup' && !cursor) {
               const term = search?.toLowerCase();

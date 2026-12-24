@@ -132,6 +132,7 @@ export function useCreateOrder() {
       couponCode?: string | null;
       creatorCode?: string | null;
       contactPhone?: string | null;
+      deliveryEmail?: string | null;
       paymentMethod?: 'pagomovil_bdv' | 'transfer' | 'binance_pay';
       useWallet?: boolean;
       walletAmountUsd?: number;
@@ -178,6 +179,7 @@ export function usePricePreview() {
       couponCode?: string | null;
       creatorCode?: string | null;
       contactPhone?: string | null;
+      deliveryEmail?: string | null;
       paymentMethod?: 'pagomovil_bdv' | 'transfer' | 'binance_pay';
       useWallet?: boolean;
       walletAmountUsd?: number;

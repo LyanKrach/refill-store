@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
-import { LifeBuoy, Loader2, MessageCircle, Save, Send, Sparkles } from 'lucide-react';
+import { Check, Copy, LifeBuoy, Loader2, MessageCircle, Save, Send, Sparkles } from 'lucide-react';
+import toast from 'react-hot-toast';
 import { Button, ButtonLink } from '@/components/ui/Button';
 import { BrandMark } from '@/components/common/Brand';
 import { CopyField } from '@/components/common/CopyField';
@@ -10,15 +11,23 @@ import { useSavePlayerId } from '@/hooks/useAccount';
 import { ROUTES } from '@/lib/constants';
 import { statusMeta, formatBs } from '@/lib/format';
 import { describeOrder } from '@/lib/orderItem';
-import { openWhatsapp } from '@/lib/utils';
+import { copyToClipboard, openWhatsapp } from '@/lib/utils';
 import { useConfig } from '@/providers/ConfigProvider';
-import { buildTelegramOrderUrl, getActiveSupportChannels, resolveManualWhatsappUrl } from '@/lib/support';
-import type { Game, Order } from '@/types/models';
+import {
+  buildManualHandoff,
+  buildTelegramOrderUrl,
+  getActiveSupportChannels,
+  resolveOrderDeliveryEmail,
+} from '@/lib/support';
+import type { Game, ManualWhatsappHandoff, Order } from '@/types/models';
 
 interface ResultStepProps {
   order: Order;
   game: Game;
   supportUrl?: string;
+  handoff?: ManualWhatsappHandoff | null;
+  referenceHint?: string | null;
+  autoRedirectWhatsapp?: boolean;
 }
 
 /**
@@ -26,26 +35,106 @@ interface ResultStepProps {
  *
  * Tiene tres caras según cómo terminó la orden:
  *  - automática completada → celebración y enlace al detalle;
- *  - manual verificada     → botones dúo (WhatsApp / Telegram) con mensaje precargado;
+ *  - manual verificada o en revisión → salto automático (2 s) a WhatsApp + botón directo y copiar resumen;
  *  - en proceso o fallida  → estado en vivo y acceso directo a canales de soporte.
  */
-export function ResultStep({ order, game, supportUrl }: ResultStepProps) {
+export function ResultStep({
+  order,
+  game,
+  supportUrl,
+  handoff,
+  referenceHint,
+  autoRedirectWhatsapp = false,
+}: ResultStepProps) {
   const { config } = useConfig();
   const { showWhatsapp, showTelegram } = getActiveSupportChannels(config);
   const meta = statusMeta(order.status);
   const savePlayerId = useSavePlayerId();
   const [label, setLabel] = useState('');
   const [saved, setSaved] = useState(false);
+  const [copiedSummary, setCopiedSummary] = useState(false);
+  const [redirectSeconds, setRedirectSeconds] = useState<number | null>(null);
 
   const isProcessing = ['paid', 'dispatching', 'verifying'].includes(order.status);
   const isDone = order.status === 'completed';
   const canRetryPayment = ['awaiting_payment', 'payment_rejected'].includes(order.status);
   const paymentConfirmed = ['paid', 'dispatching', 'awaiting_manual', 'in_review', 'completed', 'failed'].includes(order.status);
+  const isManualOrder = order.fulfillment === 'manual';
   const isManualAwaiting = order.status === 'awaiting_manual';
-  const manualWhatsappUrl = resolveManualWhatsappUrl(order, config);
-  const needsFulfillmentChat = isManualAwaiting && (Boolean(manualWhatsappUrl) || showTelegram);
+  const isManualPendingReview =
+    isManualOrder && ['verifying', 'in_review', 'paid'].includes(order.status);
+  const deliveryEmail = resolveOrderDeliveryEmail(order);
+
+  const resolvedHandoff = useMemo(() => {
+    if (!isManualOrder) return null;
+    if (handoff && handoff.whatsappUrl) return handoff;
+    return buildManualHandoff(order, config, {
+      paymentVerified: isManualAwaiting || order.status === 'completed' || Boolean(order.payment?.verifiedAt),
+      referenceOverride: referenceHint ?? order.payment?.reference ?? null,
+    });
+  }, [isManualOrder, handoff, order, config, isManualAwaiting, referenceHint]);
+
+  const manualWhatsappUrl =
+    (order.whatsappUrl && order.whatsappUrl.trim()) ||
+    resolvedHandoff?.whatsappUrl ||
+    null;
+  const needsFulfillmentChat =
+    (isManualAwaiting || isManualPendingReview) && (Boolean(manualWhatsappUrl) || showTelegram);
   // Manual sin chat: el equipo lo entrega y avisa si ningún canal de chat está activo.
   const manualPending = isManualAwaiting && !manualWhatsappUrl && !showTelegram;
+
+  const canSavePlayerId =
+    Boolean(order.playerId) &&
+    order.providerFamily !== 'streaming' &&
+    order.providerFamily !== 'ia' &&
+    game.requiresPlayerData !== false;
+
+  useEffect(() => {
+    if (!autoRedirectWhatsapp || !needsFulfillmentChat || !showWhatsapp || !manualWhatsappUrl) {
+      return;
+    }
+    const guardKey = `refill_wa_redirected_${order.id}`;
+    try {
+      if (window.sessionStorage.getItem(guardKey) === '1') return;
+    } catch {
+      // Sin sessionStorage igual intentamos la cuenta regresiva una vez por montaje.
+    }
+
+    setRedirectSeconds(2);
+    const tick = window.setInterval(() => {
+      setRedirectSeconds((prev) => {
+        if (prev === null || prev <= 1) {
+          window.clearInterval(tick);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    const timer = window.setTimeout(() => {
+      try {
+        window.sessionStorage.setItem(guardKey, '1');
+      } catch {
+        // ignore
+      }
+      openWhatsapp(manualWhatsappUrl);
+    }, 2000);
+
+    return () => {
+      window.clearInterval(tick);
+      window.clearTimeout(timer);
+    };
+  }, [autoRedirectWhatsapp, needsFulfillmentChat, showWhatsapp, manualWhatsappUrl, order.id]);
+
+  const handleCopySummary = async () => {
+    if (!resolvedHandoff?.message) return;
+    const ok = await copyToClipboard(resolvedHandoff.message);
+    if (ok) {
+      setCopiedSummary(true);
+      toast.success('Resumen copiado.');
+      window.setTimeout(() => setCopiedSummary(false), 2000);
+    }
+  };
 
   return (
     <div className="space-y-5">
@@ -102,10 +191,17 @@ export function ResultStep({ order, game, supportUrl }: ResultStepProps) {
             <dt className="text-slate-400">Producto</dt>
             <dd className="text-right font-medium text-white">{describeOrder(order)}</dd>
           </div>
-          {order.playerId && <div className="flex justify-between">
-            <dt className="text-slate-400">{game.playerIdLabel || 'ID del jugador'}</dt>
-            <dd className="tabular text-white">{order.playerId}</dd>
-          </div>}
+          {deliveryEmail ? (
+            <div className="flex justify-between gap-2">
+              <dt className="text-slate-400">Correo destino</dt>
+              <dd className="truncate font-medium text-white">{deliveryEmail}</dd>
+            </div>
+          ) : order.playerId ? (
+            <div className="flex justify-between">
+              <dt className="text-slate-400">{game.playerIdLabel || 'ID del jugador'}</dt>
+              <dd className="tabular text-white">{order.playerId}</dd>
+            </div>
+          ) : null}
           <div className="flex justify-between">
             <dt className="text-slate-400">{paymentConfirmed ? 'Pagado' : 'Total de la orden'}</dt>
             <dd className="tabular text-white">{formatBs(order.pricing.totalBs)}</dd>
@@ -144,40 +240,80 @@ export function ResultStep({ order, game, supportUrl }: ResultStepProps) {
       )}
 
       {needsFulfillmentChat && (
-        <div className="card border-emerald-500/30 bg-emerald-500/5">
-          <p className="text-sm text-emerald-100">
-            Este producto lo activa un asesor. Elige por dónde prefieres continuar para completar la entrega:
-          </p>
-          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+        <div className="card border-neon-red/40 bg-base-800">
+          <div className="space-y-1">
+            <p className="text-sm font-semibold text-white">
+              {isManualPendingReview
+                ? 'Tu pago está en revisión. Envía tu resumen a WhatsApp para avanzar más rápido:'
+                : 'Tu pago fue validado. Continúa en WhatsApp para completar tu entrega:'}
+            </p>
+            {redirectSeconds !== null && redirectSeconds > 0 && showWhatsapp && manualWhatsappUrl && (
+              <p className="text-xs font-medium text-neon-crimson">
+                Redirigiendo automáticamente a WhatsApp en {redirectSeconds}s…
+              </p>
+            )}
+            {redirectSeconds === 0 && showWhatsapp && manualWhatsappUrl && (
+              <p className="text-xs text-slate-400">
+                Si tu navegador bloqueó el salto automático, pulsa el botón de abajo.
+              </p>
+            )}
+          </div>
+
+          {resolvedHandoff?.message && (
+            <pre className="mt-3 whitespace-pre-wrap rounded-xl border border-base-600 bg-base-900 p-3 text-left font-mono text-xs text-slate-200">
+              {resolvedHandoff.message}
+            </pre>
+          )}
+
+          <div className="mt-4 space-y-2.5">
             {showWhatsapp && manualWhatsappUrl && (
               <Button
-                variant="whatsapp"
+                variant="primary"
                 size="lg"
                 fullWidth
                 leftIcon={<MessageCircle className="h-5 w-5" aria-hidden />}
                 onClick={() => openWhatsapp(manualWhatsappUrl)}
               >
-                Continuar por WhatsApp
+                Ir a WhatsApp ahora
               </Button>
             )}
-            {showTelegram && (
-              <ButtonLink
-                to={buildTelegramOrderUrl(order.code, true, config)}
-                external
-                variant="telegram"
-                size="lg"
-                fullWidth
-                leftIcon={<Send className="h-5 w-5" aria-hidden />}
-              >
-                Continuar por Telegram
-              </ButtonLink>
-            )}
+            <div className={showTelegram ? 'grid gap-2.5 sm:grid-cols-2' : ''}>
+              {resolvedHandoff?.message && (
+                <Button
+                  variant="secondary"
+                  size="lg"
+                  fullWidth
+                  leftIcon={
+                    copiedSummary ? (
+                      <Check className="h-4 w-4 text-emerald-400" aria-hidden />
+                    ) : (
+                      <Copy className="h-4 w-4" aria-hidden />
+                    )
+                  }
+                  onClick={() => void handleCopySummary()}
+                >
+                  {copiedSummary ? 'Resumen copiado' : 'Copiar resumen'}
+                </Button>
+              )}
+              {showTelegram && (
+                <ButtonLink
+                  to={buildTelegramOrderUrl(order.code, true, config)}
+                  external
+                  variant="telegram"
+                  size="lg"
+                  fullWidth
+                  leftIcon={<Send className="h-5 w-5" aria-hidden />}
+                >
+                  Continuar por Telegram
+                </ButtonLink>
+              )}
+            </div>
           </div>
         </div>
       )}
 
-      {/* Guardar el ID sólo tiene sentido si el pago salió bien. */}
-      {(isDone || needsFulfillmentChat || manualPending) && !saved && (
+      {/* Guardar el ID sólo tiene sentido si el pago salió bien y el juego usa ID. */}
+      {(isDone || needsFulfillmentChat || manualPending) && canSavePlayerId && !saved && (
         <div className="card">
           <p className="text-sm font-medium text-white">¿Guardas este ID para la próxima?</p>
           <p className="mt-1 text-xs text-slate-400">

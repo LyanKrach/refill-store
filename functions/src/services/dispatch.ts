@@ -37,7 +37,7 @@ import {
   refreshCentralOneGameSummaries,
 } from './catalog';
 import { describeOrder } from '../lib/orderItem';
-import { buildManualOrderUrl, buildWhatsappUrl } from './whatsapp';
+import { buildManualOrderUrl, buildWhatsappUrl, resolveOrderDeliveryEmail } from './whatsapp';
 import { resolveOrderLevelUpTiers } from '../lib/freeFireLevelUp';
 import { isGuestWhatsappOrder } from '../lib/phone';
 import { markFreeFireLevelUpOwned } from './ffProfileEnricher';
@@ -597,6 +597,7 @@ export async function prepareManualOrder(orderId: string): Promise<DispatchOutco
       )
     : null;
 
+  const deliveryEmail = resolveOrderDeliveryEmail(order);
   await Promise.all([
     notifications.notify({
       uid: order.uid,
@@ -631,7 +632,11 @@ export async function prepareManualOrder(orderId: string): Promise<DispatchOutco
             .join('\n')
         : [
             `${describeOrder(order)} (${order.gameName}).`,
-            `Cuenta a recargar: ${order.playerId}.`,
+            deliveryEmail
+              ? `Correo destino: ${deliveryEmail}.`
+              : order.playerId
+                ? `Cuenta a recargar: ${order.playerId}.`
+                : 'Sin correo ni ID requerido (entrega manual).',
             `Cobrado: ${order.pricing.totalBs.toFixed(2)} Bs.`,
             contactPhone
               ? `Escríbele tú: ${contactPhone}${contactLink ? ` — ${contactLink}` : ''}`
@@ -656,6 +661,7 @@ export async function prepareManualOrder(orderId: string): Promise<DispatchOutco
         : {
             code: order.code,
             playerId: order.playerId,
+            deliveryEmail,
             customer: order.user.email,
             contactPhone,
           },

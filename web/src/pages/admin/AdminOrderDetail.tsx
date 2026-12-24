@@ -499,6 +499,22 @@ export function AdminOrderDetail() {
                 </dd>
               </div>
             )}
+            {order.deliveryEmail && (
+              <div className="flex items-center justify-between gap-3">
+                <dt className="text-slate-400">Correo destino (transferencia)</dt>
+                <dd className="flex items-center gap-2">
+                  <span className="font-medium text-white">{order.deliveryEmail}</span>
+                  <button
+                    type="button"
+                    onClick={() => void copy(order.deliveryEmail!, 'deliveryEmail')}
+                    className="rounded p-1 text-slate-500 hover:text-white"
+                    aria-label="Copiar correo destino"
+                  >
+                    <Copy className="h-3.5 w-3.5" aria-hidden />
+                  </button>
+                </dd>
+              </div>
+            )}
             {/* Todos los datos que pidió el juego. Para un Mobile Legends son
                 dos, y sin el Zone ID no se puede reenviar la recarga a mano. */}
             {(playerFields.length > 0
@@ -509,6 +525,7 @@ export function AdminOrderDetail() {
                 order.playerFields?.[field.key] ??
                 (field.key === 'playerId' ? order.playerId : '');
               if (!value) return null;
+              if (order.deliveryEmail && value === order.deliveryEmail) return null;
 
               return (
                 <div key={field.key} className="flex items-center justify-between gap-3">

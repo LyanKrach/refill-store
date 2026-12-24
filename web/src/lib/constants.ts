@@ -6,7 +6,7 @@ export const APP_NAME = 'Refill Store';
 export const ROUTES = {
   home: '/',
   steam: '/steam',
-  family: (family: 'topup' | 'gift_card' | 'game_key') => `/familia/${family}`,
+  family: (family: 'topup' | 'gift_card' | 'game_key' | 'streaming' | 'ia') => `/familia/${family}`,
   game: (slug: string) => `/juego/${slug}`,
   checkout: (productId: string) => `/comprar/${productId}`,
   order: (orderId: string) => `/orden/${orderId}`,
