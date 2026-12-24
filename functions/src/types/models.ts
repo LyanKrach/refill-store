@@ -208,7 +208,8 @@ export interface BankAccountInfo {
   accountType: 'corriente' | 'ahorro';
 }
 
-export type FulfillmentType = 'auto' | 'manual';
+/** Modalidad de entrega: `auto` despacha por API, `manual` va por WhatsApp, `instant_inventory` entrega cuenta del stock interno. */
+export type FulfillmentType = 'auto' | 'manual' | 'instant_inventory';
 
 /**
  * Qué pasa con una entrega manual después de que el cliente paga.
@@ -346,6 +347,8 @@ export interface Product {
 /** Producto tal como lo ve el cliente: sin costo ni configuración de llamadas. */
 export type PublicProduct = Omit<Product, 'costUsd' | 'calls' | 'createdAt' | 'updatedAt'> & {
   priceBs: number;
+  /** Entero de stock instantáneo disponible (solo conteo, nunca credenciales). */
+  availableStock?: number | null;
 };
 
 // ---------------------------------------------------------------------------
@@ -415,6 +418,33 @@ export interface ManualWhatsappHandoff {
   deliveryEmail: string | null;
   whatsappUrl: string;
   message: string;
+}
+
+export type AccountInventoryStatus = 'available' | 'delivered' | 'disabled';
+
+export interface AccountInventoryItem {
+  id: string;
+  productId: string;
+  serviceName: string;
+  email: string;
+  password: string;
+  emailPassword: string | null;
+  notes: string | null;
+  status: AccountInventoryStatus;
+  orderId: string | null;
+  orderCode: string | null;
+  deliveredAt: TimestampLike | null;
+  createdAt: TimestampLike;
+  updatedAt: TimestampLike;
+  createdBy: string | null;
+}
+
+export interface DeliveredAccount {
+  email: string;
+  password: string;
+  emailPassword: string | null;
+  notes: string | null;
+  deliveredAt: TimestampLike | null;
 }
 
 export type DispatchCallStatus = 'pending' | 'processing' | 'success' | 'error';
@@ -658,6 +688,8 @@ export interface Order {
   };
   /** Gift cards / keys listas para mostrar al comprador al completar la orden. */
   deliveredCodes?: string[];
+  /** Cuenta entregada automáticamente desde `accountInventory` (ej. Muse IA). */
+  deliveredAccount?: DeliveredAccount | null;
   /** Enlace precargado de WhatsApp para productos manuales. */
   /** Enlace al chat, sólo cuando el producto usa el flujo `whatsapp`. */
   whatsappUrl: string | null;

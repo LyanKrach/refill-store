@@ -46,7 +46,9 @@ export function PackageCard({
   const soldOut = stockInfo?.tone === 'sold_out';
   const isBlocked = !soldOut && Boolean(disabledBadge);
   const isDisabled = soldOut || isBlocked;
-  const isManual = product.fulfillment === 'manual';
+  const isMuseInstantReady =
+    product.id === 'ia-cuenta-muse-incluido' && (product.availableStock ?? 0) > 0;
+  const isManual = product.fulfillment === 'manual' && !isMuseInstantReady;
   const isMusePackage =
     product.id === 'ia-cuenta-muse-incluido' || product.id === 'ia-cuenta-muse';
   const hasDiscount = product.compareAtUsd !== null && product.compareAtUsd > product.priceUsd;
@@ -241,7 +243,7 @@ export function PackageCard({
             ) : (
               <>
                 <Zap className="h-2.5 w-2.5" aria-hidden />
-                Instantáneo
+                {isMuseInstantReady ? 'Instantánea' : 'Instantáneo'}
               </>
             )}
           </span>

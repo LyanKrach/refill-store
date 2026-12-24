@@ -112,7 +112,34 @@ export type GameHiddenReason = 'provider_removed' | 'provider_migrated' | 'out_o
 
 export type PaymentMethod = 'pagomovil_bdv' | 'transfer' | 'binance_pay' | 'wallet';
 
-export type FulfillmentType = 'auto' | 'manual';
+export type FulfillmentType = 'auto' | 'manual' | 'instant_inventory';
+
+export type AccountInventoryStatus = 'available' | 'delivered' | 'disabled';
+
+export interface AccountInventoryItem {
+  id: string;
+  productId: string;
+  serviceName: string;
+  email: string;
+  password: string;
+  emailPassword: string | null;
+  notes: string | null;
+  status: AccountInventoryStatus;
+  orderId: string | null;
+  orderCode: string | null;
+  deliveredAt: TimestampLike | null;
+  createdAt: TimestampLike;
+  updatedAt: TimestampLike;
+  createdBy: string | null;
+}
+
+export interface DeliveredAccount {
+  email: string;
+  password: string;
+  emailPassword: string | null;
+  notes: string | null;
+  deliveredAt: TimestampLike | null;
+}
 
 /**
  * Qué pasa con una entrega manual después de que el cliente paga.
@@ -247,6 +274,7 @@ export interface PublicProduct {
   availability?: 'in_stock' | 'out_of_stock';
   deliveryEtaMinutes: number;
   requiresDeliveryEmail?: boolean;
+  availableStock?: number | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -310,6 +338,7 @@ export interface DispatchCallResult {
   /** `targetFields` congelados al crear la orden. */
   targetFields?: string[];
   deliveredCodes?: string[];
+  deliveredAccount?: DeliveredAccount | null;
   index: number;
   status: DispatchCallStatus;
   /** Ojo: el proveedor también devuelve `order_id` cuando la recarga falla. */
@@ -417,6 +446,7 @@ export interface Order {
     lastError: string | null;
   };
   deliveredCodes?: string[];
+  deliveredAccount?: DeliveredAccount | null;
   whatsappUrl: string | null;
   contactPhone: string | null;
   deliveryEmail?: string | null;

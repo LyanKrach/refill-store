@@ -32,6 +32,7 @@ import {
 import { useAuth } from '@/providers/AuthProvider';
 import { useCountdown, useDocumentTitle, useCopy } from '@/hooks/useMisc';
 import { Card, CardHeader } from '@/components/ui/Card';
+import { DeliveredAccountCard } from '@/components/common/DeliveredAccountCard';
 import { Button } from '@/components/ui/Button';
 import { Textarea } from '@/components/ui/Field';
 import { Switch } from '@/components/ui/Field';
@@ -417,6 +418,15 @@ export function AdminOrderDetail() {
       </Card>
 
       <div className="grid gap-4 lg:grid-cols-2">
+        {order.deliveredAccount && (
+          <div className="lg:col-span-2">
+            <DeliveredAccountCard
+              account={order.deliveredAccount}
+              title="Cuenta entregada desde Stock (Muse IA)"
+              isAdmin
+            />
+          </div>
+        )}
         {order.orderType === 'steam_gift' && (
           <Card className="border-sky-500/35 bg-sky-950/20 lg:col-span-2">
             <CardHeader title="Regalo Directo de Steam (VE)" />

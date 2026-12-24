@@ -220,6 +220,12 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Inventario de cuentas y credenciales (Muse IA / entrega instantánea).
+    // Sólo se accede y asigna mediante Cloud Functions con Admin SDK.
+    match /accountInventory/{docId} {
+      allow read, write: if false;
+    }
+
     // ---------- Cierre por defecto ----------
     match /{document=**} {
       allow read, write: if false;

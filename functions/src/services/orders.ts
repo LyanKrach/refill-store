@@ -56,6 +56,7 @@ import { addEvent } from './orderEvents';
 import { getConfig } from './settings';
 import { isEffectiveMaintenanceActive } from '../lib/maintenance';
 import * as bankLedgerService from './bankLedger';
+import * as accountInventory from './accountInventory';
 import { buildManualHandoff, buildManualOrderUrl } from './whatsapp';
 import { buildCallPlan } from './dispatch';
 import { isGuestWhatsappOrder } from '../lib/phone';
@@ -204,6 +205,7 @@ export function toCustomerOrder(order: Order): CustomerOrder {
     ...rest,
     dispatch,
     deliveredCodes: order.status === 'completed' ? order.deliveredCodes ?? [] : [],
+    deliveredAccount: order.status === 'completed' ? order.deliveredAccount ?? null : null,
     pricing,
   };
 }
@@ -1886,7 +1888,7 @@ export async function verifyPayment(
       config.whatsapp?.supportNumber?.trim() ||
       '584122686326';
     const handoff =
-      order.fulfillment === 'manual'
+      order.fulfillment === 'manual' && !(order.status === 'completed' && order.deliveredAccount)
         ? buildManualHandoff(order, adminPhone, [], { paymentVerified: true })
         : null;
     return {
@@ -2576,6 +2578,12 @@ export async function verifyPayment(
       message: '¡Recarga de saldo acreditada en tu billetera!',
       status: 'completed',
     });
+  } else if (accountInventory.isInstantInventoryProduct(order.productId)) {
+    const invOutcome = await accountInventory.claimAndDeliverAccount(orderId);
+    if (invOutcome.outOfStock) {
+      await dispatchService.prepareManualOrder(orderId);
+      await accountInventory.alertOutOfStockMuse(order);
+    }
   } else if (order.fulfillment === 'auto') {
     await dispatchService.dispatchOrder(orderId);
   } else {
@@ -2588,7 +2596,7 @@ export async function verifyPayment(
     config.whatsapp?.supportNumber?.trim() ||
     '584122686326';
   const handoff =
-    updated.fulfillment === 'manual'
+    updated.fulfillment === 'manual' && !updated.deliveredAccount
       ? buildManualHandoff(updated, adminPhone, [], { paymentVerified: true })
       : null;
   return {
@@ -2596,7 +2604,9 @@ export async function verifyPayment(
     verified: true,
     message:
       updated.status === 'completed'
-        ? '¡Pago verificado y recarga entregada!'
+        ? updated.deliveredAccount
+          ? '¡Pago verificado! Tu cuenta de Muse IA está lista.'
+          : '¡Pago verificado y recarga entregada!'
         : updated.status === 'in_review'
           ? 'Estamos procesando tu orden manualmente. Si no se completa en 1 hora, se te devuelve el saldo automáticamente.'
           : updated.status === 'awaiting_manual'

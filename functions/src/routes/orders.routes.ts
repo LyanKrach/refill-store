@@ -383,6 +383,7 @@ ordersRouter.get(
       '584122686326';
     const handoff =
       order.fulfillment === 'manual' &&
+      !order.deliveredAccount &&
       ['awaiting_manual', 'in_review', 'verifying', 'paid', 'completed'].includes(order.status)
         ? buildManualHandoff(order, adminPhone)
         : null;

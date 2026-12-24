@@ -52,6 +52,7 @@ import { getConfig, updateConfig } from '../services/settings';
 import { isEffectiveMaintenanceActive } from '../lib/maintenance';
 import * as settings from '../services/settings';
 import * as bankLedgerService from '../services/bankLedger';
+import * as accountInventoryService from '../services/accountInventory';
 import * as bcvRatesService from '../services/bcvRates';
 import { seedCatalog } from '../seed/catalog.seed';
 import * as alertsService from '../services/adminAlerts';
@@ -1114,7 +1115,7 @@ const productSchema = z.object({
 
 /** Un producto automático sin llamadas configuradas no se puede despachar. */
 function assertCallsConsistent(input: {
-  fulfillment: 'auto' | 'manual';
+  fulfillment: 'auto' | 'manual' | 'instant_inventory';
   calls?: Array<{ packageId: number | string; quantity: number }>;
 }) {
   if (input.fulfillment === 'auto' && (!input.calls || input.calls.length === 0)) {
@@ -3089,6 +3090,146 @@ adminRouter.put(
     });
 
     ok(res, { rate: saved });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// Inventario privado de cuentas instantáneas (ej. Muse IA)
+// ---------------------------------------------------------------------------
+
+const inventoryStatusSchema = z.enum(['available', 'delivered', 'disabled']);
+
+adminRouter.get(
+  '/inventory',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const query = parseQuery(
+      req,
+      z.object({
+        status: inventoryStatusSchema.optional(),
+        productId: z.string().trim().max(80).optional(),
+        search: z.string().trim().max(120).optional(),
+        limit: z.coerce.number().int().min(1).max(200).default(100),
+      })
+    );
+    const result = await accountInventoryService.listInventory(query);
+    ok(res, result);
+  })
+);
+
+adminRouter.post(
+  '/inventory',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const actor = currentUser(req);
+    const body = parseBody(
+      req,
+      z.object({
+        productId: z.string().trim().max(80).optional(),
+        serviceName: z.string().trim().max(80).optional(),
+        email: z.string().trim().max(160).optional(),
+        password: z.string().trim().max(200).optional(),
+        emailPassword: z.string().trim().max(200).optional().nullable(),
+        notes: z.string().trim().max(300).optional().nullable(),
+        rawText: z.string().max(50000).optional(),
+        items: z
+          .array(
+            z.object({
+              email: z.string().trim().max(160),
+              password: z.string().trim().max(200),
+              emailPassword: z.string().trim().max(200).optional().nullable(),
+              notes: z.string().trim().max(300).optional().nullable(),
+            })
+          )
+          .max(200)
+          .optional(),
+      })
+    );
+
+    const items =
+      Array.isArray(body.items) && body.items.length > 0
+        ? body.items
+        : body.email && body.password
+          ? [
+              {
+                email: body.email,
+                password: body.password,
+                emailPassword: body.emailPassword ?? null,
+                notes: body.notes ?? null,
+              },
+            ]
+          : undefined;
+
+    const result = await accountInventoryService.createInventoryAccounts({
+      productId: body.productId,
+      serviceName: body.serviceName,
+      items,
+      rawText: body.rawText,
+      notes: body.notes ?? null,
+      createdBy: actor.email || actor.uid,
+    });
+
+    await audit.record({
+      action: audit.ACTIONS.PRODUCT_UPDATED,
+      actorUid: actor.uid,
+      actorEmail: actor.email,
+      targetType: 'accountInventory',
+      targetId: body.productId ?? accountInventoryService.INSTANT_INVENTORY_PRODUCT_ID,
+      summary: `Inventario actualizado: +${result.createdCount} cuenta(s), ${result.skippedDuplicates.length} duplicada(s), ${result.invalid.length} inválida(s).`,
+      ip: clientIp(req),
+    });
+
+    ok(res, result, 201);
+  })
+);
+
+adminRouter.patch(
+  '/inventory/:id',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const actor = currentUser(req);
+    const { id } = parseParams(req, z.object({ id: z.string().min(1) }));
+    const body = parseBody(
+      req,
+      z.object({
+        email: z.string().trim().max(160).optional(),
+        password: z.string().trim().max(200).optional(),
+        emailPassword: z.string().trim().max(200).optional().nullable(),
+        notes: z.string().trim().max(300).optional().nullable(),
+        status: z.enum(['available', 'disabled']).optional(),
+      })
+    );
+    const item = await accountInventoryService.updateInventoryAccount(id, body);
+    await audit.record({
+      action: audit.ACTIONS.PRODUCT_UPDATED,
+      actorUid: actor.uid,
+      actorEmail: actor.email,
+      targetType: 'accountInventory',
+      targetId: id,
+      summary: `Cuenta de inventario ${id} actualizada (${item.status}).`,
+      ip: clientIp(req),
+    });
+    ok(res, { item });
+  })
+);
+
+adminRouter.delete(
+  '/inventory/:id',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const actor = currentUser(req);
+    const { id } = parseParams(req, z.object({ id: z.string().min(1) }));
+    await accountInventoryService.deleteInventoryAccount(id);
+    await audit.record({
+      action: audit.ACTIONS.PRODUCT_UPDATED,
+      actorUid: actor.uid,
+      actorEmail: actor.email,
+      targetType: 'accountInventory',
+      targetId: id,
+      summary: `Cuenta de inventario ${id} eliminada.`,
+      ip: clientIp(req),
+    });
+    ok(res, { deleted: true });
   })
 );
 

@@ -19,6 +19,7 @@ import { Button, ButtonLink } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/Modal';
 import { OrderStatusBadge, FullPageLoader, ErrorState } from '@/components/ui/Feedback';
 import { CopyField } from '@/components/common/CopyField';
+import { DeliveredAccountCard } from '@/components/common/DeliveredAccountCard';
 import { ROUTES } from '@/lib/constants';
 import { formatBs, formatDateTime, formatOrderPaymentMethod, formatUsd, formatRefillCoins, statusMeta, toMillis } from '@/lib/format';
 import { describeOrder } from '@/lib/orderItem';
@@ -182,6 +183,12 @@ export function OrderPage() {
         >
           {meta.description}
         </p>
+
+        {order.status === 'completed' && order.deliveredAccount && (
+          <div className="mt-4">
+            <DeliveredAccountCard account={order.deliveredAccount} />
+          </div>
+        )}
 
         {order.status === 'completed' && order.deliveredCodes && order.deliveredCodes.length > 0 && (
           <div className="mt-4 rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-4 text-left">

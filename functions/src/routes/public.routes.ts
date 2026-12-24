@@ -25,6 +25,7 @@ import { rateLimit } from '../middleware/rateLimit';
 import * as fazerCards from '../services/fazercards';
 import * as chatbotService from '../services/chatbot';
 import * as centralOne from '../services/centralOne';
+import * as accountInventory from '../services/accountInventory';
 import * as steamGifter from '../services/steamGifter';
 import {
   fetchEnrichedFreeFireProfile,
@@ -420,10 +421,15 @@ publicRouter.get(
         }
       : product;
 
+    const publicProduct = catalog.toPublicProduct(effectiveProduct, config.rate.value, config.pricing.roundToBs);
+    if (accountInventory.isInstantInventoryProduct(effectiveProduct.id)) {
+      publicProduct.availableStock = await accountInventory.getAvailableStockCount(effectiveProduct.id);
+    }
+
     ok(res, {
       rate: config.rate.value,
       game: catalog.toPublicGame(effectiveGame),
-      product: catalog.toPublicProduct(effectiveProduct, config.rate.value, config.pricing.roundToBs),
+      product: publicProduct,
     });
   })
 );
@@ -464,12 +470,21 @@ publicRouter.get(
       scheduleGameSummaryRefresh([game.id]);
     }
 
+    const hasInstantInventory = productList.some((p) => accountInventory.isInstantInventoryProduct(p.id));
+    const instantStockCount = hasInstantInventory
+      ? await accountInventory.getAvailableStockCount(accountInventory.INSTANT_INVENTORY_PRODUCT_ID)
+      : null;
+
     ok(res, {
       game: catalog.toPublicGame(effectiveGame),
       rate: config.rate.value,
-      products: productList.map((product) =>
-        catalog.toPublicProduct(product, config.rate.value, config.pricing.roundToBs)
-      ),
+      products: productList.map((product) => {
+        const pub = catalog.toPublicProduct(product, config.rate.value, config.pricing.roundToBs);
+        if (accountInventory.isInstantInventoryProduct(product.id) && instantStockCount !== null) {
+          pub.availableStock = instantStockCount;
+        }
+        return pub;
+      }),
     });
   })
 );

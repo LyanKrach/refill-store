@@ -107,6 +107,7 @@ function makeQuery(colPath, filters = [], limitCount = null) {
     return { empty: sliced.length === 0, size: sliced.length, docs: sliced };
   };
   return {
+    _isQuery: true,
     where: (field, op, value) => makeQuery(colPath, [...filters, { field, op, value }], limitCount),
     limit: (n) => makeQuery(colPath, filters, n),
     orderBy: () => makeQuery(colPath, filters, limitCount),
@@ -137,6 +138,7 @@ const mockDb = {
       const tx = {
         get: async (ref) => {
           if (hasWritten) throw new Error('Reads must precede writes in transaction.');
+          if (ref && ref._isQuery) return ref.get();
           return makeSnap(ref.path);
         },
         set: (ref, data, options) => {
@@ -186,6 +188,7 @@ stubModule('../lib/config/firebase.js', {
     adminAlerts: 'adminAlerts',
     stats: 'stats',
     bankLedger: 'bankLedger',
+    accountInventory: 'accountInventory',
   },
   CONFIG_DOC_ID: 'app',
   orders: () => mockDb.collection('orders'),
@@ -199,6 +202,7 @@ stubModule('../lib/config/firebase.js', {
   auditLogs: () => mockDb.collection('auditLogs'),
   adminAlerts: () => mockDb.collection('adminAlerts'),
   bankLedger: () => mockDb.collection('bankLedger'),
+  accountInventory: () => mockDb.collection('accountInventory'),
   now: () => Timestamp.now(),
   minutesFromNow: (m) => Timestamp.fromMillis(Date.now() + m * 60_000),
   Timestamp,

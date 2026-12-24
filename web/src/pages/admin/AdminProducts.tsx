@@ -106,7 +106,7 @@ function toForm(product: Product): ProductFormState {
     sku: product.sku,
     name: product.name,
     description: product.description ?? '',
-    fulfillment: product.fulfillment,
+    fulfillment: product.fulfillment === 'auto' ? 'auto' : 'manual',
     manualFlow: product.manualFlow ?? 'notify',
     kind: product.kind,
     amount: String(product.amount),

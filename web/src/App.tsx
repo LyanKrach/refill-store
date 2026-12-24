@@ -31,6 +31,7 @@ import { AdminDashboard } from '@/pages/admin/AdminDashboard';
 import { AdminOrders } from '@/pages/admin/AdminOrders';
 import { AdminOrderDetail } from '@/pages/admin/AdminOrderDetail';
 import { AdminProducts } from '@/pages/admin/AdminProducts';
+import { AdminInventory } from '@/pages/admin/AdminInventory';
 import { AdminGames } from '@/pages/admin/AdminGames';
 import { AdminUsers, AdminUserDetail } from '@/pages/admin/AdminUsers';
 import { AdminCoupons } from '@/pages/admin/AdminCoupons';
@@ -201,6 +202,14 @@ export function App() {
           <Route path="ordenes" element={<AdminOrders />} />
           <Route path="ordenes/:orderId" element={<AdminOrderDetail />} />
           <Route path="productos" element={<AdminProducts />} />
+          <Route
+            path="stock-cuentas"
+            element={
+              <RequireAdmin>
+                <AdminInventory />
+              </RequireAdmin>
+            }
+          />
           <Route path="juegos" element={<AdminGames />} />
           <Route path="usuarios" element={<AdminUsers />} />
           <Route path="usuarios/:uid" element={<AdminUserDetail />} />

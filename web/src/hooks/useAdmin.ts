@@ -3,6 +3,8 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tansta
 import { api } from '@/lib/api';
 import { QUERY_KEYS } from '@/lib/constants';
 import type {
+  AccountInventoryItem,
+  AccountInventoryStatus,
   CommissionEntry,
   Creator,
   StoreModal,
@@ -1187,6 +1189,98 @@ export function useDeleteBankWithdrawal() {
       api.delete<{ deleted: boolean; id: string }>(`/admin/bank-ledger/withdrawals/${id}`),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['admin', 'bank-ledger'] });
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Inventario de cuentas instantáneas (ej. Muse IA)
+// ---------------------------------------------------------------------------
+
+export interface InventoryKpis {
+  available: number;
+  deliveredTotal: number;
+  deliveredToday: number;
+  disabled: number;
+  total: number;
+}
+
+export function useAdminInventory(params: {
+  status?: AccountInventoryStatus;
+  productId?: string;
+  search?: string;
+  limit?: number;
+  enabled?: boolean;
+} = {}) {
+  const query = new URLSearchParams();
+  if (params.status) query.set('status', params.status);
+  if (params.productId) query.set('productId', params.productId);
+  if (params.search) query.set('search', params.search);
+  if (params.limit) query.set('limit', String(params.limit));
+  const qs = query.toString();
+
+  return useQuery({
+    queryKey: QUERY_KEYS.adminInventory(qs || 'all'),
+    queryFn: () =>
+      api.get<{ items: AccountInventoryItem[]; kpis: InventoryKpis }>(
+        `/admin/inventory${qs ? `?${qs}` : ''}`
+      ),
+    enabled: params.enabled !== false,
+    staleTime: 15_000,
+  });
+}
+
+export function useCreateInventoryAccounts() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: {
+      productId?: string;
+      serviceName?: string;
+      email?: string;
+      password?: string;
+      emailPassword?: string | null;
+      notes?: string | null;
+      rawText?: string;
+    }) =>
+      api.post<{
+        createdCount: number;
+        created: AccountInventoryItem[];
+        skippedDuplicates: Array<{ email: string; reason: string }>;
+        invalid: Array<{ line: string; reason: string }>;
+      }>('/admin/inventory', input),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'inventory'] });
+    },
+  });
+}
+
+export function useUpdateInventoryAccount() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      id,
+      ...patch
+    }: {
+      id: string;
+      email?: string;
+      password?: string;
+      emailPassword?: string | null;
+      notes?: string | null;
+      status?: 'available' | 'disabled';
+    }) => api.patch<{ item: AccountInventoryItem }>(`/admin/inventory/${id}`, patch),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'inventory'] });
+    },
+  });
+}
+
+export function useDeleteInventoryAccount() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      api.delete<{ deleted: boolean }>(`/admin/inventory/${id}`),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'inventory'] });
     },
   });
 }

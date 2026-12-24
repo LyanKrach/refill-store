@@ -63,6 +63,8 @@ export const COLLECTIONS = {
   bcvRates: 'bcvRates',
   /** Solicitudes de registro de cuentas con correo distinto a @gmail.com. */
   registrationRequests: 'registrationRequests',
+  /** Inventario privado de cuentas para entrega instantánea (ej. Muse IA). */
+  accountInventory: 'accountInventory',
 } as const;
 
 export const CONFIG_DOC_ID = 'app';
@@ -89,6 +91,7 @@ export const providerSync = () => db.collection(COLLECTIONS.providerSync);
 export const bankLedger = () => db.collection(COLLECTIONS.bankLedger);
 export const bcvRates = () => db.collection(COLLECTIONS.bcvRates);
 export const registrationRequests = () => db.collection(COLLECTIONS.registrationRequests);
+export const accountInventory = () => db.collection(COLLECTIONS.accountInventory);
 export const configDoc = () => db.collection(COLLECTIONS.config).doc(CONFIG_DOC_ID);
 /** Configuración editable del módulo Cotizador y Regalos de Steam. */
 export const steamGifterConfigDoc = () => db.collection(COLLECTIONS.config).doc('steamGifter');

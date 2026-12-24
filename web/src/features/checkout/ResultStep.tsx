@@ -5,6 +5,7 @@ import toast from 'react-hot-toast';
 import { Button, ButtonLink } from '@/components/ui/Button';
 import { BrandMark } from '@/components/common/Brand';
 import { CopyField } from '@/components/common/CopyField';
+import { DeliveredAccountCard } from '@/components/common/DeliveredAccountCard';
 import { Input } from '@/components/ui/Field';
 import { OrderStatusBadge } from '@/components/ui/Feedback';
 import { useSavePlayerId } from '@/hooks/useAccount';
@@ -59,7 +60,7 @@ export function ResultStep({
   const isDone = order.status === 'completed';
   const canRetryPayment = ['awaiting_payment', 'payment_rejected'].includes(order.status);
   const paymentConfirmed = ['paid', 'dispatching', 'awaiting_manual', 'in_review', 'completed', 'failed'].includes(order.status);
-  const isManualOrder = order.fulfillment === 'manual';
+  const isManualOrder = order.fulfillment === 'manual' && !order.deliveredAccount;
   const isManualAwaiting = order.status === 'awaiting_manual';
   const isManualPendingReview =
     isManualOrder && ['verifying', 'in_review', 'paid'].includes(order.status);
@@ -83,6 +84,7 @@ export function ResultStep({
   // Manual sin chat: el equipo lo entrega y avisa si ningún canal de chat está activo.
   const manualPending = isManualAwaiting && !manualWhatsappUrl && !showTelegram;
 
+  const hasDeliveredAccount = isDone && Boolean(order.deliveredAccount);
   const canSavePlayerId =
     Boolean(order.playerId) &&
     order.providerFamily !== 'streaming' &&
@@ -90,7 +92,7 @@ export function ResultStep({
     game.requiresPlayerData !== false;
 
   useEffect(() => {
-    if (!autoRedirectWhatsapp || !needsFulfillmentChat || !showWhatsapp || !manualWhatsappUrl) {
+    if (hasDeliveredAccount || !autoRedirectWhatsapp || !needsFulfillmentChat || !showWhatsapp || !manualWhatsappUrl) {
       return;
     }
     const guardKey = `refill_wa_redirected_${order.id}`;
@@ -208,6 +210,10 @@ export function ResultStep({
           </div>
         </dl>
       </motion.div>
+
+      {hasDeliveredAccount && order.deliveredAccount && (
+        <DeliveredAccountCard account={order.deliveredAccount} />
+      )}
 
       {isDone && order.deliveredCodes && order.deliveredCodes.length > 0 && (
         <div className="card border-emerald-500/25">
