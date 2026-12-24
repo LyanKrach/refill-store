@@ -369,6 +369,8 @@ export interface OrderPayment {
 
   verifiedAt: TimestampLike;
   attempts: number;
+  timeoutPendingRef?: string | null;
+  timeoutPendingAt?: TimestampLike | null;
   providerResponse: Record<string, unknown> | null;
   bankSnapshot: {
     code: string;

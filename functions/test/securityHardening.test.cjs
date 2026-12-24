@@ -1881,6 +1881,131 @@ test('Security hardening suite', async (t) => {
     assert.equal(wallet.size, 0);
   });
 
+  await t.test('23b. Conciliación hermana tras timeout: mismo uid aprueba en nueva orden, limpia hermana y bloquea segundo intento', async () => {
+    seedCheckoutConfig();
+    seedVerifyOrder('sib-cancelled', {
+      uid: 'u-web',
+      status: 'cancelled',
+      payment: {
+        timeoutPendingRef: '008503354933',
+        timeoutPendingAt: Timestamp.fromMillis(Date.now() - 10 * 60_000),
+      },
+    });
+    seedVerifyOrder('sib-retry-ok', {
+      uid: 'u-web',
+      status: 'awaiting_payment',
+    });
+    seedVerifyOrder('sib-second-try', {
+      uid: 'u-web',
+      status: 'awaiting_payment',
+    });
+
+    pabiloMockFn = async () =>
+      pabiloDuplicatePayment({
+        raw: {
+          data: {
+            is_new: false,
+            user_bank_payment: {
+              id: 'pab-sib-1',
+              bank_reference_id: '0677203354933',
+              amount: 100,
+            },
+          },
+        },
+      });
+
+    const buyer = { uid: 'u-web', email: 'buyer@gmail.com', isStaff: false, isAdmin: false };
+    const result = await ordersService.verifyPayment(buyer, 'sib-retry-ok', '008503354933', '190.1.2.3');
+    assert.equal(result.verified, true);
+    assert.equal(dispatchCalls, 1);
+
+    // Candados creados para la nueva orden y marca limpia en la cancelada
+    assert.equal((await mockDb.collection('paymentRefs').doc('8503354933').get()).data().orderId, 'sib-retry-ok');
+    assert.equal((await mockDb.collection('paymentRefs').doc('pabilo_id_pab-sib-1').get()).data().orderId, 'sib-retry-ok');
+    assert.equal((await mockDb.collection('paymentRefs').doc('bank_ref_677203354933').get()).data().orderId, 'sib-retry-ok');
+    const siblingAfter = store.get('orders/sib-cancelled');
+    assert.equal(siblingAfter.payment.timeoutPendingRef, undefined);
+    assert.equal(siblingAfter.payment.timeoutPendingAt, undefined);
+
+    // Un segundo intento con otra orden del mismo usuario queda bloqueado
+    await assert.rejects(
+      () => ordersService.verifyPayment(buyer, 'sib-second-try', '008503354933', '190.1.2.3'),
+      (err) => err && err.code === 'payment_rejected'
+    );
+    assert.equal(store.get('orders/sib-second-try').payment.reference, undefined);
+  });
+
+  await t.test('23c. Conciliación hermana se rechaza (402) para otro userId o ventana > 30 min', async () => {
+    pabiloMockFn = async () =>
+      pabiloDuplicatePayment({
+        raw: {
+          data: {
+            is_new: false,
+            user_bank_payment: {
+              id: 'pab-sib-2',
+              bank_reference_id: '0677203354933',
+              amount: 100,
+            },
+          },
+        },
+      });
+
+    // A) Otro usuario intenta usar la referencia con timeoutPendingRef ajeno
+    seedCheckoutConfig();
+    seedVerifyOrder('sib-owner', {
+      uid: 'u-owner',
+      status: 'cancelled',
+      payment: {
+        timeoutPendingRef: '8503354933',
+        timeoutPendingAt: Timestamp.fromMillis(Date.now() - 5 * 60_000),
+      },
+    });
+    seedVerifyOrder('sib-attacker', {
+      uid: 'u-attacker',
+      status: 'awaiting_payment',
+    });
+    await assert.rejects(
+      () =>
+        ordersService.verifyPayment(
+          { uid: 'u-attacker', email: 'other@gmail.com', isStaff: false, isAdmin: false },
+          'sib-attacker',
+          '008503354933',
+          '190.1.2.9'
+        ),
+      (err) => err && err.code === 'payment_rejected' && /otra operación/i.test(err.message)
+    );
+    assert.equal(store.get('orders/sib-attacker').payment.reference, undefined);
+    assert.equal(store.get('orders/sib-owner').payment.timeoutPendingRef, '8503354933');
+
+    // B) Mismo usuario, pero fuera de la ventana de 30 minutos
+    store.clear();
+    seedCheckoutConfig();
+    seedVerifyOrder('sib-expired-win', {
+      uid: 'u-web',
+      status: 'expired',
+      payment: {
+        timeoutPendingRef: '8503354933',
+        timeoutPendingAt: Timestamp.fromMillis(Date.now() - 31 * 60_000),
+      },
+    });
+    seedVerifyOrder('sib-late-retry', {
+      uid: 'u-web',
+      status: 'awaiting_payment',
+    });
+    await assert.rejects(
+      () =>
+        ordersService.verifyPayment(
+          { uid: 'u-web', email: 'buyer@gmail.com', isStaff: false, isAdmin: false },
+          'sib-late-retry',
+          '008503354933',
+          '190.1.2.3'
+        ),
+      (err) => err && err.code === 'payment_rejected' && /otra operación/i.test(err.message)
+    );
+    assert.equal(store.get('orders/sib-late-retry').payment.reference, undefined);
+    assert.equal(dispatchCalls, 0);
+  });
+
   await t.test('24. Middleware de User-Agent: 403 a scripts y "Mozilla/5.0", pasa Chrome/Flutter y rutas excluidas', async () => {
     await withServer(async (baseUrl) => {
       for (const ua of ['python-requests/2.34.2', 'curl/8.23.0', 'Mozilla/5.0']) {

@@ -27,6 +27,7 @@ function TopupModal({ open, onClose, initialOrderId }: { open: boolean; onClose:
   const [paymentMethod, setPaymentMethod] = useState<'pagomovil_bdv' | 'transfer' | 'binance_pay'>('pagomovil_bdv');
   const [orderId, setOrderId] = useState<string | null>(initialOrderId ?? null);
   const [error, setError] = useState<string | null>(null);
+  const [timeoutPendingAt, setTimeoutPendingAt] = useState<number | null>(null);
   const orderQuery = useOrder(orderId ?? undefined);
 
   const createOrder = useCreateOrder();
@@ -43,6 +44,7 @@ function TopupModal({ open, onClose, initialOrderId }: { open: boolean; onClose:
     } else {
       setOrderId(null);
       setError(null);
+      setTimeoutPendingAt(null);
       setInputValue('');
     }
   }, [open, initialOrderId]);
@@ -81,7 +83,12 @@ function TopupModal({ open, onClose, initialOrderId }: { open: boolean; onClose:
         toast.success('Pago verificado. Tus RefillCoins serán acreditadas en breve.');
         onClose();
       },
-      onError: (err) => setError(errorMessage(err)),
+      onError: (err) => {
+        if (err && typeof err === 'object' && 'code' in err && (err as { code?: string }).code === 'provider_error') {
+          setTimeoutPendingAt(Date.now());
+        }
+        setError(errorMessage(err));
+      },
     });
   };
 
@@ -131,6 +138,7 @@ function TopupModal({ open, onClose, initialOrderId }: { open: boolean; onClose:
             onCancel={handleCancel}
             cancelling={cancelOrder.isPending}
             attemptsLeft={Math.max(0, (config?.checkout.maxVerifyAttempts ?? 5) - (orderQuery.data.order.payment?.attempts ?? 0))}
+            timeoutPendingAt={timeoutPendingAt}
           />
         </div>
       ) : (

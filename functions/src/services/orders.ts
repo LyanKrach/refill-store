@@ -1566,6 +1566,26 @@ async function findPaidOrderWithReference(
 }
 
 /**
+ * Comprueba si una orden dejó `timeoutPendingRef` en el `catch` transitorio de
+ * un intento reciente dentro de `maxAgeMs`.
+ */
+function isFreshTimeoutPendingOrder(
+  order: Partial<Order> | undefined,
+  reference: string,
+  allowLetters: boolean,
+  maxAgeMs: number
+): boolean {
+  const pending = order?.payment?.timeoutPendingRef;
+  if (typeof pending !== 'string' || !pending.trim()) return false;
+  if (normalizeReference(pending, allowLetters) !== reference) return false;
+
+  const pendingAt = order?.payment?.timeoutPendingAt;
+  if (!pendingAt || typeof pendingAt.toMillis !== 'function') return false;
+  const ageMs = Date.now() - pendingAt.toMillis();
+  return ageMs >= 0 && ageMs <= maxAgeMs;
+}
+
+/**
  * La única puerta legítima para conciliar un `is_new: false`: esta misma orden
  * dejó `timeoutPendingRef` en el `catch` transitorio de un intento reciente.
  */
@@ -1574,14 +1594,174 @@ function hasFreshTimeoutPendingRef(
   reference: string,
   allowLetters: boolean
 ): boolean {
-  const pending = order.payment?.timeoutPendingRef;
-  if (typeof pending !== 'string' || !pending.trim()) return false;
-  if (normalizeReference(pending, allowLetters) !== reference) return false;
+  return isFreshTimeoutPendingOrder(order, reference, allowLetters, TIMEOUT_RECONCILE_WINDOW_MS);
+}
 
-  const pendingAt = order.payment?.timeoutPendingAt;
-  if (!pendingAt || typeof pendingAt.toMillis !== 'function') return false;
-  const ageMs = Date.now() - pendingAt.toMillis();
-  return ageMs >= 0 && ageMs <= TIMEOUT_RECONCILE_WINDOW_MS;
+type SiblingTimeoutClaim =
+  | { kind: 'none' }
+  | { kind: 'conflict'; conflictOrderCode: string }
+  | { kind: 'claimed'; siblingId: string; siblingCode: string };
+
+function orderPendingInPaymentCurrency(order: Partial<Order>): number {
+  const isBinance = order.payment?.method === 'binance_pay';
+  if (isBinance) {
+    return round(Number(order.pricing?.amountDueUsd ?? 0), 2);
+  }
+  const totalBs = Number(order.pricing?.totalBs ?? 0);
+  const paidBs = Number(order.payment?.paidBs ?? 0);
+  return round(totalBs - paidBs, 2);
+}
+
+function isSamePaymentRail(a: Order, b: Partial<Order>): boolean {
+  const aBinance = a.payment?.method === 'binance_pay';
+  const bMethod = b.payment?.method;
+  if (!bMethod || bMethod === 'wallet') return false;
+  return aBinance ? bMethod === 'binance_pay' : bMethod !== 'binance_pay';
+}
+
+/**
+ * Si el cliente canceló o dejó expirar una orden suya tras un timeout transitorio
+ * de Pabilo (últimos 30 min) y reintenta la misma referencia en una orden nueva
+ * del mismo monto, concilia atómicamente:
+ *   a) revalida dentro de la transacción que `paymentRefs` siga libre,
+ *   b) escribe todos los candados en `paymentRefs` a nombre de la orden actual,
+ *   c) limpia `timeoutPendingRef`/`timeoutPendingAt` en la orden hermana.
+ */
+async function claimSiblingTimeoutOrder(params: {
+  order: Order;
+  reference: string;
+  variants: string[];
+  canonicalLockIds: string[];
+  allowLetters: boolean;
+  pendingAmount: number;
+}): Promise<SiblingTimeoutClaim> {
+  const { order, reference, variants, canonicalLockIds, allowLetters, pendingAmount } = params;
+  if (variants.length === 0 || !order.uid) return { kind: 'none' };
+
+  const lockIds = [...new Set([reference, ...variants, ...canonicalLockIds])];
+
+  try {
+    const snap = await orders()
+      .where('payment.timeoutPendingRef', 'in', variants)
+      .limit(20)
+      .get();
+
+    const candidates = snap.docs
+      .filter((doc) => doc.id !== order.id)
+      .map((doc) => ({ id: doc.id, data: doc.data() as Partial<Order> }))
+      .filter(({ data }) => {
+        if (data.uid !== order.uid) return false;
+        if (!data.status || !SIBLING_TIMEOUT_STATUSES.includes(data.status as OrderStatus)) {
+          return false;
+        }
+        if (!isSamePaymentRail(order, data)) return false;
+        if (
+          !isFreshTimeoutPendingOrder(
+            data,
+            reference,
+            allowLetters,
+            SIBLING_TIMEOUT_RECONCILE_WINDOW_MS
+          )
+        ) {
+          return false;
+        }
+        const siblingPending = orderPendingInPaymentCurrency(data);
+        const tolerance = allowLetters ? 0.05 : 1;
+        return siblingPending > 0 && Math.abs(siblingPending - pendingAmount) <= tolerance;
+      })
+      .sort((a, b) => {
+        const aMs = a.data.payment?.timeoutPendingAt?.toMillis?.() ?? 0;
+        const bMs = b.data.payment?.timeoutPendingAt?.toMillis?.() ?? 0;
+        return bMs - aMs;
+      });
+
+    if (candidates.length === 0) return { kind: 'none' };
+
+    const chosen = candidates[0];
+    const siblingRef = orders().doc(chosen.id);
+
+    return await db.runTransaction(async (tx) => {
+      const [siblingSnap, ...lockSnaps] = await Promise.all([
+        tx.get(siblingRef),
+        ...lockIds.map((id) => tx.get(paymentRefs().doc(id))),
+      ]);
+
+      if (!siblingSnap.exists) return { kind: 'none' } as SiblingTimeoutClaim;
+      const sib = siblingSnap.data() as Partial<Order> | undefined;
+      if (
+        !sib ||
+        sib.uid !== order.uid ||
+        !sib.status ||
+        !SIBLING_TIMEOUT_STATUSES.includes(sib.status as OrderStatus) ||
+        !isSamePaymentRail(order, sib) ||
+        !isFreshTimeoutPendingOrder(
+          sib,
+          reference,
+          allowLetters,
+          SIBLING_TIMEOUT_RECONCILE_WINDOW_MS
+        )
+      ) {
+        return { kind: 'none' } as SiblingTimeoutClaim;
+      }
+
+      const sibPending = orderPendingInPaymentCurrency(sib);
+      const tolerance = allowLetters ? 0.05 : 1;
+      if (sibPending <= 0 || Math.abs(sibPending - pendingAmount) > tolerance) {
+        return { kind: 'none' } as SiblingTimeoutClaim;
+      }
+
+      for (const lockSnap of lockSnaps) {
+        if (!lockSnap.exists) continue;
+        const existing = lockSnap.data() as { orderId?: string; orderCode?: string } | undefined;
+        // Fail-closed: cualquier candado ajeno o sin dueño aborta la conciliación.
+        if (existing?.orderId !== order.id) {
+          return {
+            kind: 'conflict',
+            conflictOrderCode: existing?.orderCode ?? '',
+          } as SiblingTimeoutClaim;
+        }
+      }
+
+      const ts = now();
+      lockIds.forEach((lockId, index) => {
+        if (lockSnaps[index].exists) return;
+        const isCanonical = canonicalLockIds.includes(lockId);
+        tx.create(paymentRefs().doc(lockId), {
+          orderId: order.id,
+          orderCode: order.code,
+          uid: order.uid,
+          reference,
+          kind: isCanonical ? 'pabilo_canonical' : 'reference',
+          reconciledFromOrderId: chosen.id,
+          createdAt: ts,
+        });
+      });
+
+      tx.set(
+        siblingRef,
+        {
+          payment: {
+            timeoutPendingRef: FieldValue.delete(),
+            timeoutPendingAt: FieldValue.delete(),
+          },
+          updatedAt: ts,
+        },
+        { merge: true }
+      );
+
+      return {
+        kind: 'claimed',
+        siblingId: chosen.id,
+        siblingCode: sib.code ?? chosen.id,
+      } as SiblingTimeoutClaim;
+    });
+  } catch (error) {
+    log.warn('No se pudo conciliar timeoutPendingRef en orden hermana (fail-closed)', {
+      orderId: order.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return { kind: 'none' };
+  }
 }
 
 /**
@@ -1613,6 +1793,8 @@ function clearedPaymentRefFields() {
 }
 
 const TIMEOUT_RECONCILE_WINDOW_MS = 60 * 60_000;
+const SIBLING_TIMEOUT_RECONCILE_WINDOW_MS = 30 * 60_000;
+const SIBLING_TIMEOUT_STATUSES: OrderStatus[] = ['cancelled', 'expired'];
 
 
 export interface VerifyPaymentResult {
@@ -1979,12 +2161,12 @@ export async function verifyPayment(
       conflictPaidOrder = await findReferenceUsedElsewhere(variants, orderId, true);
     }
 
-    if (!conflictPaidOrder && hasFreshTimeoutPendingRef(order, reference, esBinancePay)) {
+    if (!conflictPaidOrder) {
       const canonicalLockIds = extractPabiloCanonicalLockIds(result.raw, esBinancePay);
       const foreignLock = await findForeignLock([...variants, ...canonicalLockIds], orderId);
       if (foreignLock) {
         conflictPaidOrder = foreignLock;
-      } else {
+      } else if (hasFreshTimeoutPendingRef(order, reference, esBinancePay)) {
         log.info('Pago conciliado automáticamente tras timeout transitorio de esta misma orden', {
           orderId,
           orderCode: order.code,
@@ -1992,6 +2174,31 @@ export async function verifyPayment(
           reportedAmount: result.reportedAmount,
         });
         reconciledDuplicate = true;
+      } else {
+        const siblingClaim = await claimSiblingTimeoutOrder({
+          order,
+          reference,
+          variants,
+          canonicalLockIds,
+          allowLetters: esBinancePay,
+          pendingAmount: pendienteMoneda,
+        });
+        if (siblingClaim.kind === 'conflict') {
+          conflictPaidOrder = { id: 'conflict', code: siblingClaim.conflictOrderCode };
+        } else if (siblingClaim.kind === 'claimed') {
+          log.info(
+            'Pago conciliado automáticamente desde orden hermana cancelada/expirada tras timeout',
+            {
+              orderId,
+              orderCode: order.code,
+              siblingOrderId: siblingClaim.siblingId,
+              siblingOrderCode: siblingClaim.siblingCode,
+              reference: `***${reference.slice(-4)}`,
+              reportedAmount: result.reportedAmount,
+            }
+          );
+          reconciledDuplicate = true;
+        }
       }
     }
   }

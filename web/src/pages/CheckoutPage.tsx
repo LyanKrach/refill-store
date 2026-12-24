@@ -79,6 +79,7 @@ export function CheckoutPage() {
   const [orderData, setOrderData] = useState<CreateOrderResponse | null>(null);
   const [finalOrder, setFinalOrder] = useState<Order | null>(null);
   const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [timeoutPendingAt, setTimeoutPendingAt] = useState<number | null>(null);
   const [attempts, setAttempts] = useState(0);
   const [openOrdersVisible, setOpenOrdersVisible] = useState(false);
   // Sólo lo piden los productos manuales configurados así. Se precarga del
@@ -354,7 +355,10 @@ export function CheckoutPage() {
         // Si el proveedor está caído no es culpa del cliente: se le dice que
         // reintente en vez de dar el pago por perdido.
         if (error instanceof ApiError && error.code === 'provider_error') {
-          toast.error('El verificador de pagos no responde. Intenta de nuevo en un minuto.');
+          setTimeoutPendingAt(Date.now());
+          toast.error(
+            'El banco está tardando en confirmar tu pago. No canceles esta orden ni crees otra: vuelve a intentarlo en 30–60 segundos.'
+          );
         } else {
           toast.error(message);
         }
@@ -459,6 +463,7 @@ export function CheckoutPage() {
           onCancel={handleCancel}
           cancelling={cancelOrder.isPending}
           attemptsLeft={Math.max(0, maxAttempts - attempts)}
+          timeoutPendingAt={timeoutPendingAt}
         />
       )}
 

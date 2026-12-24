@@ -113,6 +113,7 @@ export function SteamPage() {
   const [orderData, setOrderData] = useState<CreateOrderResponse | null>(null);
   const [finalOrder, setFinalOrder] = useState<Order | null>(null);
   const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [timeoutPendingAt, setTimeoutPendingAt] = useState<number | null>(null);
   const [attempts, setAttempts] = useState(0);
 
   const resumedRef = useRef<string | null>(null);
@@ -260,8 +261,9 @@ export function SteamPage() {
       },
       onError: (err) => {
         if (isGatewayTimeout(err)) {
+          setTimeoutPendingAt(Date.now());
           const msg =
-            'El banco tardó en responder. Espera unos segundos y revisa tu orden antes de reintentar.';
+            'El banco está tardando en confirmar tu pago. No canceles esta orden ni crees otra: vuelve a tocar \'Ya pagué, verificar\' en 30–60 segundos.';
           setVerifyError(msg);
           toast(msg, { icon: '⏳' });
           return;
@@ -272,6 +274,9 @@ export function SteamPage() {
             : attempts + 1;
         setAttempts(nextAttempts);
         setVerifyError(errorMessage(err));
+        if (err instanceof ApiError && err.code === 'provider_error') {
+          setTimeoutPendingAt(Date.now());
+        }
         if (err instanceof ApiError && err.code === 'payment_rejected' && !err.isRetryablePayment) {
           toast.error(errorMessage(err));
         }
@@ -351,6 +356,7 @@ export function SteamPage() {
           onCancel={handleCancelOrder}
           cancelling={cancelOrder.isPending}
           attemptsLeft={Math.max(0, maxAttempts - attempts)}
+          timeoutPendingAt={timeoutPendingAt}
         />
       </div>
     );

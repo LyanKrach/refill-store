@@ -11,6 +11,27 @@ import { formatBs, formatUsd, formatRefillCoins } from '@/lib/format';
 import { onlyDigits, cn } from '@/lib/utils';
 import type { CreateOrderResponse, PaymentProofExtraction } from '@/types/models';
 
+const TIMEOUT_WARNING_WINDOW_MS = 10 * 60_000;
+
+function toMillisLike(value: unknown): number | null {
+  if (value == null) return null;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? null : parsed;
+  }
+  if (typeof value === 'object') {
+    const v = value as Record<string, unknown>;
+    if (typeof v.toMillis === 'function') {
+      const ms = (v.toMillis as () => number)();
+      return Number.isFinite(ms) ? ms : null;
+    }
+    if (typeof v._seconds === 'number') return v._seconds * 1000 + Math.floor(Number(v._nanoseconds ?? 0) / 1e6);
+    if (typeof v.seconds === 'number') return v.seconds * 1000 + Math.floor(Number(v.nanoseconds ?? 0) / 1e6);
+  }
+  return null;
+}
+
 interface PaymentStepProps {
   data: CreateOrderResponse;
   /** La transferencia sólo se ofrece si el panel la tiene activa y con cuenta. */
@@ -29,6 +50,8 @@ interface PaymentStepProps {
   onCancel: () => void;
   cancelling: boolean;
   attemptsLeft: number;
+  /** Epoch ms de un timeout transitorio reciente en /verify (complementa el campo de la orden). */
+  timeoutPendingAt?: number | null;
 }
 
 /**
@@ -55,6 +78,7 @@ export function PaymentStep({
   onCancel,
   cancelling,
   attemptsLeft,
+  timeoutPendingAt,
 }: PaymentStepProps) {
   const [reference, setReference] = useState('');
   const [detectedAmount, setDetectedAmount] = useState('');
@@ -62,7 +86,18 @@ export function PaymentStep({
   const [hasProofDetails, setHasProofDetails] = useState(false);
   const [touched, setTouched] = useState(false);
   const [useCoins, setUseCoins] = useState(false);
+  const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const { display: timeLeft, expired } = useCountdown(data.payment.expiresAt);
+
+  const pendingAtMs =
+    (typeof timeoutPendingAt === 'number' && Number.isFinite(timeoutPendingAt)
+      ? timeoutPendingAt
+      : null) ?? toMillisLike(data.order.payment?.timeoutPendingAt);
+  const isTimeoutPendingRecent =
+    pendingAtMs !== null &&
+    nowMs - pendingAtMs >= -5_000 &&
+    nowMs - pendingAtMs < TIMEOUT_WARNING_WINDOW_MS;
 
   const {
     method,
@@ -87,7 +122,20 @@ export function PaymentStep({
     setDetectedBank('');
     setHasProofDetails(false);
     setTouched(false);
+    setConfirmCancelOpen(false);
   }, [data.order.id]);
+
+  useEffect(() => {
+    if (pendingAtMs === null) return;
+    const remaining = pendingAtMs + TIMEOUT_WARNING_WINDOW_MS - Date.now();
+    if (remaining <= 0) return;
+    const timer = window.setTimeout(() => setNowMs(Date.now()), remaining + 50);
+    return () => window.clearTimeout(timer);
+  }, [pendingAtMs]);
+
+  useEffect(() => {
+    if (timeoutPendingAt) setNowMs(Date.now());
+  }, [timeoutPendingAt]);
 
   useEffect(() => {
     if (isBinancePay) {
@@ -480,6 +528,19 @@ export function PaymentStep({
           </p>
         )}
 
+        {isTimeoutPendingRecent && (
+          <div
+            role="status"
+            className="mt-3 flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-100"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden />
+            <p>
+              El banco está tardando en confirmar tu pago. No canceles esta orden ni crees otra:
+              vuelve a tocar <strong>&apos;Ya pagué, verificar&apos;</strong> en 30–60 segundos.
+            </p>
+          </div>
+        )}
+
         {attemptsLeft <= 2 && attemptsLeft > 0 && (
           <p className="mt-2 text-xs text-amber-400">
             Te quedan {attemptsLeft} intento{attemptsLeft === 1 ? '' : 's'} de verificación.
@@ -524,9 +585,59 @@ export function PaymentStep({
 
       </>)}
 
-      <Button variant="ghost" fullWidth loading={cancelling} onClick={onCancel}>
-        Cancelar orden
-      </Button>
+      {confirmCancelOpen && isTimeoutPendingRecent ? (
+        <div
+          role="alertdialog"
+          aria-labelledby="cancel-timeout-warning-title"
+          className="space-y-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs leading-relaxed text-amber-100"
+        >
+          <p id="cancel-timeout-warning-title" className="flex items-center gap-1.5 font-semibold text-amber-300">
+            <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden />
+            ¿Seguro que quieres cancelar esta orden?
+          </p>
+          <p>
+            Tu pago puede estar confirmándose con el banco en este momento. Si cancelas ahora y
+            creaste otra orden, podrías ver un retraso al validar tu referencia. Te recomendamos
+            seguir esperando y reintentar en 30–60 segundos.
+          </p>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <Button
+              variant="secondary"
+              fullWidth
+              disabled={cancelling}
+              onClick={() => setConfirmCancelOpen(false)}
+            >
+              Seguir esperando
+            </Button>
+            <Button
+              variant="ghost"
+              fullWidth
+              loading={cancelling}
+              onClick={() => {
+                setConfirmCancelOpen(false);
+                onCancel();
+              }}
+            >
+              Cancelar de todas formas
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <Button
+          variant="ghost"
+          fullWidth
+          loading={cancelling}
+          onClick={() => {
+            if (isTimeoutPendingRecent) {
+              setConfirmCancelOpen(true);
+              return;
+            }
+            onCancel();
+          }}
+        >
+          Cancelar orden
+        </Button>
+      )}
     </div>
   );
 }
