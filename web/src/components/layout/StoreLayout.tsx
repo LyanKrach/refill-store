@@ -25,6 +25,7 @@ import {
   Send,
   Coins,
   Users,
+  ChevronLeft,
   ChevronRight,
   Volume2,
   VolumeX,
@@ -283,7 +284,7 @@ function CategoryNav() {
           target="_blank"
           rel="noopener noreferrer"
           title="Descargar app oficial en Google Play"
-          className="app-cta-shake inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-base-600 bg-base-800/70 px-3 py-1.5 text-xs font-bold text-slate-300 transition hover:border-neon-red/50 hover:bg-base-800 hover:text-white sm:ml-auto sm:px-4"
+          className="app-cta-shake hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-base-600 bg-base-800/70 px-3 py-1.5 text-xs font-bold text-slate-300 transition hover:border-neon-red/50 hover:bg-base-800 hover:text-white md:ml-auto md:inline-flex md:px-4"
         >
           <GooglePlayIcon className="h-3.5 w-3.5 shrink-0" />
           <span>Descargar App</span>
@@ -954,6 +955,90 @@ function EmailVerificationBanner() {
   );
 }
 
+const MOBILE_APP_TAB_STORAGE_KEY = 'refill_mobile_app_tab_collapsed';
+
+function MobileFloatingAppTab() {
+  const location = useLocation();
+  const [collapsed, setCollapsed] = useState<boolean>(() => {
+    try {
+      return window.sessionStorage.getItem(MOBILE_APP_TAB_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  // No estorbar en checkout/pago, orden ni rutas administrativas.
+  const pathname = location.pathname;
+  if (
+    pathname.startsWith('/comprar') ||
+    pathname.startsWith('/orden') ||
+    pathname.startsWith('/admin')
+  ) {
+    return null;
+  }
+
+  const updateCollapsed = (next: boolean) => {
+    setCollapsed(next);
+    try {
+      window.sessionStorage.setItem(MOBILE_APP_TAB_STORAGE_KEY, next ? '1' : '0');
+    } catch {
+      // Sin sessionStorage igual funciona en memoria para la vista actual.
+    }
+  };
+
+  return (
+    <div className="fixed left-0 top-[42%] z-40 -translate-y-1/2 md:hidden">
+      <AnimatePresence mode="wait" initial={false}>
+        {collapsed ? (
+          <motion.button
+            key="collapsed"
+            type="button"
+            initial={{ x: -24, opacity: 0 }}
+            animate={{ x: 0, opacity: 1 }}
+            exit={{ x: -24, opacity: 0 }}
+            transition={{ duration: 0.18, ease: 'easeOut' }}
+            onClick={() => updateCollapsed(false)}
+            aria-label="Mostrar botón de descargar app"
+            data-surface="dark"
+            className="flex h-11 w-6 items-center justify-center rounded-r-xl border border-l-0 border-neon-red/50 bg-[#0A0A0D]/95 text-white shadow-lg shadow-black/60 backdrop-blur-md transition active:scale-95"
+          >
+            <ChevronRight className="h-4 w-4 text-neon-crimson" aria-hidden />
+          </motion.button>
+        ) : (
+          <motion.div
+            key="expanded"
+            initial={{ x: -160, opacity: 0 }}
+            animate={{ x: 0, opacity: 1 }}
+            exit={{ x: -160, opacity: 0 }}
+            transition={{ duration: 0.2, ease: 'easeOut' }}
+            data-surface="dark"
+            className="flex items-stretch overflow-hidden rounded-r-2xl border border-l-0 border-neon-red/50 bg-[#0A0A0D]/95 text-white shadow-lg shadow-black/60 backdrop-blur-md"
+          >
+            <a
+              href={PLAY_STORE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Descargar app oficial en Google Play"
+              className="flex items-center gap-2 whitespace-nowrap py-2.5 pl-3 pr-2.5 text-xs font-bold text-white transition active:bg-white/10"
+            >
+              <GooglePlayIcon className="h-4 w-4 shrink-0" />
+              <span>Descargar App</span>
+            </a>
+            <button
+              type="button"
+              onClick={() => updateCollapsed(true)}
+              aria-label="Ocultar botón de descargar app"
+              className="flex min-w-[36px] items-center justify-center border-l border-white/10 px-2 text-slate-300 transition hover:bg-white/10 hover:text-white active:bg-white/15"
+            >
+              <ChevronLeft className="h-4 w-4" aria-hidden />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
 export function StoreLayout() {
   const [menuOpen, setMenuOpen] = useState(false);
   const location = useLocation();
@@ -1017,6 +1102,7 @@ export function StoreLayout() {
 
       <Footer />
       <BottomNav />
+      <MobileFloatingAppTab />
       <RefillChatbot />
       <AccountDrawer open={menuOpen} onClose={closeMenu} onNavigate={closeMenuForNavigation} />
     </div>
