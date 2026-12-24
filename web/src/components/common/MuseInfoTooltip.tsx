@@ -145,33 +145,38 @@ export function MuseInfoTooltip({ className, size = 'md' }: MuseInfoTooltipProps
       </div>
 
       <p className="text-xs leading-relaxed text-slate-300">
-        No es solo un chat para hacer preguntas: es un{' '}
+        No es un chat común: es un{' '}
         <strong className="font-semibold text-white">agente de IA autónomo</strong> capaz de hacer
-        cosas que ninguna otra IA hace, ejecutando tareas reales, automatizando procesos complejos y
-        trabajando por ti sin límites tradicionales.
+        cosas que ninguna otra IA hace, actuando directamente por ti.
       </p>
 
       <ul className="mt-2.5 space-y-1.5 border-t border-white/10 pt-2.5 text-xs leading-snug text-slate-300">
         <li className="flex items-start gap-2">
           <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#FF0000]" aria-hidden />
           <span>
-            <strong className="font-semibold text-white">Hace trabajo real:</strong> opera
-            herramientas, coordina tareas y avanza proyectos completos en segundo plano.
+            <strong className="font-semibold text-white">Controla redes sociales:</strong> crea y
+            publica contenido, ve reels, comenta e interactúa por ti.
           </span>
         </li>
         <li className="flex items-start gap-2">
           <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#FF0000]" aria-hidden />
           <span>
-            <strong className="font-semibold text-white">1B de tokens incluidos:</strong> potencia
-            masiva para estudiar, programar, crear o automatizar.
+            <strong className="font-semibold text-white">Navega en internet en vivo:</strong> usa tu
+            propio navegador o su propio navegador en la nube para completar tareas reales.
           </span>
         </li>
         <li className="flex items-start gap-2">
           <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#FF0000]" aria-hidden />
           <span>
-            <strong className="font-semibold text-white">Sin VPN en Venezuela:</strong> cuenta
-            privada transferida directamente{' '}
-            <strong className="font-semibold text-white">a tu propio correo</strong>.
+            <strong className="font-semibold text-white">Trabaja en tu PC o teléfono:</strong> puede
+            acceder a tus dispositivos y ejecutar tareas completas por ti.
+          </span>
+        </li>
+        <li className="flex items-start gap-2">
+          <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#FF0000]" aria-hidden />
+          <span>
+            <strong className="font-semibold text-white">1B de tokens · Sin VPN:</strong> cuenta
+            privada en Venezuela transferida directamente a tu propio correo.
           </span>
         </li>
       </ul>
@@ -223,7 +228,7 @@ export function MuseInfoTooltip({ className, size = 'md' }: MuseInfoTooltipProps
               <div
                 ref={popoverRef}
                 onClick={(e) => e.stopPropagation()}
-                className="w-full max-w-[340px] rounded-2xl border border-[#FF0000]/40 bg-[#0B0B0F] p-4 shadow-2xl shadow-black/80"
+                className="max-h-[80vh] w-full max-w-[340px] overflow-y-auto rounded-2xl border border-[#FF0000]/40 bg-[#0B0B0F] p-4 shadow-2xl shadow-black/80"
               >
                 {content}
               </div>
