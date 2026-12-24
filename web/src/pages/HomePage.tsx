@@ -22,6 +22,7 @@ import { useTheme } from '@/context/ThemeContext';
 import { useDocumentTitle } from '@/hooks/useMisc';
 import { ActivityTicker } from '@/components/common/ActivityTicker';
 import { CurrencyIcon } from '@/components/common/CurrencyIcon';
+import { MuseInfoTooltip } from '@/components/common/MuseInfoTooltip';
 import { AnimatedBackground, CountUp } from '@/components/common/Decor';
 import { HeroArt, HeroArtLight } from '@/components/common/Brand';
 import { Skeleton, ErrorState, EmptyState, OrderStatusBadge } from '@/components/ui/Feedback';
@@ -153,15 +154,18 @@ export function GameTile({
 
         <div className="flex items-center justify-between gap-2.5 p-3.5 sm:p-4">
           <div className="min-w-0 flex-1">
-            <h3
-              className="card-title line-clamp-2 min-h-[2.5rem] text-sm sm:text-base font-bold leading-snug text-white"
-              style={{ color: 'var(--card-title, #ffffff)' }}
-              title={cleanGameTitle(game.name)}
-            >
-              {cleanGameTitle(game.name)}
-            </h3>
+            <div className="flex min-h-[2.5rem] items-start gap-1.5">
+              <h3
+                className="card-title line-clamp-2 text-sm sm:text-base font-bold leading-snug text-white"
+                style={{ color: 'var(--card-title, #ffffff)' }}
+                title={cleanGameTitle(game.name)}
+              >
+                {cleanGameTitle(game.name)}
+              </h3>
+              {game.id === 'ia-muse' && <MuseInfoTooltip size="sm" className="mt-0.5" />}
+            </div>
             <p className="mt-1 truncate text-xs text-slate-400">
-              {packageCount} paquetes
+              {packageCount === 1 ? '1 paquete' : `${packageCount} paquetes`}
               {minPriceBs !== undefined && (
                 <>
                   <span className="text-slate-700"> · </span>

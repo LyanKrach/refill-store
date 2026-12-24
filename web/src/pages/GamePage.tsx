@@ -33,6 +33,7 @@ import { useDocumentTitle } from '@/hooks/useMisc';
 import { useAuth } from '@/providers/AuthProvider';
 import { useConfig } from '@/providers/ConfigProvider';
 import { GameSelector } from '@/features/catalog/GameSelector';
+import { MuseInfoTooltip } from '@/components/common/MuseInfoTooltip';
 import { PackageCard } from '@/features/catalog/PackageCard';
 import { PurchaseBar } from '@/features/catalog/PurchaseBar';
 import {
@@ -954,6 +955,12 @@ export function GamePage() {
             {game.providerFamily === 'streaming' || game.providerFamily === 'ia'
               ? 'Servicio seleccionado'
               : 'Selecciona el juego'}
+            {game.id === 'ia-muse' && (
+              <span className="ml-1 inline-flex items-center gap-1.5 normal-case tracking-normal text-white">
+                <span>· Muse</span>
+                <MuseInfoTooltip size="sm" />
+              </span>
+            )}
           </h2>
           <GameSelector games={games} selectedId={game.id} onSelect={selectGame}
             onEnd={loadMoreGames}
