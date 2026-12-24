@@ -36,7 +36,7 @@ const NAV = [
   { to: ROUTES.adminAlerts, label: 'Avisos', icon: BellRing, end: false },
   { to: ROUTES.adminPushNotifications, label: 'Notificaciones push', icon: Send, end: false },
   { to: ROUTES.adminProducts, label: 'Productos', icon: Package, end: false },
-  { to: ROUTES.adminInventory, label: 'Stock Cuentas', icon: KeyRound, end: false },
+  { to: ROUTES.adminInventory, label: 'Mis Cuentas', icon: KeyRound, end: false },
   { to: ROUTES.adminGames, label: 'Catálogo', icon: Gamepad2, end: false },
   { to: ROUTES.adminUsers, label: 'Usuarios', icon: Users, end: false },
   { to: ROUTES.adminCoupons, label: 'Cupones', icon: Tag, end: false },
@@ -56,11 +56,12 @@ function NavItems({ onNavigate }: { onNavigate?: () => void }) {
   const alerts = useAdminAlerts({ onlyUnread: true, limit: 1 });
   const unread = alerts.unread;
   const inventory = useAdminInventory({
-    productId: 'ia-cuenta-muse-incluido',
     limit: 1,
     enabled: isAdmin,
   });
-  const availableStock = inventory.data?.kpis.available ?? null;
+  const activeAccounts = inventory.data
+    ? inventory.data.kpis.available + inventory.data.kpis.inUse
+    : null;
 
   return (
     <ul className="space-y-1">
@@ -98,14 +99,12 @@ function NavItems({ onNavigate }: { onNavigate?: () => void }) {
                   {badge > 99 ? '99+' : badge}
                 </span>
               )}
-              {isInventoryItem && availableStock !== null && (
+              {isInventoryItem && activeAccounts !== null && (
                 <span
-                  className={cn(
-                    'rounded-full px-1.5 py-0.5 text-[10px] font-bold text-white tabular',
-                    availableStock > 0 ? 'bg-emerald-600' : 'bg-neon-red'
-                  )}
+                  title={`${inventory.data?.kpis.available ?? 0} disponibles · ${inventory.data?.kpis.inUse ?? 0} en uso`}
+                  className="rounded-full border border-base-600 bg-base-700 px-1.5 py-0.5 text-[10px] font-semibold text-slate-200 tabular"
                 >
-                  {availableStock}
+                  {activeAccounts}
                 </span>
               )}
             </NavLink>

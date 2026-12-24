@@ -1,14 +1,14 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const path = require('node:path');
 const { Timestamp } = require('firebase-admin/firestore');
 
 // ---------------------------------------------------------------------------
-// In-memory Firestore mock supporting tx.get(query), batch, orderBy, limit
+// In-memory Firestore mock supporting batch, where, get, set, update, delete
 // ---------------------------------------------------------------------------
 const store = new Map();
 let autoIdCounter = 0;
-let txChain = Promise.resolve();
 
 function clone(value) {
   if (value === null || value === undefined) return value;
@@ -28,21 +28,7 @@ function deepMerge(target, source) {
   const out = clone(target || {});
   for (const [key, value] of Object.entries(source || {})) {
     if (value === undefined) continue;
-    if (
-      value &&
-      typeof value === 'object' &&
-      !Array.isArray(value) &&
-      !(value instanceof Timestamp) &&
-      typeof value.toMillis !== 'function' &&
-      out[key] &&
-      typeof out[key] === 'object' &&
-      !Array.isArray(out[key]) &&
-      !(out[key] instanceof Timestamp)
-    ) {
-      out[key] = deepMerge(out[key], value);
-    } else {
-      out[key] = clone(value);
-    }
+    out[key] = clone(value);
   }
   return out;
 }
@@ -51,25 +37,19 @@ function getByPath(obj, fieldPath) {
   return fieldPath.split('.').reduce((acc, part) => (acc ? acc[part] : undefined), obj);
 }
 
-function toComparable(val) {
-  if (val && typeof val.toMillis === 'function') return val.toMillis();
-  return val;
-}
-
 function makeSnap(docPath) {
   const id = docPath.split('/').pop();
   if (!store.has(docPath)) {
-    return { id, exists: false, ref: makeDocRef(docPath), data: () => undefined, get: () => undefined };
+    return { id, exists: false, ref: makeDocRef(docPath), data: () => undefined };
   }
   const raw = store.get(docPath);
-  return { id, exists: true, ref: makeDocRef(docPath), data: () => clone(raw), get: (f) => getByPath(raw, f) };
+  return { id, exists: true, ref: makeDocRef(docPath), data: () => clone(raw) };
 }
 
 function makeDocRef(docPath) {
   return {
     id: docPath.split('/').pop(),
     path: docPath,
-    firestore: mockDb,
     get: async () => makeSnap(docPath),
     set: async (data, options) => {
       const existing = store.get(docPath);
@@ -80,22 +60,23 @@ function makeDocRef(docPath) {
       if (!existing) throw new Error(`Document does not exist: ${docPath}`);
       store.set(docPath, deepMerge(existing, data));
     },
-    delete: async () => store.delete(docPath),
+    delete: async () => {
+      store.delete(docPath);
+    },
   };
 }
 
-function makeQuery(colPath, filters = [], sorts = [], limitCount = null) {
+function makeQuery(colPath, filters = []) {
   const exec = async () => {
     const prefix = `${colPath}/`;
-    let docs = [];
+    const docs = [];
     for (const [k, v] of store.entries()) {
       if (!k.startsWith(prefix)) continue;
       const rest = k.slice(prefix.length);
       if (rest.includes('/')) continue;
       const matches = filters.every(({ field, op, value }) => {
         const docVal = getByPath(v, field);
-        if (op === '==') return toComparable(docVal) === toComparable(value);
-        if (op === 'in') return Array.isArray(value) && value.includes(docVal);
+        if (op === '==') return docVal === value;
         return false;
       });
       if (matches) {
@@ -104,27 +85,13 @@ function makeQuery(colPath, filters = [], sorts = [], limitCount = null) {
           exists: true,
           ref: makeDocRef(k),
           data: () => clone(v),
-          get: (f) => getByPath(v, f),
         });
       }
     }
-    for (const { field, dir } of sorts) {
-      docs.sort((a, b) => {
-        const av = toComparable(getByPath(a.data(), field)) ?? 0;
-        const bv = toComparable(getByPath(b.data(), field)) ?? 0;
-        return dir === 'desc' ? bv - av : av - bv;
-      });
-    }
-    if (limitCount !== null) docs = docs.slice(0, limitCount);
     return { empty: docs.length === 0, size: docs.length, docs };
   };
   return {
-    _isQuery: true,
-    _exec: exec,
-    where: (field, op, value) => makeQuery(colPath, [...filters, { field, op, value }], sorts, limitCount),
-    orderBy: (field, dir = 'asc') => makeQuery(colPath, filters, [...sorts, { field, dir }], limitCount),
-    limit: (n) => makeQuery(colPath, filters, sorts, n),
-    count: () => ({ get: async () => ({ data: () => ({ count: 0 }) }) }),
+    where: (field, op, value) => makeQuery(colPath, [...filters, { field, op, value }]),
     get: exec,
   };
 }
@@ -132,7 +99,6 @@ function makeQuery(colPath, filters = [], sorts = [], limitCount = null) {
 function makeCollectionRef(colPath) {
   return {
     ...makeQuery(colPath),
-    firestore: mockDb,
     doc: (id) => makeDocRef(`${colPath}/${id || `auto_${++autoIdCounter}`}`),
   };
 }
@@ -150,340 +116,211 @@ const mockDb = {
       },
     };
   },
-  runTransaction: (fn) => {
-    const run = txChain.then(async () => {
-      let hasWritten = false;
-      const stagedWrites = [];
-      const tx = {
-        get: async (refOrQuery) => {
-          if (hasWritten) throw new Error('Reads must precede writes in transaction.');
-          if (refOrQuery && refOrQuery._isQuery) return refOrQuery._exec();
-          return makeSnap(refOrQuery.path);
-        },
-        set: (ref, data, options) => {
-          hasWritten = true;
-          stagedWrites.push(() => ref.set(data, options));
-        },
-        update: (ref, data) => {
-          hasWritten = true;
-          stagedWrites.push(() => ref.update(data));
-        },
-        create: (ref, data) => {
-          hasWritten = true;
-          stagedWrites.push(() => {
-            if (store.has(ref.path)) throw new Error('Document already exists');
-            return ref.set(data);
-          });
-        },
-      };
-      const result = await fn(tx);
-      for (const apply of stagedWrites) await apply();
-      return result;
-    });
-    txChain = run.catch(() => {});
-    return run;
-  },
 };
 
-const stubModule = (relPath, exportsObj) => {
-  const full = path.resolve(__dirname, relPath);
-  require.cache[full] = { id: full, filename: full, loaded: true, exports: exportsObj };
-};
-
-let adminAlertsSent = [];
-let prepareManualCalls = [];
+function stubModule(relPath, exportsObj) {
+  const resolved = require.resolve(path.resolve(__dirname, relPath));
+  require.cache[resolved] = { id: resolved, filename: resolved, loaded: true, exports: exportsObj };
+}
 
 stubModule('../lib/config/firebase.js', {
   db: mockDb,
-  auth: {},
-  COLLECTIONS: {
-    orders: 'orders',
-    users: 'users',
-    config: 'config',
-    paymentRefs: 'paymentRefs',
-    auditLogs: 'auditLogs',
-    adminAlerts: 'adminAlerts',
-    stats: 'stats',
-    bankLedger: 'bankLedger',
-    accountInventory: 'accountInventory',
-  },
-  CONFIG_DOC_ID: 'app',
-  orders: () => mockDb.collection('orders'),
-  users: () => mockDb.collection('users'),
-  games: () => mockDb.collection('games'),
-  products: () => mockDb.collection('products'),
-  paymentRefs: () => mockDb.collection('paymentRefs'),
-  playerIdCache: () => mockDb.collection('playerIdCache'),
-  steamGifterConfigDoc: () => mockDb.collection('privateConfig').doc('steamGifter'),
-  configDoc: () => mockDb.collection('config').doc('app'),
-  auditLogs: () => mockDb.collection('auditLogs'),
-  adminAlerts: () => mockDb.collection('adminAlerts'),
-  bankLedger: () => mockDb.collection('bankLedger'),
+  COLLECTIONS: { accountInventory: 'accountInventory' },
   accountInventory: () => mockDb.collection('accountInventory'),
   now: () => Timestamp.now(),
-  minutesFromNow: (m) => Timestamp.fromMillis(Date.now() + m * 60_000),
   Timestamp,
 });
 
-stubModule('../lib/services/adminAlerts.js', {
-  alert: async (payload) => {
-    adminAlertsSent.push(payload);
-  },
-});
-stubModule('../lib/services/notifications.js', { notify: async () => {} });
-stubModule('../lib/services/orderEvents.js', { addEvent: async () => {} });
-stubModule('../lib/services/orderEmails.js', { sendOrderEmail: async () => {} });
-stubModule('../lib/services/dispatch.js', {
-  buildCallPlan: () => [],
-  dispatchOrder: async () => {
-    throw new Error('NO debe llamar dispatchOrder');
-  },
-  prepareManualOrder: async (orderId) => {
-    prepareManualCalls.push(orderId);
-    await makeDocRef(`orders/${orderId}`).set({ status: 'awaiting_manual', whatsappUrl: 'https://wa.me/584122686326?text=fallback' }, { merge: true });
-    return { status: 'awaiting_manual', calls: [], allSucceeded: true, message: 'ok' };
-  },
-});
-stubModule('../lib/services/bankLedger.js', {
-  recordInflow: async () => {},
-  buildInflowEntryId: () => 'inflow_1',
-  recordInflowInTx: async () => {},
-  recordInflowSafely: async () => {},
-  normalizeLedgerBankRef: (r) => r,
-  buildBankLedgerEntryId: (r) => r,
-});
-stubModule('../lib/services/pabilo.js', {
-  verifyPayment: async (input) => ({
-    found: true,
-    isNew: true,
-    reportedAmount: input.amountBs,
-    amountVerifiedByProvider: true,
-    reportedDate: '2026-12-24',
-    message: 'OK',
-    raw: { is_new: true, amount: input.amountBs, id: `pab_${input.reference}`, bank_reference: input.reference },
-    httpStatus: 200,
-  }),
-});
-stubModule('../lib/services/settings.js', {
-  getConfig: async () => ({
-    rate: { value: 1000 },
-    pricing: { roundToBs: 0 },
-    bank: { code: '0102', name: 'BDV', documentId: 'V123', phone: '04122686326' },
-    transfer: { enabled: false },
-    binancePay: { enabled: true },
-    whatsapp: { adminNumber: '584122686326', supportNumber: '584122686326' },
-    features: { manualProductsEnabled: true, couponsEnabled: false, creatorsEnabled: false, maintenanceMode: false },
-    checkout: { orderExpiryMinutes: 30, maxOpenOrdersPerUser: 5, maxVerifyAttempts: 5, amountToleranceBs: 1, referenceMinLength: 4, referenceMaxLength: 20, walletEnabled: false, cancelCooldownMinutes: 0 },
-  }),
-});
-stubModule('../lib/services/users.js', {
-  assertNotBanned: () => {},
-  assertEmailVerified: async () => {},
-  ensureProfile: async () => ({ tier: 'bronze', displayName: 'Test', email: 'cliente@test.com' }),
-  getProfile: async () => ({ tier: 'bronze', displayName: 'Test', email: 'cliente@test.com' }),
-  tierDiscountPercent: async () => 0,
-  moveWallet: async () => {},
-  readWalletInTx: async () => ({ userSnap: { exists: false, data: () => ({}) }, movementSnap: { exists: false } }),
-  writeWalletInTx: () => {},
-  registerCreatedOrder: async () => {},
-  registerCompletedPurchase: async () => {},
-});
-stubModule('../lib/services/centralOne.js', {
-  productUsesCentralOne: () => false,
-  getLiveCatalogStockMap: async () => null,
-  resolveProductLiveAvailability: () => ({ checked: false, available: true, stock: null }),
-  buildCacheKey: () => 'cache',
-});
-stubModule('../lib/services/coupons.js', { consume: async () => {} });
-stubModule('../lib/services/audit.js', { record: async () => {}, ACTIONS: { ORDER_CREATED: 'order.created', ORDER_PAYMENT_VERIFIED: 'order.payment_verified' } });
-stubModule('../lib/services/creators.js', { resolveForPurchase: async () => null });
-stubModule('../lib/services/stats.js', { trackEvent: async () => {} });
-
 const inv = require('../lib/services/accountInventory.js');
-const ordersService = require('../lib/services/orders.js');
-
-const TEST_USER = { uid: 'u1', email: 'cliente@test.com', displayName: 'Cliente', photoURL: null, isStaff: false, isAdmin: false };
-const TEST_PROFILE = { tier: 'bronze', displayName: 'Cliente', email: 'cliente@test.com', photoURL: null };
-const MUSE_GAME = {
-  id: 'ia-muse',
-  name: 'Muse',
-  shortName: 'Muse',
-  apiGameId: 'manual-ia-muse',
-  apiGameType: 'manual',
-  provider: 'manual',
-  providerFamily: 'ia',
-  requiresPlayerData: true,
-  manual: true,
-  active: true,
-  validatesPlayerId: false,
-  playerIdLabel: 'Correo destino',
-  playerIdPattern: '^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$',
-  playerIdHelp: 'Ingresa un correo electrónico válido.',
-  playerFields: [{ key: 'deliveryEmail', label: 'Correo', pattern: '^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$', help: 'Inválido', placeholder: '', type: 'email', providerField: 'player_id', required: true, sensitive: false }],
-};
-const MUSE_INCLUDED = { id: 'ia-cuenta-muse-incluido', gameId: 'ia-muse', sku: 'IA-MUSE-INCLUDED', name: 'Cuenta Muse (Con correo incluido)', description: '', fulfillment: 'manual', manualFlow: 'whatsapp', provider: 'manual', kind: 'special', amount: 1, bonus: 0, costUsd: 0, priceUsd: 2.5, calls: [], active: true, stock: null, priceLocked: true, requiresDeliveryEmail: false };
-const MUSE_OWN = { id: 'ia-cuenta-muse', gameId: 'ia-muse', sku: 'IA-MUSE-EMAIL', name: 'Cuenta Muse (A tu correo)', description: '', fulfillment: 'manual', manualFlow: 'whatsapp', provider: 'manual', kind: 'special', amount: 1, bonus: 0, costUsd: 0, priceUsd: 3.0, calls: [], active: true, stock: null, priceLocked: true, requiresDeliveryEmail: true };
 
 test.beforeEach(() => {
   store.clear();
-  adminAlertsSent = [];
-  prepareManualCalls = [];
-  store.set('games/ia-muse', clone(MUSE_GAME));
-  store.set('products/ia-cuenta-muse-incluido', clone(MUSE_INCLUDED));
-  store.set('products/ia-cuenta-muse', clone(MUSE_OWN));
+  autoIdCounter = 0;
 });
 
-test('1) Entrega instantánea FIFO con 2 cuentas disponibles: entrega 1, deja 1 disponible y marca completed', async () => {
-  store.set('accountInventory/acc_old', {
-    productId: 'ia-cuenta-muse-incluido',
-    serviceName: 'Muse IA',
-    email: 'primera@muse.com',
-    password: 'pw1',
-    emailPassword: 'epw1',
-    notes: '1B tokens',
-    status: 'available',
-    orderId: null,
-    orderCode: null,
-    deliveredAt: null,
-    createdAt: Timestamp.fromMillis(1000),
-    updatedAt: Timestamp.fromMillis(1000),
-    createdBy: 'admin',
-  });
-  store.set('accountInventory/acc_new', {
-    productId: 'ia-cuenta-muse-incluido',
-    serviceName: 'Muse IA',
-    email: 'segunda@muse.com',
-    password: 'pw2',
-    emailPassword: null,
-    notes: null,
-    status: 'available',
-    orderId: null,
-    orderCode: null,
-    deliveredAt: null,
-    createdAt: Timestamp.fromMillis(2000),
-    updatedAt: Timestamp.fromMillis(2000),
-    createdBy: 'admin',
-  });
-
-  const order = await ordersService.createOrder(TEST_USER, TEST_PROFILE, {
-    gameId: 'ia-muse',
-    productId: 'ia-cuenta-muse-incluido',
-    playerFields: {},
-    quantity: 1,
-    ip: '127.0.0.1',
-    userAgent: 'test',
-  });
-
-  const res = await ordersService.verifyPayment(TEST_USER, order.id, '00123456789', '127.0.0.1');
-  assert.equal(res.verified, true);
-  assert.equal(res.order.status, 'completed');
-  assert.equal(res.order.fulfillment, 'instant_inventory');
-  assert.equal(res.order.deliveredAccount.email, 'primera@muse.com');
-  assert.equal(res.order.deliveredAccount.password, 'pw1');
-  assert.equal(res.order.deliveredAccount.emailPassword, 'epw1');
-  assert.equal(res.handoff, null, 'NO debe disparar handoff WhatsApp en entrega instantánea');
-  assert.equal(store.get('accountInventory/acc_old').status, 'delivered');
-  assert.equal(store.get('accountInventory/acc_old').orderCode, order.code);
-  assert.equal(store.get('accountInventory/acc_new').status, 'available');
-});
-
-test('2) Idempotencia y concurrencia: reintento devuelve misma cuenta y 2 órdenes nunca comparten doc', async () => {
-  store.set('accountInventory/acc_1', {
-    productId: 'ia-cuenta-muse-incluido', serviceName: 'Muse IA', email: 'uno@muse.com', password: 'p1', emailPassword: null, notes: null,
-    status: 'available', orderId: null, orderCode: null, deliveredAt: null, createdAt: Timestamp.fromMillis(1000), updatedAt: Timestamp.fromMillis(1000), createdBy: 'admin',
-  });
-  store.set('accountInventory/acc_2', {
-    productId: 'ia-cuenta-muse-incluido', serviceName: 'Muse IA', email: 'dos@muse.com', password: 'p2', emailPassword: null, notes: null,
-    status: 'available', orderId: null, orderCode: null, deliveredAt: null, createdAt: Timestamp.fromMillis(2000), updatedAt: Timestamp.fromMillis(2000), createdBy: 'admin',
-  });
-
-  const o1 = await ordersService.createOrder(TEST_USER, TEST_PROFILE, { gameId: 'ia-muse', productId: 'ia-cuenta-muse-incluido', playerFields: {}, quantity: 1, ip: '127.0.0.1', userAgent: 'test' });
-  const o2 = await ordersService.createOrder(TEST_USER, TEST_PROFILE, { gameId: 'ia-muse', productId: 'ia-cuenta-muse-incluido', playerFields: {}, quantity: 1, ip: '127.0.0.1', userAgent: 'test' });
-
-  const [r1, r2] = await Promise.all([
-    inv.claimAndDeliverAccount(o1.id),
-    inv.claimAndDeliverAccount(o2.id),
-  ]);
-  assert.notEqual(r1.account.email, r2.account.email);
-
-  const retry = await inv.claimAndDeliverAccount(o1.id);
-  assert.equal(retry.alreadyDelivered, true);
-  assert.equal(retry.account.email, r1.account.email);
-});
-
-test('3) Stock en 0: cae limpiamente a awaiting_manual con WhatsApp y alerta crítica', async () => {
-  const order = await ordersService.createOrder(TEST_USER, TEST_PROFILE, {
-    gameId: 'ia-muse',
-    productId: 'ia-cuenta-muse-incluido',
-    playerFields: {},
-    quantity: 1,
-    ip: '127.0.0.1',
-    userAgent: 'test',
-  });
-
-  const res = await ordersService.verifyPayment(TEST_USER, order.id, '00999888777', '127.0.0.1');
-  assert.equal(res.verified, true);
-  assert.equal(res.order.status, 'awaiting_manual');
-  assert.deepEqual(prepareManualCalls, [order.id]);
-  assert.ok(adminAlertsSent.some((a) => a.severity === 'critical' && /Stock agotado/i.test(a.title)));
-});
-
-test('4) Muse A tu correo ($3.00): sigue en awaiting_manual sin tocar accountInventory', async () => {
-  store.set('accountInventory/acc_keep', {
-    productId: 'ia-cuenta-muse-incluido', serviceName: 'Muse IA', email: 'keep@muse.com', password: 'pk', emailPassword: null, notes: null,
-    status: 'available', orderId: null, orderCode: null, deliveredAt: null, createdAt: Timestamp.fromMillis(1000), updatedAt: Timestamp.fromMillis(1000), createdBy: 'admin',
-  });
-
-  const order = await ordersService.createOrder(TEST_USER, TEST_PROFILE, {
-    gameId: 'ia-muse',
-    productId: 'ia-cuenta-muse',
-    playerFields: { deliveryEmail: 'cliente@gmail.com' },
-    deliveryEmail: 'cliente@gmail.com',
-    quantity: 1,
-    ip: '127.0.0.1',
-    userAgent: 'test',
-  });
-
-  const res = await ordersService.verifyPayment(TEST_USER, order.id, '00444555666', '127.0.0.1');
-  assert.equal(res.order.status, 'awaiting_manual');
-  assert.equal(store.get('accountInventory/acc_keep').status, 'available');
-  assert.deepEqual(prepareManualCalls, [order.id]);
-});
-
-test('5) Carga masiva admin rechaza duplicados y bloquea borrado de cuentas delivered', async () => {
+test('1) Permite guardar el mismo correo en servicios distintos y bloquea duplicado exacto (servicio + correo)', async () => {
   const first = await inv.createInventoryAccounts({
+    serviceName: 'Muse IA',
+    email: 'Layan@Correo.com',
+    password: 'ClaveMuse1',
+    assignedTo: 'Mía',
+    notes: '1B tokens',
+    items: [
+      {
+        email: 'Layan@Correo.com',
+        password: 'ClaveMuse1',
+        assignedTo: 'Mía',
+        notes: '1B tokens',
+      },
+    ],
+    createdBy: 'admin@test.com',
+  });
+  assert.equal(first.createdCount, 1);
+  assert.equal(first.created[0].email, 'layan@correo.com');
+  assert.equal(first.created[0].serviceName, 'Muse IA');
+  assert.equal(first.created[0].assignedTo, 'Mía');
+  assert.equal(first.created[0].status, 'available');
+
+  // Mismo correo en Netflix SÍ debe permitirse
+  const netflix = await inv.createInventoryAccounts({
+    serviceName: 'Netflix',
+    items: [{ email: 'layan@correo.com', password: 'ClaveNetflix1', status: 'in_use' }],
+    createdBy: 'admin@test.com',
+  });
+  assert.equal(netflix.createdCount, 1);
+  assert.equal(netflix.created[0].serviceName, 'Netflix');
+  assert.equal(netflix.created[0].status, 'in_use');
+
+  // Mismo correo en "muse ia" (case-insensitive) debe bloquearse como duplicado
+  const dup = await inv.createInventoryAccounts({
+    serviceName: 'muse ia',
+    items: [{ email: 'LAYAN@correo.com', password: 'OtraClave' }],
+    createdBy: 'admin@test.com',
+  });
+  assert.equal(dup.createdCount, 0);
+  assert.equal(dup.skippedDuplicates.length, 1);
+
+  // Si se marca disabled la primera, vuelve a permitirse
+  await inv.updateInventoryAccount(first.created[0].id, { status: 'disabled' });
+  const afterDisabled = await inv.createInventoryAccounts({
+    serviceName: 'Muse IA',
+    items: [{ email: 'layan@correo.com', password: 'NuevaClaveMuse' }],
+    createdBy: 'admin@test.com',
+  });
+  assert.equal(afterDisabled.createdCount, 1);
+});
+
+test('2) Carga masiva multiservicio soporta :, | y , con clave de correo y notas', async () => {
+  const res = await inv.createInventoryAccounts({
+    serviceName: 'Disney+',
+    assignedTo: 'Stock libre',
+    notes: 'Renovar día 15',
     rawText: [
-      'A@muse.com:Clave1:Buzon1',
-      'a@muse.com:OtraClave',
-      'b@muse.com|Clave2',
-      'correo-malo:Clave3',
+      '# comentario ignorado',
+      'a@correo.com:Clave1:CorreoClave1',
+      'a@correo.com:DuplicadoEnLote',
+      'b@correo.com|Clave2',
+      'c@correo.com,Clave3,CorreoClave3,PIN 4455',
+      'sin-arroba:ClaveMal',
+      'sinclave@correo.com:',
     ].join('\n'),
     createdBy: 'admin@test.com',
   });
-  assert.equal(first.createdCount, 2);
-  assert.equal(first.skippedDuplicates.length, 1);
-  assert.equal(first.invalid.length, 1);
 
-  const second = await inv.createInventoryAccounts({
-    rawText: 'a@muse.com:ClaveNueva\nc@muse.com,Clave4',
+  assert.equal(res.createdCount, 3);
+  assert.equal(res.skippedDuplicates.length, 1);
+  assert.equal(res.invalid.length, 2);
+
+  const c = res.created.find((x) => x.email === 'c@correo.com');
+  assert.equal(c.serviceName, 'Disney+');
+  assert.equal(c.emailPassword, 'CorreoClave3');
+  assert.equal(c.assignedTo, 'Stock libre');
+  assert.equal(c.notes, 'PIN 4455');
+});
+
+test('3) Compatibilidad histórica: sin serviceName -> Muse IA, delivered -> in_use, edición y borrado libres', async () => {
+  const ts = Timestamp.fromMillis(Date.now() - 10_000);
+  await makeDocRef('accountInventory/legacy_1').set({
+    productId: 'ia-cuenta-muse-incluido',
+    email: 'vieja@muse.com',
+    password: 'OldPass',
+    emailPassword: 'OldMailPass',
+    notes: 'Entregada antes',
+    status: 'delivered',
+    orderId: 'ord_1',
+    orderCode: 'RF-LEGACY',
+    deliveredAt: ts,
+    createdAt: ts,
+    updatedAt: ts,
     createdBy: 'admin@test.com',
   });
-  assert.equal(second.createdCount, 1);
-  assert.equal(second.skippedDuplicates.length, 1);
 
-  const deliveredId = first.created[0].id;
-  await makeDocRef(`accountInventory/${deliveredId}`).update({ status: 'delivered' });
+  const listed = await inv.listInventory({});
+  assert.equal(listed.items.length, 1);
+  assert.equal(listed.items[0].serviceName, 'Muse IA');
+  assert.equal(listed.items[0].status, 'in_use');
+  assert.equal(listed.items[0].wasDelivered, true);
+  assert.equal(listed.items[0].orderCode, 'RF-LEGACY');
+  assert.deepEqual(listed.kpis, { total: 1, available: 0, inUse: 1, disabled: 0 });
 
-  await assert.rejects(
-    () => inv.deleteInventoryAccount(deliveredId),
-    /ya entregada/i
+  // Edición libre de todos los campos incluso en registro histórico delivered
+  const updated = await inv.updateInventoryAccount('legacy_1', {
+    serviceName: 'HBO Max',
+    email: 'renovada@hbo.com',
+    password: 'NewPass',
+    emailPassword: null,
+    assignedTo: 'Cliente VIP',
+    notes: 'Perfil 2',
+    status: 'available',
+  });
+  assert.equal(updated.serviceName, 'HBO Max');
+  assert.equal(updated.email, 'renovada@hbo.com');
+  assert.equal(updated.password, 'NewPass');
+  assert.equal(updated.emailPassword, null);
+  assert.equal(updated.assignedTo, 'Cliente VIP');
+  assert.equal(updated.notes, 'Perfil 2');
+  assert.equal(updated.status, 'available');
+
+  // Borrado libre
+  await inv.deleteInventoryAccount('legacy_1');
+  assert.equal(store.has('accountInventory/legacy_1'), false);
+});
+
+test('4) Filtros por serviceName, status y búsqueda q devuelven KPIs globales y servicios', async () => {
+  await inv.createInventoryAccounts({
+    serviceName: 'Netflix',
+    items: [
+      { email: 'n1@mail.com', password: 'p1', assignedTo: 'Mía', notes: 'Perfil principal', status: 'in_use' },
+      { email: 'n2@mail.com', password: 'p2', assignedTo: 'Stock libre', notes: 'PIN 1234', status: 'available' },
+    ],
+    createdBy: 'admin@test.com',
+  });
+  await inv.createInventoryAccounts({
+    serviceName: 'Muse IA',
+    items: [{ email: 'm1@mail.com', password: 'p3', notes: '1B tokens', status: 'disabled' }],
+    createdBy: 'admin@test.com',
+  });
+
+  const bySvc = await inv.listInventory({ serviceName: 'netflix' });
+  assert.equal(bySvc.items.length, 2);
+  assert.deepEqual(bySvc.kpis, { total: 3, available: 1, inUse: 1, disabled: 1 });
+  assert.deepEqual(bySvc.services, ['Muse IA', 'Netflix']);
+
+  const byQ = await inv.listInventory({ q: 'principal' });
+  assert.equal(byQ.items.length, 1);
+  assert.equal(byQ.items[0].email, 'n1@mail.com');
+
+  const byAssigned = await inv.listInventory({ q: 'mía' });
+  assert.equal(byAssigned.items.length, 1);
+  assert.equal(byAssigned.items[0].email, 'n1@mail.com');
+
+  const byStatus = await inv.listInventory({ status: 'in_use' });
+  assert.equal(byStatus.items.length, 1);
+  assert.equal(byStatus.items[0].email, 'n1@mail.com');
+});
+
+test('5) Desconexión total: orders.ts no entrega cuentas ni public.routes.ts expone availableStock', () => {
+  const ordersSrc = fs.readFileSync(path.resolve(__dirname, '../src/services/orders.ts'), 'utf8');
+  const publicSrc = fs.readFileSync(path.resolve(__dirname, '../src/routes/public.routes.ts'), 'utf8');
+  const invSrc = fs.readFileSync(path.resolve(__dirname, '../src/services/accountInventory.ts'), 'utf8');
+  const pkgCardSrc = fs.readFileSync(
+    path.resolve(__dirname, '../../web/src/features/catalog/PackageCard.tsx'),
+    'utf8'
   );
-  await assert.rejects(
-    () => inv.updateInventoryAccount(deliveredId, { password: 'hack' }),
-    /ya fue entregada/i
-  );
+  const rulesSrc = fs.readFileSync(path.resolve(__dirname, '../../firestore.rules'), 'utf8');
 
-  // Disponible sí se puede eliminar
-  await inv.deleteInventoryAccount(first.created[1].id);
-  assert.equal(store.has(`accountInventory/${first.created[1].id}`), false);
+  assert.doesNotMatch(ordersSrc, /claimAndDeliverAccount/);
+  assert.doesNotMatch(ordersSrc, /alertOutOfStockMuse/);
+  assert.doesNotMatch(ordersSrc, /accountInventory/);
+
+  assert.doesNotMatch(publicSrc, /accountInventory/);
+  assert.doesNotMatch(publicSrc, /availableStock/);
+
+  assert.doesNotMatch(invSrc, /claimAndDeliverAccount/);
+  assert.doesNotMatch(invSrc, /alertOutOfStockMuse/);
+
+  assert.doesNotMatch(pkgCardSrc, /availableStock/);
+  assert.doesNotMatch(pkgCardSrc, /Instantánea/);
+
+  assert.match(rulesSrc, /match \/accountInventory\/\{docId\}\s*\{\s*allow read, write: if false;\s*\}/);
 });

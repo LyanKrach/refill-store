@@ -56,7 +56,6 @@ import { addEvent } from './orderEvents';
 import { getConfig } from './settings';
 import { isEffectiveMaintenanceActive } from '../lib/maintenance';
 import * as bankLedgerService from './bankLedger';
-import * as accountInventory from './accountInventory';
 import { buildManualHandoff, buildManualOrderUrl } from './whatsapp';
 import { buildCallPlan } from './dispatch';
 import { isGuestWhatsappOrder } from '../lib/phone';
@@ -2578,12 +2577,6 @@ export async function verifyPayment(
       message: '¡Recarga de saldo acreditada en tu billetera!',
       status: 'completed',
     });
-  } else if (accountInventory.isInstantInventoryProduct(order.productId)) {
-    const invOutcome = await accountInventory.claimAndDeliverAccount(orderId);
-    if (invOutcome.outOfStock) {
-      await dispatchService.prepareManualOrder(orderId);
-      await accountInventory.alertOutOfStockMuse(order);
-    }
   } else if (order.fulfillment === 'auto') {
     await dispatchService.dispatchOrder(orderId);
   } else {

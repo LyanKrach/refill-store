@@ -466,7 +466,17 @@ test.beforeEach(() => {
   store.set('products/streaming-netflix-completa', clone(STREAMING_PRODUCT));
 });
 
-test('1) Muse Con correo incluido ($2.50): pasa sin deliveryEmail ni playerId y queda awaiting_manual', async () => {
+test('1) Muse Con correo incluido ($2.50): pasa sin deliveryEmail ni playerId y queda awaiting_manual (sin tocar accountInventory)', async () => {
+  await makeDocRef('accountInventory/personal_vault_1').set({
+    productId: 'ia-cuenta-muse-incluido',
+    serviceName: 'Muse IA',
+    email: 'boveda@personal.com',
+    password: 'SecretPassword',
+    status: 'available',
+    createdAt: Timestamp.now(),
+    updatedAt: Timestamp.now(),
+  });
+
   const order = await ordersService.createOrder(
     TEST_USER,
     TEST_PROFILE,
@@ -507,6 +517,11 @@ test('1) Muse Con correo incluido ($2.50): pasa sin deliveryEmail ni playerId y 
   assert.doesNotMatch(result.handoff.message, /Correo destino:/);
   assert.match(result.handoff.message, /Producto: Cuenta Muse \(Con correo incluido\)/);
   assert.match(result.handoff.message, /Validado automáticamente ✅/);
+
+  // La cuenta en la bóveda personal sigue intacta y jamás se entregó al cliente.
+  const vaultAfter = makeSnap('accountInventory/personal_vault_1').data();
+  assert.equal(vaultAfter.status, 'available');
+  assert.equal(result.order.deliveredAccount ?? null, null);
 });
 
 test('2) Muse A tu correo ($3.00): rechaza si falta deliveryEmail y pasa con correo válido', async () => {

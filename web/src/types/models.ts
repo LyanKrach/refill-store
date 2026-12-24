@@ -114,17 +114,19 @@ export type PaymentMethod = 'pagomovil_bdv' | 'transfer' | 'binance_pay' | 'wall
 
 export type FulfillmentType = 'auto' | 'manual' | 'instant_inventory';
 
-export type AccountInventoryStatus = 'available' | 'delivered' | 'disabled';
+export type AccountInventoryStatus = 'available' | 'in_use' | 'disabled' | 'delivered';
 
 export interface AccountInventoryItem {
   id: string;
-  productId: string;
+  productId?: string | null;
   serviceName: string;
   email: string;
   password: string;
   emailPassword: string | null;
+  assignedTo: string | null;
   notes: string | null;
   status: AccountInventoryStatus;
+  wasDelivered?: boolean;
   orderId: string | null;
   orderCode: string | null;
   deliveredAt: TimestampLike | null;

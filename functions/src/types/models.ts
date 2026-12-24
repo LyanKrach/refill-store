@@ -420,17 +420,20 @@ export interface ManualWhatsappHandoff {
   message: string;
 }
 
-export type AccountInventoryStatus = 'available' | 'delivered' | 'disabled';
+export type AccountInventoryStatus = 'available' | 'in_use' | 'disabled' | 'delivered';
 
 export interface AccountInventoryItem {
   id: string;
-  productId: string;
+  productId?: string | null;
   serviceName: string;
   email: string;
   password: string;
   emailPassword: string | null;
+  assignedTo: string | null;
   notes: string | null;
   status: AccountInventoryStatus;
+  /** True si el documento viene del estado histórico `'delivered'`. */
+  wasDelivered?: boolean;
   orderId: string | null;
   orderCode: string | null;
   deliveredAt: TimestampLike | null;

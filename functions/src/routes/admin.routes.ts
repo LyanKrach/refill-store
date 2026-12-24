@@ -3094,10 +3094,11 @@ adminRouter.put(
 );
 
 // ---------------------------------------------------------------------------
-// Inventario privado de cuentas instantáneas (ej. Muse IA)
+// Gestor personal de cuentas del administrador (privado, sin entrega automática)
 // ---------------------------------------------------------------------------
 
-const inventoryStatusSchema = z.enum(['available', 'delivered', 'disabled']);
+const inventoryStatusSchema = z.enum(['available', 'in_use', 'disabled', 'delivered']);
+const inventoryWritableStatusSchema = z.enum(['available', 'in_use', 'disabled']);
 
 adminRouter.get(
   '/inventory',
@@ -3107,9 +3108,11 @@ adminRouter.get(
       req,
       z.object({
         status: inventoryStatusSchema.optional(),
+        serviceName: z.string().trim().max(80).optional(),
         productId: z.string().trim().max(80).optional(),
+        q: z.string().trim().max(120).optional(),
         search: z.string().trim().max(120).optional(),
-        limit: z.coerce.number().int().min(1).max(200).default(100),
+        limit: z.coerce.number().int().min(1).max(500).default(200),
       })
     );
     const result = await accountInventoryService.listInventory(query);
@@ -3125,20 +3128,25 @@ adminRouter.post(
     const body = parseBody(
       req,
       z.object({
-        productId: z.string().trim().max(80).optional(),
+        productId: z.string().trim().max(80).optional().nullable(),
         serviceName: z.string().trim().max(80).optional(),
+        assignedTo: z.string().trim().max(100).optional().nullable(),
+        status: inventoryWritableStatusSchema.optional(),
         email: z.string().trim().max(160).optional(),
         password: z.string().trim().max(200).optional(),
         emailPassword: z.string().trim().max(200).optional().nullable(),
-        notes: z.string().trim().max(300).optional().nullable(),
+        notes: z.string().trim().max(500).optional().nullable(),
         rawText: z.string().max(50000).optional(),
         items: z
           .array(
             z.object({
+              serviceName: z.string().trim().max(80).optional(),
               email: z.string().trim().max(160),
               password: z.string().trim().max(200),
               emailPassword: z.string().trim().max(200).optional().nullable(),
-              notes: z.string().trim().max(300).optional().nullable(),
+              assignedTo: z.string().trim().max(100).optional().nullable(),
+              notes: z.string().trim().max(500).optional().nullable(),
+              status: inventoryWritableStatusSchema.optional(),
             })
           )
           .max(200)
@@ -3152,17 +3160,22 @@ adminRouter.post(
         : body.email && body.password
           ? [
               {
+                serviceName: body.serviceName,
                 email: body.email,
                 password: body.password,
                 emailPassword: body.emailPassword ?? null,
+                assignedTo: body.assignedTo ?? null,
                 notes: body.notes ?? null,
+                status: body.status,
               },
             ]
           : undefined;
 
     const result = await accountInventoryService.createInventoryAccounts({
-      productId: body.productId,
+      productId: body.productId ?? null,
       serviceName: body.serviceName,
+      assignedTo: body.assignedTo ?? null,
+      status: body.status,
       items,
       rawText: body.rawText,
       notes: body.notes ?? null,
@@ -3174,8 +3187,8 @@ adminRouter.post(
       actorUid: actor.uid,
       actorEmail: actor.email,
       targetType: 'accountInventory',
-      targetId: body.productId ?? accountInventoryService.INSTANT_INVENTORY_PRODUCT_ID,
-      summary: `Inventario actualizado: +${result.createdCount} cuenta(s), ${result.skippedDuplicates.length} duplicada(s), ${result.invalid.length} inválida(s).`,
+      targetId: accountInventoryService.normalizeServiceName(body.serviceName),
+      summary: `Mis Cuentas actualizado: +${result.createdCount} cuenta(s), ${result.skippedDuplicates.length} duplicada(s), ${result.invalid.length} inválida(s).`,
       ip: clientIp(req),
     });
 
@@ -3192,11 +3205,13 @@ adminRouter.patch(
     const body = parseBody(
       req,
       z.object({
+        serviceName: z.string().trim().max(80).optional(),
         email: z.string().trim().max(160).optional(),
         password: z.string().trim().max(200).optional(),
         emailPassword: z.string().trim().max(200).optional().nullable(),
-        notes: z.string().trim().max(300).optional().nullable(),
-        status: z.enum(['available', 'disabled']).optional(),
+        assignedTo: z.string().trim().max(100).optional().nullable(),
+        notes: z.string().trim().max(500).optional().nullable(),
+        status: inventoryWritableStatusSchema.optional(),
       })
     );
     const item = await accountInventoryService.updateInventoryAccount(id, body);
@@ -3206,7 +3221,7 @@ adminRouter.patch(
       actorEmail: actor.email,
       targetType: 'accountInventory',
       targetId: id,
-      summary: `Cuenta de inventario ${id} actualizada (${item.status}).`,
+      summary: `Cuenta personal ${id} (${item.serviceName}) actualizada (${item.status}).`,
       ip: clientIp(req),
     });
     ok(res, { item });
@@ -3226,7 +3241,7 @@ adminRouter.delete(
       actorEmail: actor.email,
       targetType: 'accountInventory',
       targetId: id,
-      summary: `Cuenta de inventario ${id} eliminada.`,
+      summary: `Cuenta personal ${id} eliminada.`,
       ip: clientIp(req),
     });
     ok(res, { deleted: true });

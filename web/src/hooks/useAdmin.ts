@@ -1198,33 +1198,34 @@ export function useDeleteBankWithdrawal() {
 // ---------------------------------------------------------------------------
 
 export interface InventoryKpis {
-  available: number;
-  deliveredTotal: number;
-  deliveredToday: number;
-  disabled: number;
   total: number;
+  available: number;
+  inUse: number;
+  disabled: number;
 }
 
 export function useAdminInventory(params: {
   status?: AccountInventoryStatus;
-  productId?: string;
-  search?: string;
+  serviceName?: string;
+  q?: string;
   limit?: number;
   enabled?: boolean;
 } = {}) {
   const query = new URLSearchParams();
   if (params.status) query.set('status', params.status);
-  if (params.productId) query.set('productId', params.productId);
-  if (params.search) query.set('search', params.search);
+  if (params.serviceName) query.set('serviceName', params.serviceName);
+  if (params.q) query.set('q', params.q);
   if (params.limit) query.set('limit', String(params.limit));
   const qs = query.toString();
 
   return useQuery({
     queryKey: QUERY_KEYS.adminInventory(qs || 'all'),
     queryFn: () =>
-      api.get<{ items: AccountInventoryItem[]; kpis: InventoryKpis }>(
-        `/admin/inventory${qs ? `?${qs}` : ''}`
-      ),
+      api.get<{
+        items: AccountInventoryItem[];
+        kpis: InventoryKpis;
+        services: string[];
+      }>(`/admin/inventory${qs ? `?${qs}` : ''}`),
     enabled: params.enabled !== false,
     staleTime: 15_000,
   });
@@ -1234,8 +1235,9 @@ export function useCreateInventoryAccounts() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input: {
-      productId?: string;
-      serviceName?: string;
+      serviceName: string;
+      assignedTo?: string | null;
+      status?: 'available' | 'in_use' | 'disabled';
       email?: string;
       password?: string;
       emailPassword?: string | null;
@@ -1245,7 +1247,7 @@ export function useCreateInventoryAccounts() {
       api.post<{
         createdCount: number;
         created: AccountInventoryItem[];
-        skippedDuplicates: Array<{ email: string; reason: string }>;
+        skippedDuplicates: Array<{ email: string; serviceName: string; reason: string }>;
         invalid: Array<{ line: string; reason: string }>;
       }>('/admin/inventory', input),
     onSuccess: () => {
@@ -1262,11 +1264,13 @@ export function useUpdateInventoryAccount() {
       ...patch
     }: {
       id: string;
+      serviceName?: string;
       email?: string;
       password?: string;
       emailPassword?: string | null;
+      assignedTo?: string | null;
       notes?: string | null;
-      status?: 'available' | 'disabled';
+      status?: 'available' | 'in_use' | 'disabled';
     }) => api.patch<{ item: AccountInventoryItem }>(`/admin/inventory/${id}`, patch),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['admin', 'inventory'] });
