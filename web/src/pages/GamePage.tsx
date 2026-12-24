@@ -1512,7 +1512,13 @@ export function GamePage() {
             />
           ) : (
             <AnimatePresence mode="popLayout">
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4">
+              <div
+                className={
+                  visible.length === 1
+                    ? 'grid grid-cols-1 gap-2.5 sm:max-w-sm'
+                    : 'grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4'
+                }
+              >
                 {visible.map((product, index) => {
                   const eligibility = isFreeFireGame
                     ? getLevelUpEligibility(product, verifiedProfileForInput)
