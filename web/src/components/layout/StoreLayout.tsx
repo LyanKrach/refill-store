@@ -6,6 +6,7 @@ import {
   Bell,
   FileText,
   Gamepad2,
+  Gift,
   HelpCircle,
   Home,
   Instagram,
@@ -15,7 +16,9 @@ import {
   Moon,
   Receipt,
   ShieldCheck,
+  Sparkles,
   Sun,
+  Tv,
   User as UserIcon,
   UserX,
   X,
@@ -260,7 +263,7 @@ function CategoryNav() {
 
   return (
     <nav
-      className="sticky top-14 z-30 border-b border-base-600/60 bg-base-900/90 backdrop-blur-lg"
+      className="sticky top-14 z-30 hidden border-b border-base-600/60 bg-base-900/90 backdrop-blur-lg md:block"
       aria-label="Catálogo"
     >
       <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-center gap-2 px-3 py-2 sm:flex-nowrap sm:justify-start sm:px-4">
@@ -955,89 +958,159 @@ function EmailVerificationBanner() {
   );
 }
 
-const MOBILE_APP_TAB_STORAGE_KEY = 'refill_mobile_app_tab_collapsed';
+const MOBILE_DOCK_ITEMS = [
+  { to: ROUTES.family('topup'), label: 'Juegos', icon: Gamepad2 },
+  { to: ROUTES.family('gift_card'), label: 'Gift cards', icon: Gift },
+  { to: ROUTES.family('streaming'), label: 'Streaming', icon: Tv },
+  { to: ROUTES.family('ia'), label: 'IA', icon: Sparkles },
+] as const;
 
-function MobileFloatingAppTab() {
+function MobileCategoryDock() {
   const location = useLocation();
-  const [collapsed, setCollapsed] = useState<boolean>(() => {
-    try {
-      const saved = window.sessionStorage.getItem(MOBILE_APP_TAB_STORAGE_KEY);
-      if (saved === '0') return false;
-      return true;
-    } catch {
-      return true;
-    }
-  });
+  const { isLight } = useTheme();
+  const [open, setOpen] = useState(false);
 
-  // No estorbar en checkout/pago, orden ni rutas administrativas.
+  // Cerrar automáticamente al cambiar de ruta.
+  useEffect(() => {
+    setOpen(false);
+  }, [location.pathname]);
+
+  // Cerrar con Escape cuando está abierto.
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open]);
+
+  // No estorbar en checkout/pago, orden, login ni rutas administrativas.
   const pathname = location.pathname;
   if (
     pathname.startsWith('/comprar') ||
     pathname.startsWith('/orden') ||
-    pathname.startsWith('/admin')
+    pathname.startsWith('/admin') ||
+    pathname.startsWith('/entrar')
   ) {
     return null;
   }
 
-  const updateCollapsed = (next: boolean) => {
-    setCollapsed(next);
-    try {
-      window.sessionStorage.setItem(MOBILE_APP_TAB_STORAGE_KEY, next ? '1' : '0');
-    } catch {
-      // Sin sessionStorage igual funciona en memoria para la vista actual.
-    }
-  };
+  const surfaceClass = isLight
+    ? 'border-neon-red/45 bg-white/95 text-slate-900 shadow-lg shadow-slate-900/15 backdrop-blur-md'
+    : 'border-neon-red/50 bg-[#0A0A0D]/95 text-white shadow-lg shadow-black/60 backdrop-blur-md';
+  const dividerClass = isLight ? 'border-slate-900/10' : 'border-white/10';
+  const chevronClass = isLight ? 'text-neon-red' : 'text-neon-crimson';
 
   return (
-    <div className="fixed bottom-[88px] left-0 z-40 md:hidden">
-      <AnimatePresence mode="wait" initial={false}>
-        {collapsed ? (
-          <motion.button
-            key="collapsed"
-            type="button"
-            initial={{ x: -24, opacity: 0 }}
-            animate={{ x: 0, opacity: 1 }}
-            exit={{ x: -24, opacity: 0 }}
-            transition={{ duration: 0.18, ease: 'easeOut' }}
-            onClick={() => updateCollapsed(false)}
-            aria-label="Mostrar botón de descargar app"
-            data-surface="dark"
-            className="flex h-11 w-6 items-center justify-center rounded-r-xl border border-l-0 border-neon-red/50 bg-[#0A0A0D]/95 text-white shadow-lg shadow-black/60 backdrop-blur-md transition active:scale-95"
-          >
-            <ChevronRight className="h-4 w-4 text-neon-crimson" aria-hidden />
-          </motion.button>
-        ) : (
-          <motion.div
-            key="expanded"
-            initial={{ x: -160, opacity: 0 }}
-            animate={{ x: 0, opacity: 1 }}
-            exit={{ x: -160, opacity: 0 }}
-            transition={{ duration: 0.2, ease: 'easeOut' }}
-            data-surface="dark"
-            className="flex items-stretch overflow-hidden rounded-r-2xl border border-l-0 border-neon-red/50 bg-[#0A0A0D]/95 text-white shadow-lg shadow-black/60 backdrop-blur-md"
-          >
-            <a
-              href={PLAY_STORE_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              title="Descargar app oficial en Google Play"
-              className="flex items-center gap-2 whitespace-nowrap py-2.5 pl-3 pr-2.5 text-xs font-bold text-white transition active:bg-white/10"
-            >
-              <GooglePlayIcon className="h-4 w-4 shrink-0" />
-              <span>Descargar App</span>
-            </a>
-            <button
+    <>
+      {open && (
+        <button
+          type="button"
+          aria-label="Cerrar categorías"
+          onClick={() => setOpen(false)}
+          className="fixed inset-0 z-40 cursor-default bg-transparent md:hidden"
+        />
+      )}
+
+      <div
+        className="fixed left-0 top-[68px] z-40 md:hidden"
+        style={{ top: 'calc(3.5rem + env(safe-area-inset-top, 0px) + 12px)' }}
+      >
+        <AnimatePresence mode="wait" initial={false}>
+          {!open ? (
+            <motion.button
+              key="collapsed"
               type="button"
-              onClick={() => updateCollapsed(true)}
-              aria-label="Ocultar botón de descargar app"
-              className="flex min-w-[36px] items-center justify-center border-l border-white/10 px-2 text-slate-300 transition hover:bg-white/10 hover:text-white active:bg-white/15"
+              initial={{ x: -24, opacity: 0 }}
+              animate={{ x: 0, opacity: 1 }}
+              exit={{ x: -24, opacity: 0 }}
+              transition={{ duration: 0.18, ease: 'easeOut' }}
+              onClick={() => setOpen(true)}
+              aria-label="Abrir categorías y descarga de la app"
+              aria-expanded={false}
+              data-surface={isLight ? undefined : 'dark'}
+              className={cn(
+                'flex h-12 w-7 items-center justify-center rounded-r-xl border border-l-0 transition active:scale-95',
+                surfaceClass
+              )}
             >
-              <ChevronLeft className="h-4 w-4" aria-hidden />
-            </button>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
+              <ChevronRight className={cn('h-4 w-4', chevronClass)} aria-hidden />
+            </motion.button>
+          ) : (
+            <motion.div
+              key="expanded"
+              initial={{ x: -180, opacity: 0 }}
+              animate={{ x: 0, opacity: 1 }}
+              exit={{ x: -180, opacity: 0 }}
+              transition={{ duration: 0.2, ease: 'easeOut' }}
+              data-surface={isLight ? undefined : 'dark'}
+              className={cn(
+                'flex w-[min(calc(100vw-16px),296px)] items-stretch overflow-hidden rounded-r-2xl border border-l-0',
+                surfaceClass
+              )}
+            >
+              <nav aria-label="Categorías y app" className="grid flex-1 grid-cols-2 gap-1.5 p-2">
+                {MOBILE_DOCK_ITEMS.map(({ to, label, icon: Icon }) => (
+                  <NavLink
+                    key={to}
+                    to={to}
+                    onClick={() => setOpen(false)}
+                    className={({ isActive }) =>
+                      cn(
+                        'flex min-w-0 items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-bold transition active:scale-[0.98]',
+                        isActive
+                          ? isLight
+                            ? 'border-neon-red bg-neon-red/12 text-red-700'
+                            : 'border-neon-red bg-neon-red/20 text-white'
+                          : isLight
+                            ? 'border-slate-200 bg-slate-50 text-slate-800 hover:border-neon-red/40'
+                            : 'border-white/10 bg-white/[0.04] text-slate-200 hover:border-neon-red/40 hover:text-white'
+                      )
+                    }
+                  >
+                    <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                    <span className="truncate">{label}</span>
+                  </NavLink>
+                ))}
+
+                <a
+                  href={PLAY_STORE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => setOpen(false)}
+                  title="Descargar app oficial en Google Play"
+                  className={cn(
+                    'col-span-2 flex items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold transition active:scale-[0.98]',
+                    isLight
+                      ? 'border-neon-red/35 bg-neon-red/10 text-red-700 hover:bg-neon-red/15'
+                      : 'border-neon-red/40 bg-neon-red/15 text-white hover:bg-neon-red/25'
+                  )}
+                >
+                  <GooglePlayIcon className="h-4 w-4 shrink-0" />
+                  <span>Descargar App</span>
+                </a>
+              </nav>
+
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                aria-label="Ocultar categorías"
+                className={cn(
+                  'flex min-w-[36px] items-center justify-center border-l px-2 transition active:scale-95',
+                  dividerClass,
+                  isLight
+                    ? 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                )}
+              >
+                <ChevronLeft className="h-4 w-4" aria-hidden />
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+    </>
   );
 }
 
@@ -1104,7 +1177,7 @@ export function StoreLayout() {
 
       <Footer />
       <BottomNav />
-      <MobileFloatingAppTab />
+      <MobileCategoryDock />
       <RefillChatbot />
       <AccountDrawer open={menuOpen} onClose={closeMenu} onNavigate={closeMenuForNavigation} />
     </div>
