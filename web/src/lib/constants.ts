@@ -44,6 +44,7 @@ export const ROUTES = {
   adminSettings: '/admin/configuracion',
   adminChatbot: '/admin/chatbot',
   adminBankLedger: '/admin/caja-bs',
+  adminPaymentVerifier: '/admin/verificador-pagos',
   adminLogs: '/admin/bitacora',
 } as const;
 
@@ -81,6 +82,7 @@ export const QUERY_KEYS = {
   adminCreator: (uid: string) => ['admin', 'creator', uid] as const,
   adminConfig: ['admin', 'config'] as const,
   adminBankLedger: (filters: string) => ['admin', 'bank-ledger', filters] as const,
+  adminPaymentVerifierRecent: ['admin', 'payment-verifier', 'recent'] as const,
   adminLogs: (filters: string) => ['admin', 'logs', filters] as const,
   adminTickets: (status?: string) => ['admin', 'tickets', status ?? 'all'] as const,
   adminRateHistory: ['admin', 'rate-history'] as const,

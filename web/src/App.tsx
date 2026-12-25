@@ -47,6 +47,7 @@ import { AdminPushNotifications } from '@/pages/admin/AdminPushNotifications';
 
 import { AdminChatbotPage } from '@/pages/admin/AdminChatbotPage';
 import { AdminBankLedger } from '@/pages/admin/AdminBankLedger';
+import { AdminPaymentVerifier } from '@/pages/admin/AdminPaymentVerifier';
 import { AccountDeletionPage, PrivacyPolicyPage } from '@/pages/PrivacyPolicyPage';
 import { TermsAndConditionsPage } from '@/pages/TermsAndConditionsPage';
 
@@ -235,6 +236,14 @@ export function App() {
             element={
               <RequireAdmin>
                 <AdminBankLedger />
+              </RequireAdmin>
+            }
+          />
+          <Route
+            path="verificador-pagos"
+            element={
+              <RequireAdmin>
+                <AdminPaymentVerifier />
               </RequireAdmin>
             }
           />

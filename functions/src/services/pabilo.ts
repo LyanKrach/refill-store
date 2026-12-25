@@ -50,8 +50,8 @@ import { providerError } from '../lib/errors';
 export interface PabiloVerifyInput {
   /** Referencia del pago móvil, sólo dígitos. */
   bankReference: string;
-  /** Monto exacto esperado, en la moneda de la cuenta (VES o USDT). */
-  amount: number;
+  /** Monto exacto esperado, en la moneda de la cuenta (VES o USDT). Si se omite o es null, consulta sin filtro de monto. */
+  amount?: number | null;
   account?: 'bdv' | 'binance';
 }
 
@@ -208,15 +208,25 @@ export async function verifyPayment(input: PabiloVerifyInput): Promise<PabiloVer
     );
   }
 
-  // 1) Consulta filtrando por el monto exacto. Es el camino normal: si acierta,
-  //    fue Pabilo quien comprobó el importe y no hay nada más que discutir.
-  let response = await query(bankId, apiKey, input.bankReference, input.amount);
-  let amountVerifiedByProvider = true;
+  const hasExpectedAmount =
+    typeof input.amount === 'number' && Number.isFinite(input.amount) && input.amount > 0;
 
-  // 2) No encontró nada: puede ser que la referencia no exista… o que el cliente
-  //    haya transferido unos céntimos de más. Se vuelve a preguntar SIN monto
-  //    para que devuelva el movimiento real y poder compararlo aquí.
-  if (response.status !== 0 && !isUnknownBankAccount(response) && isNotFound(response)) {
+  // 1) Si no se indicó monto esperado (ej. Verificador Admin), se hace una sola consulta sin filtro de monto.
+  // 2) Con monto esperado: primero se consulta filtrando exacto y, si no aparece, se repite SIN monto.
+  let response = await query(
+    bankId,
+    apiKey,
+    input.bankReference,
+    hasExpectedAmount ? input.amount! : null
+  );
+  let amountVerifiedByProvider = hasExpectedAmount;
+
+  if (
+    hasExpectedAmount &&
+    response.status !== 0 &&
+    !isUnknownBankAccount(response) &&
+    isNotFound(response)
+  ) {
     const withoutAmount = await query(bankId, apiKey, input.bankReference, null);
 
     if (!isNotFound(withoutAmount)) {

@@ -42,6 +42,7 @@ import * as rateService from '../services/rate';
 import * as audit from '../services/audit';
 import * as notificationsService from '../services/notifications';
 import * as pabilo from '../services/pabilo';
+import * as adminPaymentVerifier from '../services/adminPaymentVerifier';
 import * as fazercards from '../services/fazercards';
 import * as centralOne from '../services/centralOne';
 import { checkOrderProviderStatus, orderDeliveryDoc } from '../services/dispatch';
@@ -3245,6 +3246,134 @@ adminRouter.delete(
       ip: clientIp(req),
     });
     ok(res, { deleted: true });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// Verificador de Pagos / Venta Directa (fuera de catálogo) — Solo Admin
+// ---------------------------------------------------------------------------
+
+const checkPaymentSchema = z.object({
+  reference: z.string().trim().min(4).max(60),
+  expectedAmountBs: z.number().positive().optional().nullable(),
+  date: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+});
+
+const lookupCustomerQuerySchema = z.object({
+  email: z.string().trim().max(180).optional(),
+  phone: z.string().trim().max(40).optional(),
+});
+
+const registerDirectSaleSchema = z.object({
+  productName: z.string().trim().min(2).max(160),
+  notes: z.string().trim().max(500).optional().nullable(),
+  paymentMethod: z.enum(['pago_movil', 'binance', 'efectivo', 'otro']).default('pago_movil'),
+  paymentReference: z.string().trim().max(80).optional().nullable(),
+  skipBankVerification: z.boolean().optional().default(false),
+  salePriceBs: z.number().nonnegative().optional().nullable(),
+  salePriceUsd: z.number().nonnegative().optional().nullable(),
+  costAmount: z.number().nonnegative().optional().default(0),
+  costCurrency: z.enum(['USD', 'BS']).optional().default('USD'),
+  customerEmail: z.string().trim().email().max(180).optional().nullable().or(z.literal('')),
+  customerPhone: z.string().trim().max(40).optional().nullable(),
+  customerName: z.string().trim().max(120).optional().nullable(),
+});
+
+adminRouter.post(
+  '/payment-verifier/check',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const body = parseBody(req, checkPaymentSchema);
+    const result = await adminPaymentVerifier.checkDirectPayment({
+      reference: body.reference,
+      expectedAmountBs: body.expectedAmountBs ?? null,
+      date: body.date ?? null,
+    });
+    ok(res, result);
+  })
+);
+
+adminRouter.get(
+  '/payment-verifier/lookup-customer',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const query = parseQuery(req, lookupCustomerQuerySchema);
+    const result = await adminPaymentVerifier.lookupCustomer({
+      email: query.email ?? null,
+      phone: query.phone ?? null,
+    });
+    ok(res, result);
+  })
+);
+
+adminRouter.post(
+  '/payment-verifier/register',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const body = parseBody(req, registerDirectSaleSchema);
+    const actor = currentUser(req);
+    const result = await adminPaymentVerifier.registerDirectSale(
+      {
+        productName: body.productName,
+        notes: body.notes ?? null,
+        paymentMethod: body.paymentMethod,
+        paymentReference: body.paymentReference ?? null,
+        skipBankVerification: body.skipBankVerification,
+        salePriceBs: body.salePriceBs ?? null,
+        salePriceUsd: body.salePriceUsd ?? null,
+        costAmount: body.costAmount,
+        costCurrency: body.costCurrency,
+        customerEmail: body.customerEmail ? body.customerEmail : null,
+        customerPhone: body.customerPhone ?? null,
+        customerName: body.customerName ?? null,
+      },
+      { uid: actor.uid, email: actor.email }
+    );
+
+    await audit.record({
+      action: audit.ACTIONS.DIRECT_SALE_REGISTERED,
+      actorUid: actor.uid,
+      actorEmail: actor.email,
+      targetType: 'order',
+      targetId: result.order.id,
+      summary: `Venta directa ${result.order.code}: ${result.order.productName} ($${result.financials.salePriceUsd.toFixed(2)} USD / utilidad $${result.financials.profitUsd.toFixed(2)} USD).`,
+      data: {
+        code: result.order.code,
+        paymentMethod: body.paymentMethod,
+        paymentReference: result.order.payment.reference,
+        pabiloVerified: result.order.directSale?.pabiloVerified ?? false,
+        bankLedgerRecorded: result.bankLedgerRecorded,
+        customerLinked: result.customerLookup.found,
+      },
+      ip: clientIp(req),
+    });
+
+    ok(res, {
+      order: {
+        id: result.order.id,
+        code: result.order.code,
+        status: result.order.status,
+        productName: result.order.productName,
+        userId: result.order.userId ?? null,
+        paymentReference: result.order.payment.reference,
+      },
+      financials: result.financials,
+      customerLookup: result.customerLookup,
+      bankLedgerRecorded: result.bankLedgerRecorded,
+    });
+  })
+);
+
+adminRouter.get(
+  '/payment-verifier/recent',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const query = parseQuery(
+      req,
+      z.object({ limit: z.coerce.number().int().min(1).max(100).optional().default(20) })
+    );
+    const data = await adminPaymentVerifier.listRecentDirectSales(query.limit);
+    ok(res, data);
   })
 );
 

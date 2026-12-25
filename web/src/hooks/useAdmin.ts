@@ -1288,3 +1288,152 @@ export function useDeleteInventoryAccount() {
     },
   });
 }
+
+// ---------------------------------------------------------------------------
+// Verificador de Pagos / Venta Directa
+// ---------------------------------------------------------------------------
+
+export type DirectSalePaymentMethod = 'pago_movil' | 'binance' | 'efectivo' | 'otro';
+export type DirectSaleCostCurrency = 'USD' | 'BS';
+
+export interface CheckAdminPaymentResponse {
+  verified: boolean;
+  found: boolean;
+  alreadyUsed: boolean;
+  isNew: boolean;
+  existingOrderId: string | null;
+  existingOrderCode: string | null;
+  amountBs: number | null;
+  amountUsd: number | null;
+  bank: string | null;
+  date: string;
+  reference: string;
+  exchangeRate: number;
+  message: string;
+}
+
+export interface LookupAdminCustomerResponse {
+  found: boolean;
+  matchedBy: 'email' | 'phone' | null;
+  user: {
+    uid: string;
+    email: string | null;
+    displayName: string | null;
+    phone: string | null;
+  } | null;
+}
+
+export interface DirectSaleRecentItem {
+  id: string;
+  code: string;
+  productName: string;
+  paymentMethod: DirectSalePaymentMethod;
+  paymentReference: string | null;
+  pabiloVerified: boolean;
+  salePriceBs: number;
+  salePriceUsd: number;
+  costUsd: number;
+  costBs: number;
+  profitUsd: number;
+  profitBs: number;
+  marginPct: number;
+  exchangeRate: number;
+  customerLinked: boolean;
+  userId: string | null;
+  customerEmail: string | null;
+  customerPhone: string | null;
+  customerName: string | null;
+  notes: string | null;
+  createdAtMs: number;
+}
+
+export interface DirectSaleRecentResponse {
+  items: DirectSaleRecentItem[];
+  totals: {
+    count: number;
+    revenueBs: number;
+    revenueUsd: number;
+    costUsd: number;
+    costBs: number;
+    profitBs: number;
+    profitUsd: number;
+  };
+}
+
+export interface RegisterAdminDirectSaleInput {
+  productName: string;
+  notes?: string | null;
+  paymentMethod: DirectSalePaymentMethod;
+  paymentReference?: string | null;
+  skipBankVerification?: boolean;
+  salePriceBs?: number | null;
+  salePriceUsd?: number | null;
+  costAmount: number;
+  costCurrency: DirectSaleCostCurrency;
+  customerEmail?: string | null;
+  customerPhone?: string | null;
+  customerName?: string | null;
+}
+
+export interface RegisterAdminDirectSaleResponse {
+  order: {
+    id: string;
+    code: string;
+    status: string;
+    productName: string;
+    userId: string | null;
+    paymentReference: string | null;
+  };
+  financials: {
+    exchangeRate: number;
+    salePriceBs: number;
+    salePriceUsd: number;
+    costUsd: number;
+    costBs: number;
+    profitUsd: number;
+    profitBs: number;
+    marginPct: number;
+  };
+  customerLookup: LookupAdminCustomerResponse;
+  bankLedgerRecorded: boolean;
+}
+
+export function useAdminPaymentVerifierRecent(limit = 20) {
+  return useQuery({
+    queryKey: [...QUERY_KEYS.adminPaymentVerifierRecent, limit],
+    queryFn: () =>
+      api.get<DirectSaleRecentResponse>(`/admin/payment-verifier/recent?limit=${limit}`),
+    staleTime: 15_000,
+  });
+}
+
+export function checkAdminPayment(input: {
+  reference: string;
+  expectedAmountBs?: number | null;
+  date?: string | null;
+}) {
+  return api.post<CheckAdminPaymentResponse>('/admin/payment-verifier/check', input);
+}
+
+export function lookupAdminPaymentCustomer(params: { email?: string; phone?: string }) {
+  const qs = new URLSearchParams();
+  if (params.email?.trim()) qs.set('email', params.email.trim());
+  if (params.phone?.trim()) qs.set('phone', params.phone.trim());
+  return api.get<LookupAdminCustomerResponse>(
+    `/admin/payment-verifier/lookup-customer?${qs.toString()}`
+  );
+}
+
+export function useRegisterAdminDirectSale() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: RegisterAdminDirectSaleInput) =>
+      api.post<RegisterAdminDirectSaleResponse>('/admin/payment-verifier/register', input),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.adminPaymentVerifierRecent });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'orders'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'overview'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'bank-ledger'] });
+    },
+  });
+}

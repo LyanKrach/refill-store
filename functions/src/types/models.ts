@@ -735,9 +735,22 @@ export interface Order {
     ip: string | null;
     userAgent: string | null;
   };
-  /** Campos unificados de ventas, finanzas y canal (Web + RefillBot WhatsApp). */
+  /** Campos unificados de ventas, finanzas y canal (Web + RefillBot WhatsApp + Verificador Admin). */
   canal?: OrderChannel;
   origen?: OrderChannel;
+  source?: string;
+  isManualOffCatalog?: boolean;
+  directSale?: {
+    paymentMethodInput: 'pago_movil' | 'binance' | 'efectivo' | 'otro';
+    costBs: number;
+    profitBs: number;
+    marginPct: number;
+    pabiloVerified: boolean;
+    skipBankVerification: boolean;
+    bankLedgerRecorded: boolean;
+    registeredByUid: string;
+    registeredByEmail: string | null;
+  };
   referencia?: string | null;
   clienteContacto?: string | null;
   chatJid?: string | null;

@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import { Link, NavLink, Outlet } from 'react-router-dom';
 import {
+  BadgeCheck,
   BellRing,
   Bot,
   Gamepad2,
@@ -33,6 +34,7 @@ const NAV = [
   { to: ROUTES.admin, label: 'Resumen', icon: LayoutDashboard, end: true },
   { to: ROUTES.adminOrders, label: 'Órdenes', icon: Receipt, end: false },
   { to: ROUTES.adminBankLedger, label: 'Caja Bs (Cuentas)', icon: Landmark, end: false },
+  { to: ROUTES.adminPaymentVerifier, label: 'Verificador', icon: BadgeCheck, end: false },
   { to: ROUTES.adminAlerts, label: 'Avisos', icon: BellRing, end: false },
   { to: ROUTES.adminPushNotifications, label: 'Notificaciones push', icon: Send, end: false },
   { to: ROUTES.adminProducts, label: 'Productos', icon: Package, end: false },
@@ -71,6 +73,7 @@ function NavItems({ onNavigate }: { onNavigate?: () => void }) {
           item.to === ROUTES.adminLogs ||
           item.to === ROUTES.adminPushNotifications ||
           item.to === ROUTES.adminBankLedger ||
+          item.to === ROUTES.adminPaymentVerifier ||
           item.to === ROUTES.adminInventory;
         if (adminOnly && !isAdmin) return null;
 
