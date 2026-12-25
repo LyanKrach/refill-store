@@ -72,10 +72,7 @@ export function GameSelector({ games, selectedId, onSelect, onEnd, hasMore = fal
         {games.map((game, index) => {
           const selected = game.id === selectedId;
           const accent = game.accentColor || '#F03030';
-          const accentSecondary = game.accentColorSecondary || '#3018F0';
           const coverImage = game.logoUrl || game.coverUrl;
-          const isServiceLogoCard =
-            game.providerFamily === 'streaming' || game.providerFamily === 'ia';
           const regionInfo = resolveRegionInfo(game.regionCode || game.region, game.name, game.shortName);
 
           return (
@@ -92,7 +89,7 @@ export function GameSelector({ games, selectedId, onSelect, onEnd, hasMore = fal
                 data-selected={selected}
                 data-surface="dark"
                 aria-pressed={selected}
-                className="neon-card sheen group relative block aspect-square w-[116px] overflow-hidden p-0 text-left sm:w-[152px]"
+                className="neon-card sheen group relative block aspect-square w-[116px] overflow-hidden bg-black p-0 text-left sm:w-[152px]"
                 style={
                   {
                     '--accent': accent,
@@ -102,30 +99,16 @@ export function GameSelector({ games, selectedId, onSelect, onEnd, hasMore = fal
               >
                 <div
                   aria-hidden
-                  className="pointer-events-none absolute inset-0"
-                  style={{
-                    background: `linear-gradient(145deg, ${accent} 0%, ${accentSecondary} 100%)`,
-                  }}
+                  className="pointer-events-none absolute inset-0 bg-black"
                 />
 
                 {coverImage ? (
-                  isServiceLogoCard ? (
-                    <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-3 pb-10 pt-8 sm:px-4 sm:pb-12 sm:pt-9">
-                      <img
-                        src={coverImage}
-                        alt=""
-                        loading="lazy"
-                        className="max-h-full max-w-full object-contain drop-shadow-[0_2px_8px_rgba(0,0,0,0.45)] transition-transform duration-300 group-hover:scale-105"
-                      />
-                    </div>
-                  ) : (
-                    <img
-                      src={coverImage}
-                      alt=""
-                      loading="lazy"
-                      className="absolute inset-0 h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-                    />
-                  )
+                  <img
+                    src={coverImage}
+                    alt=""
+                    loading="lazy"
+                    className="absolute inset-0 h-full w-full object-cover object-center transition-transform duration-300 group-hover:scale-105"
+                  />
                 ) : (
                   <span
                     className="pointer-events-none absolute inset-0 flex items-center justify-center pb-5 text-4xl drop-shadow-lg"
@@ -137,11 +120,7 @@ export function GameSelector({ games, selectedId, onSelect, onEnd, hasMore = fal
 
                 <div
                   aria-hidden
-                  className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/40 via-transparent to-transparent"
-                />
-                <div
-                  aria-hidden
-                  className="pointer-events-none absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/95 via-black/70 to-transparent"
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/95 via-black/50 to-transparent"
                 />
 
                 {/* Badge de Región en el carrusel */}
