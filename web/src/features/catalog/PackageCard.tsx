@@ -49,6 +49,8 @@ export function PackageCard({
   const isManual = product.fulfillment === 'manual';
   const isMusePackage =
     product.id === 'ia-cuenta-muse-incluido' || product.id === 'ia-cuenta-muse';
+  const isStackedServiceLogo =
+    game.providerFamily === 'streaming' || game.providerFamily === 'ia';
   const hasDiscount = product.compareAtUsd !== null && product.compareAtUsd > product.priceUsd;
   const effectiveImageUrl =
     product.imageUrl === '/products/caja-evo.svg' ||
@@ -131,8 +133,9 @@ export function PackageCard({
       {/* Cantidad de moneda del juego */}
       <div
         className={cn(
-          'mb-2 flex items-start gap-2 pt-3',
-          (displayBadge || product.featured) && 'pt-5',
+          'mb-2 flex pt-3',
+          isStackedServiceLogo ? 'flex-col items-start gap-1.5' : 'items-start gap-2',
+          (displayBadge || product.featured || (selected && isStackedServiceLogo)) && 'pt-5',
           isBlocked && 'opacity-45'
         )}
       >
@@ -145,16 +148,30 @@ export function PackageCard({
             alt=""
             aria-hidden
             loading="lazy"
-            className="h-7 w-7 shrink-0 self-center object-contain"
+            className={
+              isStackedServiceLogo
+                ? 'h-5 w-auto max-w-[72px] shrink-0 object-contain object-left'
+                : 'h-7 w-7 shrink-0 self-center object-contain'
+            }
           />
         ) : (
-          <CurrencyIcon game={game} className="h-7 w-7 self-center text-2xl" />
+          <CurrencyIcon
+            game={game}
+            className={
+              isStackedServiceLogo
+                ? 'h-5 w-auto max-w-[72px] shrink-0 object-contain object-left text-xl'
+                : 'h-7 w-7 self-center text-2xl'
+            }
+          />
         )}
-        <div className="min-w-0 flex-1">
+        <div className={cn('min-w-0', isStackedServiceLogo ? 'w-full' : 'flex-1')}>
           {showOfferName ? (
             <>
               <p
-                className="card-title line-clamp-2 text-xs sm:text-sm font-bold leading-tight text-white"
+                className={cn(
+                  'card-title line-clamp-2 min-w-0 text-xs font-bold text-white sm:text-sm',
+                  isStackedServiceLogo ? 'leading-snug' : 'leading-tight'
+                )}
                 style={{ color: 'var(--card-title, #ffffff)' }}
               >
                 {(() => {

@@ -950,7 +950,7 @@ export function GamePage() {
         <section className="mx-1 mb-6" data-tour="game-selector">
           <h2 className="mb-3 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-400">
             <span className="flex h-5 w-5 items-center justify-center rounded-md bg-brand-gradient text-[10px] font-black text-white">
-              1
+              {1}
             </span>
             {game.providerFamily === 'streaming' || game.providerFamily === 'ia'
               ? 'Servicio seleccionado'
@@ -1037,7 +1037,7 @@ export function GamePage() {
         {requiresPlayerData && primaryField && <section className="mb-6 max-sm:mb-4">
           <h2 className="mb-3 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-400 max-sm:mb-2">
             <span className="flex h-5 w-5 items-center justify-center rounded-md bg-brand-gradient text-[10px] font-black text-white">
-              2
+              {2}
             </span>
             {fields.length > 1
               ? `${Array.from(new Set(fields.map((field) => field.label.trim()))).join(' + ')}`
@@ -1369,7 +1369,7 @@ export function GamePage() {
           <div className="mb-3 flex flex-wrap items-center justify-between gap-3 max-sm:mb-2 max-sm:flex-col max-sm:items-stretch max-sm:gap-2">
             <h2 className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-400">
               <span className="flex h-5 w-5 items-center justify-center rounded-md bg-brand-gradient text-[10px] font-black text-white">
-                3
+                {requiresPlayerData && primaryField ? 3 : 2}
               </span>
               Elige tu paquete
             </h2>

@@ -961,9 +961,11 @@ function MobileFloatingAppTab() {
   const location = useLocation();
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try {
-      return window.sessionStorage.getItem(MOBILE_APP_TAB_STORAGE_KEY) === '1';
+      const saved = window.sessionStorage.getItem(MOBILE_APP_TAB_STORAGE_KEY);
+      if (saved === '0') return false;
+      return true;
     } catch {
-      return false;
+      return true;
     }
   });
 
@@ -987,7 +989,7 @@ function MobileFloatingAppTab() {
   };
 
   return (
-    <div className="fixed left-0 top-[42%] z-40 -translate-y-1/2 md:hidden">
+    <div className="fixed bottom-[88px] left-0 z-40 md:hidden">
       <AnimatePresence mode="wait" initial={false}>
         {collapsed ? (
           <motion.button
