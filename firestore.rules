@@ -94,6 +94,11 @@ service cloud.firestore {
         allow update: if isSelf(uid) && onlyChanges(['read', 'readAt']);
         allow create, delete: if false;
       }
+
+      // Tokens FCM: gestionados exclusivamente vía Cloud Functions (Admin SDK).
+      match /fcmTokens/{tokenId} {
+        allow read, write: if false;
+      }
     }
 
     // ---------- Órdenes ----------

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { BellRing, CheckCircle2, Send, Smartphone } from 'lucide-react';
+import { BellRing, CheckCircle2, Send, Smartphone, User, Users } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { Card, CardHeader } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -12,6 +12,23 @@ import { errorMessage } from '@/lib/utils';
 const TITLE_LIMIT = 60;
 const BODY_LIMIT = 220;
 const LINK_LIMIT = 500;
+const TARGET_LIMIT = 180;
+
+type PushMode = 'broadcast' | 'user';
+
+interface PushResponse {
+  mode: PushMode;
+  totalTokens: number;
+  sentCount: number;
+  failedCount: number;
+  cleanedTokens: number;
+  targetUser?: {
+    uid: string;
+    email: string | null;
+    displayName: string | null;
+    phone: string | null;
+  };
+}
 
 const QUICK_DESTINATIONS = [
   { label: '▶️ Google Play (Actualizar App)', value: 'https://play.google.com/store/apps/details?id=com.refillstore.app' },
@@ -45,13 +62,16 @@ function isValidPushTarget(value: string): boolean {
 
 export function AdminPushNotifications() {
   useDocumentTitle('Panel · Notificaciones push');
+  const [mode, setMode] = useState<PushMode>('broadcast');
+  const [target, setTarget] = useState('');
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [link, setLink] = useState('');
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [sending, setSending] = useState(false);
-  const [sent, setSent] = useState(false);
+  const [result, setResult] = useState<PushResponse | null>(null);
 
+  const cleanTarget = target.trim();
   const cleanTitle = title.trim();
   const cleanBody = body.trim();
   const cleanLink = link.trim();
@@ -60,22 +80,33 @@ export function AdminPushNotifications() {
     && cleanBody.length >= 3
     && cleanBody.length <= BODY_LIMIT
     && cleanLink.length <= LINK_LIMIT
-    && isValidPushTarget(cleanLink);
+    && isValidPushTarget(cleanLink)
+    && (mode === 'broadcast' || (cleanTarget.length >= 3 && cleanTarget.length <= TARGET_LIMIT));
 
   const sendPush = async () => {
     setSending(true);
     try {
-      await api.post<{ messageId: string }>('/admin/push', {
+      const response = await api.post<PushResponse>('/admin/notifications/push', {
+        mode,
+        target: mode === 'user' ? cleanTarget : null,
         title: cleanTitle,
         body: cleanBody,
+        route: cleanLink || null,
         link: cleanLink || null,
       });
       setConfirmOpen(false);
-      setSent(true);
+      setResult(response);
       setTitle('');
       setBody('');
       setLink('');
-      toast.success('Firebase aceptó el envío push.');
+      if (mode === 'user') setTarget('');
+      toast.success(
+        response.totalTokens > 0
+          ? `Enviado: ${response.sentCount}/${response.totalTokens} tokens.`
+          : mode === 'user'
+            ? 'Notificación guardada in-app (el cliente no tiene tokens push activos).'
+            : 'No había tokens push activos para enviar.'
+      );
     } catch (error) {
       toast.error(errorMessage(error, 'No se pudo enviar la notificación.'));
     } finally {
@@ -91,14 +122,25 @@ export function AdminPushNotifications() {
         </div>
         <div>
           <h1 className="text-2xl font-bold">Notificaciones push</h1>
-          <p className="text-sm text-slate-400">Envía un aviso a quienes tienen la app y habilitaron las notificaciones.</p>
+          <p className="text-sm text-slate-400">Envía avisos a todos los usuarios o a un cliente específico por UID, correo o teléfono.</p>
         </div>
       </div>
 
-      {sent && (
+      {result && (
         <div role="status" className="flex items-start gap-3 rounded-xl border border-emerald-500/25 bg-emerald-500/10 p-4 text-sm text-emerald-200">
           <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" aria-hidden />
-          <p>Firebase aceptó el envío a los dispositivos suscritos. La entrega depende de que cada dispositivo esté conectado y mantenga los permisos activos; no se informa un conteo de entregas.</p>
+          <div className="space-y-1">
+            <p className="font-semibold">
+              {result.mode === 'user'
+                ? `Envío completado para ${result.targetUser?.displayName || result.targetUser?.email || result.targetUser?.uid}`
+                : 'Envío broadcast completado'}
+            </p>
+            <p className="text-emerald-100/90 tabular">
+              Entregadas a FCM: <strong>{result.sentCount}</strong> / <strong>{result.totalTokens}</strong> tokens
+              {result.failedCount > 0 ? ` · Fallidas: ${result.failedCount}` : ''}
+              {result.cleanedTokens > 0 ? ` · Tokens inválidos limpiados: ${result.cleanedTokens}` : ''}
+            </p>
+          </div>
         </div>
       )}
 
@@ -106,17 +148,63 @@ export function AdminPushNotifications() {
         <Card>
           <CardHeader
             title="Redacta el aviso"
-            description="Se enviará inmediatamente a todos los dispositivos suscritos a Refill Store."
+            description={
+              mode === 'broadcast'
+                ? 'Se enviará en lotes a todos los tokens FCM activos.'
+                : 'Se enviará al cliente seleccionado (push + notificación in-app).'
+            }
             icon={<Send className="h-4 w-4" aria-hidden />}
           />
 
           <div className="space-y-4">
+            <div>
+              <p className="mb-2 text-xs font-medium uppercase tracking-wide text-slate-400">Audiencia</p>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => { setMode('broadcast'); setResult(null); }}
+                  className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-sm font-medium transition-colors ${
+                    mode === 'broadcast'
+                      ? 'border-neon-red/60 bg-neon-red/15 text-white'
+                      : 'border-base-500 bg-base-900 text-slate-300 hover:border-base-400 hover:text-white'
+                  }`}
+                >
+                  <Users className="h-4 w-4" aria-hidden />
+                  Todos (Broadcast)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setMode('user'); setResult(null); }}
+                  className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-sm font-medium transition-colors ${
+                    mode === 'user'
+                      ? 'border-neon-red/60 bg-neon-red/15 text-white'
+                      : 'border-base-500 bg-base-900 text-slate-300 hover:border-base-400 hover:text-white'
+                  }`}
+                >
+                  <User className="h-4 w-4" aria-hidden />
+                  Cliente específico
+                </button>
+              </div>
+            </div>
+
+            {mode === 'user' && (
+              <Input
+                label="Cliente (UID, correo o teléfono)"
+                required
+                value={target}
+                maxLength={TARGET_LIMIT}
+                onChange={(event) => { setTarget(event.target.value); setResult(null); }}
+                placeholder="cliente@correo.com, 04121234567 o UID"
+                hint="Buscaremos primero por UID exacto, y luego por correo electrónico o teléfono venezolano."
+              />
+            )}
+
             <Input
               label="Título"
               required
               value={title}
               maxLength={TITLE_LIMIT}
-              onChange={(event) => { setTitle(event.target.value); setSent(false); }}
+              onChange={(event) => { setTitle(event.target.value); setResult(null); }}
               placeholder="Nueva promoción"
               rightSlot={<span className="text-xs tabular text-slate-500">{title.length}/{TITLE_LIMIT}</span>}
             />
@@ -125,7 +213,7 @@ export function AdminPushNotifications() {
               required
               value={body}
               maxLength={BODY_LIMIT}
-              onChange={(event) => { setBody(event.target.value); setSent(false); }}
+              onChange={(event) => { setBody(event.target.value); setResult(null); }}
               placeholder="Cuéntales qué hay de nuevo en la tienda…"
               hint={`${body.length}/${BODY_LIMIT} caracteres`}
             />
@@ -133,7 +221,7 @@ export function AdminPushNotifications() {
               label="Ruta de la app o enlace externo (opcional)"
               value={link}
               maxLength={LINK_LIMIT}
-              onChange={(event) => { setLink(event.target.value); setSent(false); }}
+              onChange={(event) => { setLink(event.target.value); setResult(null); }}
               placeholder="/familia/topup o https://play.google.com/store/apps/details?id=com.refillstore.app"
               hint="Al tocar la notificación, abrirá esta ruta interna (ej. /familia/topup) o enlace externo (ej. Google Play, WhatsApp o web con https://)."
               error={cleanLink && !isValidPushTarget(cleanLink) ? 'Usa una ruta interna (ej. /familia/topup) o un enlace válido con https://, http:// o market://.' : null}
@@ -146,7 +234,7 @@ export function AdminPushNotifications() {
                   <button
                     key={preset.value}
                     type="button"
-                    onClick={() => { setLink(preset.value); setSent(false); }}
+                    onClick={() => { setLink(preset.value); setResult(null); }}
                     className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
                       active
                         ? 'border-neon-red/60 bg-neon-red/15 text-white'
@@ -198,7 +286,11 @@ export function AdminPushNotifications() {
               <Smartphone className="mt-0.5 h-5 w-5 shrink-0 text-neon-crimson" aria-hidden />
               <div>
                 <h2 className="text-sm font-semibold text-white">¿Quiénes la reciben?</h2>
-                <p className="mt-1 text-sm text-slate-400">Sólo los dispositivos con la app instalada que aceptaron las notificaciones. Los visitantes de la web no la recibirán.</p>
+                <p className="mt-1 text-sm text-slate-400">
+                  {mode === 'broadcast'
+                    ? 'Todos los dispositivos registrados con notificaciones activas. Los tokens inválidos se limpian automáticamente.'
+                    : 'Sólo el cliente encontrado por UID, correo o teléfono. También recibirá el aviso dentro de su cuenta.'}
+                </p>
               </div>
             </div>
           </Card>
@@ -209,7 +301,11 @@ export function AdminPushNotifications() {
         open={confirmOpen}
         onClose={() => setConfirmOpen(false)}
         title="Confirmar envío"
-        description="Se enviará ahora a los dispositivos suscritos de la app."
+        description={
+          mode === 'broadcast'
+            ? 'Se enviará ahora a todos los dispositivos con tokens activos.'
+            : `Se enviará ahora al cliente: ${cleanTarget}.`
+        }
         size="sm"
         dismissable={!sending}
         footer={(
@@ -224,6 +320,12 @@ export function AdminPushNotifications() {
         )}
       >
         <div className="space-y-3 rounded-xl border border-base-600 bg-base-900 p-4">
+          <div>
+            <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Audiencia</p>
+            <p className="mt-1 text-sm font-semibold text-white">
+              {mode === 'broadcast' ? 'Todos (Broadcast)' : `Cliente: ${cleanTarget}`}
+            </p>
+          </div>
           <div>
             <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Título</p>
             <p className="mt-1 break-words font-semibold text-white">{cleanTitle}</p>

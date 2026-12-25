@@ -108,4 +108,6 @@ export const ACTIONS = {
   DIRECT_SALE_REGISTERED: 'direct_sale.registered',
   REGISTRATION_APPROVED: 'registration.approved',
   REGISTRATION_REJECTED: 'registration.rejected',
+  PUSH_USER_SENT: 'push.user.sent',
+  PUSH_BROADCAST_SENT: 'push.broadcast.sent',
 } as const;

@@ -48,6 +48,7 @@ import * as pabilo from './pabilo';
 import * as dispatchService from './dispatch';
 import * as audit from './audit';
 import * as notifications from './notifications';
+import * as pushNotifications from './pushNotifications';
 import * as adminAlerts from './adminAlerts';
 import { sendOrderEmail } from './orderEmails';
 import * as stats from './stats';
@@ -2577,6 +2578,17 @@ export async function verifyPayment(
       message: '¡Recarga de saldo acreditada en tu billetera!',
       status: 'completed',
     });
+
+    if (!isGuestWhatsappOrder(order)) {
+      await pushNotifications.sendOrderPush(order, 'completed', {
+        title: '✅ ¡Recarga completada!',
+        body: `Tu orden ${order.code} (RefillCoins) ya fue acreditada en tu saldo.`,
+        type: 'order_completed',
+        orderId,
+        orderCode: order.code,
+        route: `/orden/${orderId}`,
+      });
+    }
   } else if (order.fulfillment === 'auto') {
     await dispatchService.dispatchOrder(orderId);
   } else {
@@ -3157,6 +3169,16 @@ export async function markCompleted(
           link: `/orden/${orderId}`,
         })
       : Promise.resolve(),
+    !isWhatsappGuest
+      ? pushNotifications.sendOrderPush(order, 'completed', {
+          title: '✅ ¡Recarga completada!',
+          body: `Tu orden ${order.code} (${describeOrder(order)}) ya fue entregada.`,
+          type: 'order_completed',
+          orderId,
+          orderCode: order.code,
+          route: `/orden/${orderId}`,
+        })
+      : Promise.resolve(),
     !txResult.alreadyAccounted && !isWhatsappGuest
       ? usersService.registerCompletedPurchase(order.uid, order.pricing.totalUsd)
       : Promise.resolve(),
@@ -3266,6 +3288,19 @@ export async function refundOrder(
               : `Tu orden ${order.code} fue cancelada.`,
           type: 'order',
           link: `/orden/${orderId}`,
+        })
+      : Promise.resolve(),
+    !isGuestWhatsappOrder(order)
+      ? pushNotifications.sendOrderPush(order, 'cancelled', {
+          title: `❌ Actualización en tu orden ${order.code}`,
+          body:
+            creditedUsd > 0
+              ? `Tu orden ${order.code} fue cancelada y acreditamos $${creditedUsd.toFixed(2)} a tu saldo.`
+              : `Tu orden ${order.code} fue cancelada.`,
+          type: 'order_cancelled',
+          orderId,
+          orderCode: order.code,
+          route: `/orden/${orderId}`,
         })
       : Promise.resolve(),
     stats.trackEvent({ type: 'order_refunded', order }),

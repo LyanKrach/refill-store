@@ -19,6 +19,7 @@ import { adminRouter } from './routes/admin.routes';
 import { webhooksRouter } from './routes/webhooks.routes';
 import { setupRouter } from './routes/setup.routes';
 import { authRouter } from './routes/auth.routes';
+import { notificationsRouter } from './routes/notifications.routes';
 
 export function createApp() {
   const app = express();
@@ -113,6 +114,7 @@ export function createApp() {
   mount('/orders', whatsappSyncRouter);
   mount('/orders', ordersRouter);
   mount('/me', meRouter);
+  mount('/notifications', notificationsRouter);
   mount('/admin', adminRouter);
   mount('/setup', setupRouter);
   mount('/webhooks', webhooksRouter);

@@ -24,6 +24,7 @@ import * as fazercards from './fazercards';
 import * as centralOne from './centralOne';
 import * as audit from './audit';
 import * as notifications from './notifications';
+import * as pushNotifications from './pushNotifications';
 import * as adminAlerts from './adminAlerts';
 import * as stats from './stats';
 import * as usersService from './users';
@@ -609,6 +610,18 @@ export async function prepareManualOrder(orderId: string): Promise<DispatchOutco
           : `Tu ${describeOrder(order)} está siendo procesada. Te avisamos aquí y por correo apenas esté lista.`,
       type: 'order',
       link: `/orden/${orderId}`,
+    }),
+    pushNotifications.sendOrderPush(order, 'awaiting_manual', {
+      title: `✅ Pago verificado · ${order.code}`,
+      body: isSteamGift
+        ? `Tu regalo "${order.steamGameName ?? order.productName}" está en cola. Recibirás solicitud en Steam (${order.steamFriendCode ?? order.playerId}).`
+        : flow === 'whatsapp'
+          ? `Tu ${describeOrder(order)} se entrega por WhatsApp. Abre la orden para continuar.`
+          : `Tu ${describeOrder(order)} está siendo procesada. Te avisaremos al completarla.`,
+      type: 'order_processing',
+      orderId,
+      orderCode: order.code,
+      route: `/orden/${orderId}`,
     }),
     adminAlerts.alert({
       kind: 'manual_order',
@@ -2138,13 +2151,23 @@ export async function finalizeDispatch(
   // resolverá el estado real y disparará lo que corresponda.
   if (anyProcessing && !allSucceeded) {
     if (!isWhatsappGuest) {
-      await notifications.notify({
-        uid: order.uid,
-        title: 'Tu recarga está en camino ⏳',
-        body: `${describeOrder(order)}: el proveedor la está procesando. Te avisamos al terminar.`,
-        type: 'order',
-        link: `/orden/${orderId}`,
-      });
+      await Promise.all([
+        notifications.notify({
+          uid: order.uid,
+          title: 'Tu recarga está en camino ⏳',
+          body: `${describeOrder(order)}: el proveedor la está procesando. Te avisamos al terminar.`,
+          type: 'order',
+          link: `/orden/${orderId}`,
+        }),
+        pushNotifications.sendOrderPush(order, 'processing', {
+          title: `⏳ Tu orden ${order.code} está en proceso`,
+          body: `${describeOrder(order)}: el proveedor la está procesando. Te avisaremos al terminar.`,
+          type: 'order_processing',
+          orderId,
+          orderCode: order.code,
+          route: `/orden/${orderId}`,
+        }),
+      ]);
     }
 
     return status;
@@ -2179,6 +2202,16 @@ export async function finalizeDispatch(
               : `${describeOrder(order)} ya está en tu cuenta (ID ${order.playerId}).`,
             type: 'order',
             link: `/orden/${orderId}`,
+          })
+        : Promise.resolve(),
+      !isWhatsappGuest
+        ? pushNotifications.sendOrderPush(order, 'completed', {
+            title: entregaCodigos ? '✅ ¡Tu código está listo!' : '✅ ¡Recarga completada!',
+            body: `Tu orden ${order.code} (${describeOrder(order)}) ya fue entregada.`,
+            type: 'order_completed',
+            orderId,
+            orderCode: order.code,
+            route: `/orden/${orderId}`,
           })
         : Promise.resolve(),
       !alreadyAccounted && !isWhatsappGuest
@@ -2378,6 +2411,16 @@ export async function finalizeDispatch(
             body: REVIEW_CUSTOMER_MESSAGE,
             type: 'order',
             link: `/orden/${orderId}`,
+          })
+        : Promise.resolve(),
+      !isWhatsappGuest
+        ? pushNotifications.sendOrderPush(order, 'in_review', {
+            title: `❌ Actualización en tu orden ${order.code}`,
+            body: `Tu orden ${order.code} (${describeOrder(order)}) pasó a revisión manual. Te avisaremos al completarla.`,
+            type: 'order_issue',
+            orderId,
+            orderCode: order.code,
+            route: `/orden/${orderId}`,
           })
         : Promise.resolve(),
       stats.trackEvent({ type: 'order_failed', order: { ...order, status } }),

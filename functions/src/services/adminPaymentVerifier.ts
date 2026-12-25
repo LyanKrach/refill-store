@@ -20,8 +20,10 @@ import { round } from '../lib/money';
 import { normalizePhone } from '../lib/phone';
 import type { Order, PaymentMethod } from '../types/models';
 import * as bankLedgerService from './bankLedger';
+import * as notificationsService from './notifications';
 import { extractPabiloCanonicalLockIds } from './orders';
 import * as pabilo from './pabilo';
+import * as pushNotifications from './pushNotifications';
 import { getConfig } from './settings';
 import * as statsService from './stats';
 
@@ -596,6 +598,8 @@ export async function registerDirectSale(
     lookupCustomerFn?: (q: { email?: string | null; phone?: string | null }) => Promise<CustomerLookupResult>;
     recordInflowFn?: typeof bankLedgerService.recordInflow;
     trackEventFn?: typeof statsService.trackEvent;
+    notifyFn?: typeof notificationsService.notify;
+    sendOrderPushFn?: typeof pushNotifications.sendOrderPush;
     generateCodeFn?: typeof generateOrderCode;
     nowFn?: typeof now;
   }
@@ -893,6 +897,49 @@ export async function registerDirectSale(
   const trackEvent = deps?.trackEventFn ?? statsService.trackEvent;
   await trackEvent({ type: 'order_created', order: createdOrder });
   await trackEvent({ type: 'order_completed', order: createdOrder });
+
+  if (linkedUid && !linkedUid.startsWith('whatsapp:')) {
+    const notifyFn = deps?.notifyFn ?? notificationsService.notify;
+    const sendOrderPushFn = deps?.sendOrderPushFn ?? pushNotifications.sendOrderPush;
+    const route = `/orden/${createdOrder.id}`;
+    await Promise.all([
+      Promise.resolve()
+        .then(() =>
+          notifyFn({
+            uid: linkedUid,
+            title: '✅ ¡Recarga completada!',
+            body: `Tu orden ${createdOrder.code} (${productName}) ya fue entregada.`,
+            type: 'order',
+            link: route,
+          })
+        )
+        .catch((err) => {
+          log.warn('No se pudo crear notificacion in-app para venta directa', {
+            orderId: createdOrder.id,
+            uid: linkedUid,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }),
+      Promise.resolve()
+        .then(() =>
+          sendOrderPushFn(createdOrder, 'completed', {
+            title: '✅ ¡Recarga completada!',
+            body: `Tu orden ${createdOrder.code} (${productName}) ya fue entregada.`,
+            type: 'order_completed',
+            orderId: createdOrder.id,
+            orderCode: createdOrder.code,
+            route,
+          })
+        )
+        .catch((err) => {
+          log.warn('No se pudo enviar push para venta directa', {
+            orderId: createdOrder.id,
+            uid: linkedUid,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }),
+    ]);
+  }
 
   return {
     order: createdOrder,

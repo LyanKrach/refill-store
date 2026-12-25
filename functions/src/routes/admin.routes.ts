@@ -41,6 +41,7 @@ import * as statsService from '../services/stats';
 import * as rateService from '../services/rate';
 import * as audit from '../services/audit';
 import * as notificationsService from '../services/notifications';
+import * as pushNotifications from '../services/pushNotifications';
 import * as pabilo from '../services/pabilo';
 import * as adminPaymentVerifier from '../services/adminPaymentVerifier';
 import * as fazercards from '../services/fazercards';
@@ -139,6 +140,164 @@ adminRouter.post(
       ip: clientIp(req),
     });
     ok(res, { messageId });
+  })
+);
+
+const adminPushV2Schema = z.object({
+  mode: z.enum(['user', 'broadcast']).default('broadcast'),
+  target: z.string().trim().max(180).optional().nullable(),
+  title: z.string().trim().min(3).max(60),
+  body: z.string().trim().min(3).max(220),
+  route: z.string().trim().max(500).optional().nullable().refine(
+    (value) => !value || isValidPushTarget(value),
+    'La ruta debe empezar con / o ser una URL externa válida (https://, http://, market://).'
+  ),
+  link: z.string().trim().max(500).optional().nullable().refine(
+    (value) => !value || isValidPushTarget(value),
+    'El enlace debe ser una ruta interna que empiece con / o una URL externa (https://, http://, market://).'
+  ),
+});
+
+adminRouter.post(
+  '/notifications/push',
+  requireAuth,
+  requireAdmin,
+  rateLimit({ name: 'admin_notifications_push', max: 20, windowSeconds: 3600 }),
+  asyncHandler(async (req, res) => {
+    const body = parseBody(req, adminPushV2Schema);
+    const actor = currentUser(req);
+    const destination = body.route?.trim() || body.link?.trim() || null;
+
+    if (body.mode === 'user') {
+      const cleanTarget = String(body.target ?? '').trim();
+      if (!cleanTarget) {
+        throw invalidArgument('Indica el UID, correo o teléfono del cliente.');
+      }
+
+      let resolvedUser: {
+        uid: string;
+        email: string | null;
+        displayName: string | null;
+        phone: string | null;
+      } | null = null;
+
+      if (!cleanTarget.includes('@') && !cleanTarget.startsWith('whatsapp:') && !cleanTarget.includes('/')) {
+        const directSnap = await users().doc(cleanTarget).get();
+        if (directSnap.exists) {
+          const data = directSnap.data() as {
+            email?: string | null;
+            displayName?: string | null;
+            phone?: string | null;
+          };
+          resolvedUser = {
+            uid: directSnap.id,
+            email: data.email ?? null,
+            displayName: data.displayName ?? null,
+            phone: data.phone ?? null,
+          };
+        }
+      }
+
+      if (!resolvedUser) {
+        const lookup = await adminPaymentVerifier.lookupCustomer(
+          cleanTarget.includes('@') ? { email: cleanTarget } : { phone: cleanTarget }
+        );
+        if (lookup.found && lookup.user) {
+          resolvedUser = {
+            uid: lookup.user.uid,
+            email: lookup.user.email ?? null,
+            displayName: lookup.user.displayName ?? null,
+            phone: lookup.user.phone ?? null,
+          };
+        }
+      }
+
+      if (!resolvedUser) {
+        throw notFound('No se encontró un cliente con ese UID, correo o teléfono.');
+      }
+
+      const [pushResult] = await Promise.all([
+        pushNotifications.sendPushToUser(resolvedUser.uid, {
+          title: body.title,
+          body: body.body,
+          type: 'promo',
+          route: destination,
+          link: destination,
+        }),
+        notificationsService.notify({
+          uid: resolvedUser.uid,
+          title: body.title,
+          body: body.body,
+          type: 'promo',
+          link: destination,
+        }),
+      ]);
+
+      await audit.record({
+        action: audit.ACTIONS.PUSH_USER_SENT,
+        actorUid: actor.uid,
+        actorEmail: actor.email,
+        targetType: 'user',
+        targetId: resolvedUser.uid,
+        summary: `Push enviada al cliente ${resolvedUser.email ?? resolvedUser.uid}: ${body.title}.`,
+        data: {
+          mode: 'user',
+          target: cleanTarget,
+          title: body.title,
+          route: destination,
+          totalTokens: pushResult.totalTokens,
+          sentCount: pushResult.sentCount,
+          failedCount: pushResult.failedCount,
+          cleanedTokens: pushResult.cleanedTokens,
+        },
+        ip: clientIp(req),
+      });
+
+      ok(res, {
+        mode: 'user',
+        targetUser: resolvedUser,
+        totalTokens: pushResult.totalTokens,
+        sentCount: pushResult.sentCount,
+        failedCount: pushResult.failedCount,
+        cleanedTokens: pushResult.cleanedTokens,
+      });
+      return;
+    }
+
+    const pushResult = await pushNotifications.sendBroadcastPush({
+      title: body.title,
+      body: body.body,
+      type: 'promo',
+      route: destination,
+      link: destination,
+    });
+
+    await audit.record({
+      action: audit.ACTIONS.PUSH_BROADCAST_SENT,
+      actorUid: actor.uid,
+      actorEmail: actor.email,
+      targetType: 'push',
+      targetId: 'broadcast',
+      summary: `Push broadcast enviada: ${body.title} (${pushResult.sentCount}/${pushResult.totalTokens} tokens).`,
+      data: {
+        mode: 'broadcast',
+        title: body.title,
+        route: destination,
+        totalTokens: pushResult.totalTokens,
+        sentCount: pushResult.sentCount,
+        failedCount: pushResult.failedCount,
+        cleanedTokens: pushResult.cleanedTokens,
+      },
+      ip: clientIp(req),
+    });
+
+    ok(res, {
+      mode: 'broadcast',
+      totalTokens: pushResult.totalTokens,
+      sentCount: pushResult.sentCount,
+      failedCount: pushResult.failedCount,
+      cleanedTokens: pushResult.cleanedTokens,
+    });
   })
 );
 

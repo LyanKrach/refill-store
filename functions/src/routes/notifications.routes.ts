@@ -1,0 +1,54 @@
+/** Rutas de registro/baja de tokens FCM del usuario autenticado. */
+import { Router } from 'express';
+import { z } from 'zod';
+import { asyncHandler, ok, parseBody } from '../lib/http';
+import { invalidArgument } from '../lib/errors';
+import { currentUser, requireAuth } from '../middleware/auth';
+import { registerPushToken, unregisterPushToken } from '../services/pushNotifications';
+
+export const notificationsRouter = Router();
+
+const tokenStringSchema = z.string().trim().min(20).max(4096);
+
+const registerPushTokenSchema = z.object({
+  token: tokenStringSchema,
+  platform: z.enum(['android', 'ios', 'web']),
+  appVersion: z.string().trim().max(40).optional().nullable(),
+});
+
+notificationsRouter.post(
+  '/push-token',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const user = currentUser(req);
+    const body = parseBody(req, registerPushTokenSchema);
+    const result = await registerPushToken(user.uid, {
+      token: body.token,
+      platform: body.platform,
+      appVersion: body.appVersion ?? null,
+    });
+    ok(res, { id: result.id, enabled: result.enabled });
+  })
+);
+
+notificationsRouter.delete(
+  '/push-token',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const user = currentUser(req);
+    const rawToken =
+      typeof req.body?.token === 'string'
+        ? req.body.token
+        : typeof req.query?.token === 'string'
+          ? req.query.token
+          : '';
+    const parsed = tokenStringSchema.safeParse(rawToken);
+    if (!parsed.success) {
+      throw invalidArgument('El token FCM no es válido.', {
+        fields: { token: parsed.error.issues[0]?.message ?? 'Token inválido.' },
+      });
+    }
+    const result = await unregisterPushToken(user.uid, parsed.data);
+    ok(res, { id: result.id, removed: result.removed });
+  })
+);

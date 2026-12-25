@@ -714,6 +714,8 @@ export interface Order {
    * comprobante duplicado confunde y parece un cobro repetido.
    */
   emailsSent: string[];
+  /** Eventos push ya despachados para esta orden (idempotencia por clave). */
+  pushSent?: Record<string, TimestampLike>;
   /** Diagnóstico del último envío de correo transaccional de la orden. */
   lastEmailError?: string | null;
   lastEmailErrorAt?: TimestampLike | null;
@@ -938,6 +940,15 @@ export interface UserNotification {
   read: boolean;
   readAt: TimestampLike | null;
   createdAt: TimestampLike;
+}
+
+export interface FcmTokenRecord {
+  token: string;
+  platform: 'android' | 'ios' | 'web';
+  appVersion?: string | null;
+  enabled: boolean;
+  createdAt: TimestampLike;
+  updatedAt: TimestampLike;
 }
 
 
