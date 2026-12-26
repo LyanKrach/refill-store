@@ -223,22 +223,22 @@ adminRouter.post(
         throw notFound('No se encontró un cliente con ese UID, correo o teléfono.');
       }
 
-      const [pushResult] = await Promise.all([
-        pushNotifications.sendPushToUser(resolvedUser.uid, {
-          title: body.title,
-          body: body.body,
-          type: 'promo',
-          route: destination,
-          link: destination,
-        }),
-        notificationsService.notify({
-          uid: resolvedUser.uid,
-          title: body.title,
-          body: body.body,
-          type: 'promo',
-          link: destination,
-        }),
-      ]);
+      const notificationId = await notificationsService.notify({
+        uid: resolvedUser.uid,
+        title: body.title,
+        body: body.body,
+        type: 'promo',
+        link: destination,
+      });
+
+      const pushResult = await pushNotifications.sendPushToUser(resolvedUser.uid, {
+        title: body.title,
+        body: body.body,
+        type: 'promo',
+        route: destination,
+        link: destination,
+        notificationId,
+      });
 
       await audit.record({
         action: audit.ACTIONS.PUSH_USER_SENT,

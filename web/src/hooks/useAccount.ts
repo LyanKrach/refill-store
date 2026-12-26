@@ -80,6 +80,49 @@ export function useNotifications() {
   });
 }
 
+export function useMarkNotificationRead() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (id: string) =>
+      api.patch<{ id: string; found: boolean; marked: boolean; alreadyRead: boolean }>(
+        `/me/notifications/${encodeURIComponent(id)}/read`
+      ),
+    onMutate: (id) => {
+      let wasUnread = false;
+      queryClient.setQueryData<{ notifications: UserNotification[] }>(
+        QUERY_KEYS.notifications,
+        (prev) => {
+          if (!prev) return prev;
+          return {
+            notifications: prev.notifications.map((item) => {
+              if (item.id === id && !item.read) {
+                wasUnread = true;
+                return { ...item, read: true };
+              }
+              return item;
+            }),
+          };
+        }
+      );
+      if (wasUnread) {
+        queryClient.setQueryData<{ unreadNotifications?: number } & Record<string, unknown>>(
+          QUERY_KEYS.me,
+          (prev) => {
+            if (!prev) return prev;
+            const current = Number(prev.unreadNotifications ?? 0);
+            return { ...prev, unreadNotifications: Math.max(0, current - 1) };
+          }
+        );
+      }
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.notifications });
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.me });
+    },
+  });
+}
+
 export function useMarkNotificationsRead() {
   const queryClient = useQueryClient();
 

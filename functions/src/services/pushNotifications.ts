@@ -43,6 +43,7 @@ export interface PushPayload {
   route?: string | null;
   link?: string | null;
   url?: string | null;
+  notificationId?: string | null;
 }
 
 export interface PushTokenTarget {
@@ -112,6 +113,7 @@ function buildFcmData(payload: PushPayload): Record<string, string> {
     route,
     link,
     url,
+    ...(payload.notificationId ? { notificationId: String(payload.notificationId) } : {}),
   };
 }
 

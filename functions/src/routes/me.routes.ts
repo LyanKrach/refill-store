@@ -261,6 +261,19 @@ meRouter.get(
   })
 );
 
+meRouter.patch(
+  '/notifications/:id/read',
+  asyncHandler(async (req, res) => {
+    const user = currentUser(req);
+    const { id } = parseParams(
+      req,
+      z.object({ id: z.string().trim().min(1).max(128) })
+    );
+    const result = await notificationsService.markOneRead(user.uid, id);
+    ok(res, { id, ...result });
+  })
+);
+
 meRouter.post(
   '/notifications/read-all',
   asyncHandler(async (req, res) => {

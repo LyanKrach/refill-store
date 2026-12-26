@@ -795,3 +795,65 @@ test('admin POST /notifications/push exige requireAdmin y soporta broadcast y us
     }
   }
 });
+
+test('sendPushToUser propaga notificationId y markOneRead es idempotente', async () => {
+  const { markOneRead } = require('../lib/services/notifications');
+  const fake = makeFakeFirestore();
+  const ts = Timestamp.fromMillis(1700000000000);
+  const notifRef = fake.collection('users').doc('uid_n1').collection('notifications').doc('n_abc');
+  await notifRef.set({
+    title: 'Promo',
+    body: 'Prueba',
+    read: false,
+    readAt: null,
+    createdAt: ts,
+  });
+
+  const first = await markOneRead('uid_n1', 'n_abc', {
+    usersCol: fake.collection('users'),
+    nowFn: () => ts,
+  });
+  assert.deepEqual(first, { found: true, marked: true, alreadyRead: false });
+  assert.equal((await notifRef.get()).data().read, true);
+
+  const second = await markOneRead('uid_n1', 'n_abc', {
+    usersCol: fake.collection('users'),
+    nowFn: () => ts,
+  });
+  assert.deepEqual(second, { found: true, marked: false, alreadyRead: true });
+
+  const missing = await markOneRead('uid_n1', 'does_not_exist', {
+    usersCol: fake.collection('users'),
+    nowFn: () => ts,
+  });
+  assert.deepEqual(missing, { found: false, marked: false, alreadyRead: false });
+
+  await registerPushToken(
+    'uid_n1',
+    { token: 'tok_notif_id_1234567890', platform: 'android', appVersion: '1.5.7+29' },
+    { firestore: fake, nowFn: () => ts }
+  );
+
+  let sentMessage = null;
+  const result = await sendPushToUser(
+    'uid_n1',
+    {
+      title: 'Nueva version',
+      body: 'Actualiza la app',
+      route: 'https://play.google.com/store/apps/details?id=com.refillstore.app',
+      notificationId: 'n_abc',
+    },
+    {
+      firestore: fake,
+      nowFn: () => ts,
+      messaging: {
+        async sendEachForMulticast(msg) {
+          sentMessage = msg;
+          return { responses: [{ success: true }] };
+        },
+      },
+    }
+  );
+  assert.equal(result.sentCount, 1);
+  assert.equal(sentMessage.data.notificationId, 'n_abc');
+});

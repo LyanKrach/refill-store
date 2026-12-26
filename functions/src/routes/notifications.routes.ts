@@ -1,9 +1,10 @@
 /** Rutas de registro/baja de tokens FCM del usuario autenticado. */
 import { Router } from 'express';
 import { z } from 'zod';
-import { asyncHandler, ok, parseBody } from '../lib/http';
+import { asyncHandler, ok, parseBody, parseParams } from '../lib/http';
 import { invalidArgument } from '../lib/errors';
 import { currentUser, requireAuth } from '../middleware/auth';
+import { markOneRead } from '../services/notifications';
 import { registerPushToken, unregisterPushToken } from '../services/pushNotifications';
 
 export const notificationsRouter = Router();
@@ -50,5 +51,19 @@ notificationsRouter.delete(
     }
     const result = await unregisterPushToken(user.uid, parsed.data);
     ok(res, { id: result.id, removed: result.removed });
+  })
+);
+
+notificationsRouter.patch(
+  '/:id/read',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const user = currentUser(req);
+    const { id } = parseParams(
+      req,
+      z.object({ id: z.string().trim().min(1).max(128) })
+    );
+    const result = await markOneRead(user.uid, id);
+    ok(res, { id, ...result });
   })
 );

@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom';
 import { Bell, BellOff, CheckCheck } from 'lucide-react';
-import { useNotifications, useMarkNotificationsRead } from '@/hooks/useAccount';
+import { useNotifications, useMarkNotificationRead, useMarkNotificationsRead } from '@/hooks/useAccount';
 import { useDocumentTitle } from '@/hooks/useMisc';
 import { Button } from '@/components/ui/Button';
 import { EmptyState, Skeleton } from '@/components/ui/Feedback';
@@ -21,6 +21,7 @@ function isExternalUrl(link: string): boolean {
 export function NotificationsPage() {
   useDocumentTitle('Notificaciones');
   const { data, isLoading } = useNotifications();
+  const markOneRead = useMarkNotificationRead();
   const markRead = useMarkNotificationsRead();
 
   const notifications = data?.notifications ?? [];
@@ -69,6 +70,11 @@ export function NotificationsPage() {
       ) : (
         <ul className="space-y-2">
           {notifications.map((notification) => {
+            const handleOpen = () => {
+              if (!notification.read) {
+                markOneRead.mutate(notification.id);
+              }
+            };
             const content = (
               <div
                 className={cn(
@@ -97,14 +103,27 @@ export function NotificationsPage() {
               <li key={notification.id}>
                 {notification.link ? (
                   isExternalUrl(notification.link) ? (
-                    <a href={notification.link} target="_blank" rel="noopener noreferrer">
+                    <a
+                      href={notification.link}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={handleOpen}
+                    >
                       {content}
                     </a>
                   ) : (
-                    <Link to={notification.link}>{content}</Link>
+                    <Link to={notification.link} onClick={handleOpen}>
+                      {content}
+                    </Link>
                   )
                 ) : (
-                  content
+                  <button
+                    type="button"
+                    onClick={handleOpen}
+                    className="w-full text-left"
+                  >
+                    {content}
+                  </button>
                 )}
               </li>
             );
