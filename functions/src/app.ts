@@ -17,7 +17,6 @@ import { ordersRouter } from './routes/orders.routes';
 import { meRouter } from './routes/me.routes';
 import { adminRouter } from './routes/admin.routes';
 import { webhooksRouter } from './routes/webhooks.routes';
-import { setupRouter } from './routes/setup.routes';
 import { authRouter } from './routes/auth.routes';
 import { notificationsRouter } from './routes/notifications.routes';
 
@@ -116,7 +115,6 @@ export function createApp() {
   mount('/me', meRouter);
   mount('/notifications', notificationsRouter);
   mount('/admin', adminRouter);
-  mount('/setup', setupRouter);
   mount('/webhooks', webhooksRouter);
 
   app.use(notFoundHandler);
