@@ -53,13 +53,6 @@ export const FF_PROFILE_API_KEY = defineSecret('FF_PROFILE_API_KEY');
 export const CENTRAL_ONE_WEBHOOK_SECRET = defineSecret('CENTRAL_ONE_WEBHOOK_SECRET');
 
 /**
- * Token de un solo uso para los endpoints de arranque (`/api/setup/*`), que
- * crean el primer administrador y siembran el catálogo. Sin él, esas rutas
- * quedan cerradas.
- */
-export const SETUP_TOKEN = defineSecret('SETUP_TOKEN');
-
-/**
  * Token del bot de Telegram que avisa al equipo (despachos fallidos, tickets,
  * saldo bajo). Opcional: sin él los avisos siguen quedando en el panel.
  *
@@ -141,7 +134,6 @@ export const API_SECRETS = [
   CENTRAL_ONE_API_KEY,
   CENTRAL_ONE_WEBHOOK_SECRET,
   FF_PROFILE_API_KEY,
-  SETUP_TOKEN,
   TELEGRAM_BOT_TOKEN,
   RESEND_API_KEY,
   MAILTRAP_SMTP_PASS,
@@ -282,6 +274,9 @@ export const geminiModel = () => fromEnv('GEMINI_MODEL', 'gemini-3.5-flash-lite'
 
 /** Modelo multimodal rápido para lectura de comprobantes de pago con Gemini Vision. */
 export const geminiVisionModel = () => fromEnv('GEMINI_VISION_MODEL', 'gemini-3.5-flash-lite');
+
+/** Web API Key de Firebase (pública de proyecto) usada por `/auth/login-phone` con Identity Toolkit. */
+export const firebaseWebApiKey = () => fromEnv('FIREBASE_WEB_API_KEY', '');
 
 const DEFAULT_ORIGINS = [
   // Dominio personalizado de producción.
