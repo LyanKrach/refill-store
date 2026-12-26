@@ -68,6 +68,10 @@ const individualCases = [
   'quiero cancelar mi orden',
   '¿Cuánto cuesta el paquete 520 de Free Fire?',
   '¿Tienen stock de Steam Wallet?',
+  'Quiero comprar Muse IA',
+  '¿Qué es Muse IA y cuánto cuesta?',
+  'Quiero comprar Netflix',
+  '¿Qué planes de streaming tienen?',
   'asdfghjkl',
 ];
 

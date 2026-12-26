@@ -37,6 +37,24 @@ test('el prompt incorpora los datos actuales y establece límites contra respues
   assert.match(prompt, /Si el cliente dice que quiere recargar/);
   assert.match(prompt, /needsSupport sólo es true cuando el caso requiere/);
   assert.doesNotMatch(prompt, /marca needsSupport=true y recomienda contactar a soporte/);
+  assert.match(prompt, /Muse IA/);
+  assert.match(prompt, /1B de tokens/);
+  assert.match(prompt, /sin VPN/i);
+  assert.match(prompt, /NUNCA pidas "ID de jugador"/);
+  assert.match(prompt, /requiere SOLO correo de entrega/);
+  assert.match(prompt, /AGOTADO/);
+  assert.match(prompt, /tasa BCV vigente/);
+});
+
+test('parsea wantsPurchase=true como action start_recharge compatible con refill-app', () => {
+  assert.deepEqual(
+    parseSupportAnswer('{"reply":"Muse IA cuesta $3.00.","needsSupport":false,"wantsPurchase":true}'),
+    { reply: 'Muse IA cuesta $3.00.', needsSupport: false, action: 'start_recharge' }
+  );
+  assert.deepEqual(
+    parseSupportAnswer('{"reply":"Necesito revisar tu pago.","needsSupport":true,"wantsPurchase":true}'),
+    { reply: 'Necesito revisar tu pago.', needsSupport: true }
+  );
 });
 
 test('parsea la respuesta estructurada de Gemini', () => {

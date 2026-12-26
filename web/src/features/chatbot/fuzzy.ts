@@ -34,6 +34,26 @@ const ALIASES: Record<string, string> = {
   pubgm: 'pubg mobile',
   vbucks: 'fortnite',
   genshin: 'genshin impact',
+  muse: 'muse',
+  ia: 'muse',
+  ai: 'muse',
+  netflix: 'netflix',
+  nflx: 'netflix',
+  disney: 'disney',
+  disneyplus: 'disney',
+  hbo: 'hbo max',
+  hbomax: 'hbo max',
+  max: 'hbo max',
+  prime: 'prime video',
+  amazon: 'prime video',
+  flujo: 'flujo tv',
+  flujotv: 'flujo tv',
+  magis: 'flujo tv',
+  paramount: 'paramount',
+  crunchy: 'crunchyroll',
+  crunchyroll: 'crunchyroll',
+  apple: 'apple tv',
+  appletv: 'apple tv',
 };
 
 /** Palabras que identifican cada categoría. */
@@ -41,6 +61,8 @@ const CATEGORY_KEYWORDS: Record<ChatFamily, string[]> = {
   topup: ['juegos', 'juego', 'recarga', 'recargas', 'videojuegos', 'topup', 'top up'],
   gift_card: ['gift card', 'gift cards', 'giftcard', 'giftcards', 'tarjeta', 'tarjetas', 'regalo'],
   game_key: ['game key', 'game keys', 'gamekey', 'key', 'keys', 'llave', 'llaves', 'codigo', 'codigos'],
+  streaming: ['streaming', 'stream', 'peliculas', 'series', 'pantalla', 'pantallas', 'suscripcion', 'suscripciones', 'tv'],
+  ia: ['ia', 'ai', 'inteligencia artificial', 'muse', 'muse ia', 'agente', 'tokens'],
 };
 
 /** Distancia de Damerau-Levenshtein (variante OSA): una transposición cuenta como 1. */

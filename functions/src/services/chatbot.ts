@@ -5,8 +5,12 @@ import { failedPrecondition, providerError } from '../lib/errors';
 import { log } from '../lib/logger';
 import { belongsToStorefront, type Storefront } from '../lib/storefront';
 import { normalizeLadder } from '../lib/tiers';
-import type { AppConfig, ChatbotProfile, Game, Product } from '../types/models';
-import { answerKnownSupportQuestion, type SupportAnswer } from './chatbotAnswers';
+import type { AppConfig, ChatbotProfile, Game, Product, PublicProduct } from '../types/models';
+import {
+  answerKnownSupportQuestion,
+  type ChatbotSuggestedItem,
+  type SupportAnswer,
+} from './chatbotAnswers';
 import { buildSupportSystemInstruction, parseSupportAnswer } from './chatbotPrompt';
 import { getConfig, invalidateConfigCache } from './settings';
 import * as catalog from './catalog';
@@ -29,7 +33,44 @@ export interface ChatHistoryMessage {
 }
 
 const PRIVATE_INSTRUCTIONS_MAX_LENGTH = 10_000;
-const MAX_RELEVANT_GAMES = 4;
+const MAX_RELEVANT_GAMES = 10;
+const MAX_SUGGESTED_ITEMS = 6;
+const SHORT_QUERY_TOKENS = new Set(['ia', 'ai', 'tv', 'ff', 'ml', 'ps', '1b']);
+const STREAMING_INTENT_TOKENS = new Set([
+  'streaming',
+  'stream',
+  'peliculas',
+  'pelicula',
+  'series',
+  'serie',
+  'pantallas',
+  'pantalla',
+  'suscripcion',
+  'suscripciones',
+  'tv',
+  'netflix',
+  'disney',
+  'hbo',
+  'max',
+  'prime',
+  'amazon',
+  'flujo',
+  'flujotv',
+  'paramount',
+  'crunchyroll',
+  'apple',
+]);
+const IA_INTENT_TOKENS = new Set([
+  'ia',
+  'ai',
+  'inteligencia',
+  'artificial',
+  'muse',
+  'agente',
+  'tokens',
+  '1b',
+  'vpn',
+]);
 
 function defaults(config: AppConfig): AdminChatbotConfig {
   return {
@@ -107,28 +148,228 @@ function normalizeText(value: string): string {
     .trim();
 }
 
-function matchingGames(query: string, games: Game[]): Game[] {
-  const normalizedQuery = normalizeText(query);
-  const queryTokens = new Set(normalizedQuery.split(/\s+/).filter((token) => token.length >= 3));
-  const matches = games.filter((game) => {
-    const name = normalizeText(`${game.name} ${game.shortName} ${game.id}`);
-    return name.length > 0 && (normalizedQuery.includes(name) || [...queryTokens].some((token) => name.includes(token)));
-  });
-  return matches.slice(0, MAX_RELEVANT_GAMES);
+export interface ChatbotProductStockState {
+  product: Product;
+  inStock: boolean;
+  availableStock: number | null;
 }
 
-function summarizeProduct(product: Product, game: Game, rate: number, roundToBs: number): string {
+function queryTokensFromText(normalizedQuery: string): Set<string> {
+  return new Set(
+    normalizedQuery
+      .split(/\s+/)
+      .filter((token) => token.length >= 3 || SHORT_QUERY_TOKENS.has(token))
+  );
+}
+
+export function selectRelevantGames(query: string, games: Game[]): Game[] {
+  const normalizedQuery = normalizeText(query);
+  if (!normalizedQuery) return [];
+  const queryTokens = queryTokensFromText(normalizedQuery);
+  const wantsStreaming = [...queryTokens].some((token) => STREAMING_INTENT_TOKENS.has(token));
+  const wantsIa = [...queryTokens].some((token) => IA_INTENT_TOKENS.has(token));
+
+  const scored: Array<{ game: Game; score: number }> = [];
+  for (const game of games) {
+    const family = game.providerFamily ?? 'topup';
+    const haystack = normalizeText(`${game.name} ${game.shortName} ${game.id} ${family}`);
+    if (!haystack) continue;
+
+    let score = 0;
+    const gameNameNorm = normalizeText(`${game.name} ${game.shortName} ${game.id}`);
+    if (gameNameNorm.length > 0 && normalizedQuery.includes(gameNameNorm)) {
+      score += 100;
+    } else if ([...queryTokens].some((token) => gameNameNorm.includes(token))) {
+      score += 60;
+    }
+    if (wantsStreaming && family === 'streaming') {
+      score += 40;
+    }
+    if (wantsIa && family === 'ia') {
+      score += 50;
+    }
+    if (score > 0) {
+      scored.push({ game, score });
+    }
+  }
+
+  return scored
+    .sort((a, b) => b.score - a.score || (a.game.sortOrder ?? 0) - (b.game.sortOrder ?? 0))
+    .slice(0, MAX_RELEVANT_GAMES)
+    .map((entry) => entry.game);
+}
+
+export function resolveChatbotProductStock(
+  product: Product,
+  stockMap: Map<string, centralOne.LiveCatalogStockEntry> | null
+): ChatbotProductStockState | null {
+  if (product.adminDisabled === true || product.providerRemoved === true) {
+    return null;
+  }
+  const productAvailableStock = (product as Partial<PublicProduct>).availableStock;
+  const explicitOutOfStock =
+    product.stock === 0 ||
+    product.inStock === false ||
+    product.availability === 'out_of_stock' ||
+    productAvailableStock === 0;
+  if (!product.active && !explicitOutOfStock) {
+    return null;
+  }
+
+  const status = centralOne.resolveProductLiveAvailability(product, stockMap);
+  const available = !explicitOutOfStock && status.available;
+  const rawStock = status.checked
+    ? status.stock
+    : typeof productAvailableStock === 'number'
+      ? productAvailableStock
+      : product.stock;
+  const availableStock =
+    !available
+      ? 0
+      : typeof rawStock === 'number' && Number.isFinite(rawStock) && rawStock < 999_999
+        ? Math.max(0, Math.floor(rawStock))
+        : null;
+
+  const effectiveProduct: Product = status.checked
+    ? {
+        ...product,
+        active: available,
+        stock: status.stock,
+        inStock: available,
+        availability: available ? 'in_stock' : 'out_of_stock',
+      }
+    : {
+        ...product,
+        inStock: available,
+        availability: available ? 'in_stock' : 'out_of_stock',
+      };
+
+  return { product: effectiveProduct, inStock: available, availableStock };
+}
+
+export function summarizeChatbotProduct(
+  product: Product,
+  game: Game,
+  rate: number,
+  roundToBs: number,
+  stockState?: Pick<ChatbotProductStockState, 'inStock' | 'availableStock'>
+): string {
+  const family = game.providerFamily ?? 'topup';
+  const isService = family === 'streaming' || family === 'ia';
   const publicProduct = catalog.toPublicProduct(product, rate, roundToBs);
+  const inStock = stockState
+    ? stockState.inStock
+    : publicProduct.stock !== 0 &&
+      publicProduct.inStock !== false &&
+      publicProduct.availability !== 'out_of_stock' &&
+      publicProduct.availableStock !== 0;
+  const finiteStock = stockState
+    ? stockState.availableStock
+    : typeof publicProduct.availableStock === 'number'
+      ? publicProduct.availableStock
+      : typeof publicProduct.stock === 'number' && publicProduct.stock < 999_999
+        ? publicProduct.stock
+        : null;
   const amount = publicProduct.amount + publicProduct.bonus;
+  const dataRule =
+    publicProduct.requiresDeliveryEmail === true
+      ? 'datos requeridos: requiere SOLO correo de entrega (NO ID de jugador)'
+      : isService || game.requiresPlayerData === false
+        ? 'datos requeridos: NO requiere ID de jugador ni correo'
+        : '';
+  const stockLabel = !inStock
+    ? 'stock: AGOTADO'
+    : typeof finiteStock === 'number'
+      ? `stock limitado: ${finiteStock} disponible${finiteStock === 1 ? '' : 's'}`
+      : 'stock: DISPONIBLE';
+  const description =
+    isService && publicProduct.description ? `detalle: ${publicProduct.description.trim()}` : '';
+
   return [
-    `${game.name}: ${publicProduct.name}`,
+    `${game.name} [${family}]: ${publicProduct.name}`,
+    description,
     publicProduct.badge ? `etiqueta ${publicProduct.badge}` : '',
-    `USD ${publicProduct.priceUsd}`,
+    `USD $${publicProduct.priceUsd.toFixed(2)}`,
     `Bs ${publicProduct.priceBs}`,
-    amount > 0 ? `entrega ${amount} ${game.currencyLabel}` : '',
-    `modalidad ${publicProduct.fulfillment === 'manual' ? 'manual' : 'automática'}`,
-    publicProduct.stock === 0 ? 'sin stock' : '',
+    amount > 0 && !isService ? `entrega ${amount} ${game.currencyLabel}` : '',
+    `modalidad ${publicProduct.fulfillment === 'manual' ? 'manual por WhatsApp/Telegram' : 'automática'}`,
+    dataRule,
+    stockLabel,
   ].filter(Boolean).join(', ');
+}
+
+export function buildSuggestedItems(
+  entries: Array<{ game: Game; items: ChatbotProductStockState[] }>,
+  rate: number,
+  roundToBs: number,
+  directMatchedGameIds: Set<string>
+): ChatbotSuggestedItem[] {
+  const candidates: Array<{ item: ChatbotSuggestedItem; priority: number }> = [];
+
+  for (const { game, items } of entries) {
+    const family = game.providerFamily ?? 'topup';
+    const isDirect = directMatchedGameIds.has(game.id);
+    const available = items.filter((entry) => entry.inStock);
+    const soldOut = items.filter((entry) => !entry.inStock);
+
+    if (items.length === 1 || (isDirect && items.length <= 3)) {
+      for (const entry of [...available, ...soldOut]) {
+        const publicProduct = catalog.toPublicProduct(entry.product, rate, roundToBs);
+        candidates.push({
+          priority: (isDirect ? 100 : 50) + (entry.inStock ? 20 : 0) + (family === 'ia' ? 10 : 0),
+          item: {
+            type: 'product',
+            id: publicProduct.id,
+            gameId: game.id,
+            label: `${game.name} · ${publicProduct.name}`,
+            subtitle: entry.inStock
+              ? `USD $${publicProduct.priceUsd.toFixed(2)} · Bs ${publicProduct.priceBs}`
+              : 'AGOTADO',
+            route: `/comprar/${encodeURIComponent(publicProduct.id)}`,
+            family,
+            priceUsd: publicProduct.priceUsd,
+            priceBs: publicProduct.priceBs,
+            inStock: entry.inStock,
+            stock: entry.availableStock,
+            badge: publicProduct.badge ?? null,
+            imageUrl: game.coverUrl || game.logoUrl || null,
+            requiresDeliveryEmail: publicProduct.requiresDeliveryEmail === true,
+          },
+        });
+      }
+      continue;
+    }
+
+    const cheapest = [...available].sort((a, b) => a.product.priceUsd - b.product.priceUsd)[0] ?? soldOut[0];
+    if (!cheapest) continue;
+    const publicProduct = catalog.toPublicProduct(cheapest.product, rate, roundToBs);
+    const hasStock = available.length > 0;
+    candidates.push({
+      priority: (isDirect ? 80 : 40) + (hasStock ? 20 : 0) + (family === 'streaming' || family === 'ia' ? 5 : 0),
+      item: {
+        type: 'game',
+        id: game.id,
+        gameId: game.id,
+        label: game.name,
+        subtitle: hasStock
+          ? `Desde USD $${publicProduct.priceUsd.toFixed(2)} · Bs ${publicProduct.priceBs}`
+          : 'AGOTADO',
+        route: `/juego/${encodeURIComponent(game.id)}`,
+        family,
+        priceUsd: publicProduct.priceUsd,
+        priceBs: publicProduct.priceBs,
+        inStock: hasStock,
+        stock: hasStock && available.length === 1 ? available[0].availableStock : hasStock ? null : 0,
+        badge: game.regionBadge ?? null,
+        imageUrl: game.coverUrl || game.logoUrl || null,
+      },
+    });
+  }
+
+  return candidates
+    .sort((a, b) => b.priority - a.priority)
+    .slice(0, MAX_SUGGESTED_ITEMS)
+    .map((entry) => entry.item);
 }
 
 function paymentContext(config: AppConfig): { methods: string[]; details: string[] } {
@@ -182,30 +423,81 @@ export async function answerSupportQuestion(
   const visibleActiveGames = allGames.filter(
     (game) => belongsToStorefront(game, storefront) && (game.productCount ?? 1) > 0
   );
-  const relevantGames = matchingGames(questionContext, visibleActiveGames);
-  const productsForGames = await Promise.all(
+  const relevantGames = selectRelevantGames(questionContext, visibleActiveGames);
+  const directMatchedGameIds = new Set(relevantGames.map((game) => game.id));
+  const initialProducts = await Promise.all(
     relevantGames.map(async (game) => ({
       game,
       products: await catalog.listProducts({ gameId: game.id }),
     }))
   );
-  const allProductsFlat = productsForGames.flatMap((entry) => entry.products);
-  const stockMap = allProductsFlat.some(centralOne.productUsesCentralOne)
-    ? await centralOne.getLiveCatalogStockMap()
-    : null;
-  const currentProducts = productsForGames.flatMap(({ game, products }) =>
-    products
-      .map((product) => {
-        const status = centralOne.resolveProductLiveAvailability(product, stockMap);
-        if (!status.available) return null;
-        return status.checked ? { ...product, active: true, stock: status.stock } : product;
-      })
-      .filter((product): product is Product => product !== null)
-      .slice(0, 30)
-      .map((product) => summarizeProduct(product, game, config.rate.value, config.pricing.roundToBs))
+  const initialFlat = initialProducts.flatMap((entry) => entry.products);
+  const needsCentralOneStock = initialFlat.some(centralOne.productUsesCentralOne);
+  const stockMap = needsCentralOneStock ? await centralOne.getLiveCatalogStockMap() : null;
+
+  const resolvedEntries: Array<{ game: Game; items: ChatbotProductStockState[] }> = initialProducts.map(
+    ({ game, products }) => ({
+      game,
+      items: products
+        .map((product) => resolveChatbotProductStock(product, stockMap))
+        .filter((entry): entry is ChatbotProductStockState => entry !== null),
+    })
+  );
+
+  // Si un servicio de Streaming o IA está agotado, añade alternativas reales con stock
+  // de la misma familia para que el asistente sugiera opciones válidas.
+  const familiesWithOutOfStock = new Set<NonNullable<Game['providerFamily']>>();
+  for (const entry of resolvedEntries) {
+    const family = entry.game.providerFamily ?? 'topup';
+    if (
+      (family === 'streaming' || family === 'ia') &&
+      (entry.items.length === 0 || entry.items.some((item) => !item.inStock))
+    ) {
+      familiesWithOutOfStock.add(family);
+    }
+  }
+  if (familiesWithOutOfStock.size > 0) {
+    const alreadyIncluded = new Set(resolvedEntries.map((entry) => entry.game.id));
+    for (const family of familiesWithOutOfStock) {
+      const alternatives = visibleActiveGames
+        .filter((game) => (game.providerFamily ?? 'topup') === family && !alreadyIncluded.has(game.id))
+        .slice(0, 3);
+      if (alternatives.length === 0) continue;
+      const altProducts = await Promise.all(
+        alternatives.map(async (game) => ({
+          game,
+          products: await catalog.listProducts({ gameId: game.id }),
+        }))
+      );
+      for (const { game, products } of altProducts) {
+        const items = products
+          .map((product) => resolveChatbotProductStock(product, stockMap))
+          .filter((item): item is ChatbotProductStockState => item !== null && item.inStock);
+        if (items.length > 0) {
+          resolvedEntries.push({ game, items });
+          alreadyIncluded.add(game.id);
+        }
+      }
+    }
+  }
+
+  const currentProducts = resolvedEntries
+    .flatMap(({ game, items }) =>
+      items
+        .slice(0, 12)
+        .map((item) =>
+          summarizeChatbotProduct(item.product, game, config.rate.value, config.pricing.roundToBs, item)
+        )
+    )
+    .slice(0, 40);
+  const suggestedItems = buildSuggestedItems(
+    resolvedEntries,
+    config.rate.value,
+    config.pricing.roundToBs,
+    directMatchedGameIds
   );
   const visibleGames = visibleActiveGames.map(
-    (game) => `${game.name}${game.providerFamily ? ` (${game.providerFamily})` : ''}`
+    (game) => `${game.name} (${game.providerFamily ?? 'topup'})`
   );
   const payment = paymentContext(config);
   const privateInstructions = privateSnapshot.data()?.supportBot as { instructions?: unknown } | undefined;
@@ -256,6 +548,7 @@ export async function answerSupportQuestion(
             properties: {
               reply: { type: 'STRING' },
               needsSupport: { type: 'BOOLEAN' },
+              wantsPurchase: { type: 'BOOLEAN' },
             },
             required: ['reply', 'needsSupport'],
           },
@@ -288,5 +581,11 @@ export async function answerSupportQuestion(
     throw providerError('El asistente no está disponible en este momento.');
   }
 
-  return parseSupportAnswer(rawAnswer);
+  const parsed = parseSupportAnswer(rawAnswer);
+  return {
+    reply: parsed.reply,
+    needsSupport: parsed.needsSupport,
+    ...(parsed.action === 'start_recharge' ? { action: 'start_recharge' as const } : {}),
+    ...(!parsed.needsSupport && suggestedItems.length > 0 ? { suggestedItems } : {}),
+  };
 }

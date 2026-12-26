@@ -83,6 +83,36 @@ export function ChatWindow({ refillBot, supportBot, initialTab = 'refill', onClo
   const showTabs = isRefillEnabled && isSupportEnabled;
 
   const selectOption = (actionId: string) => {
+    if (actionId.startsWith('open_route:')) {
+      const route = actionId.slice('open_route:'.length);
+      if (route.startsWith('/') && !route.startsWith('//')) {
+        onClose();
+        navigate(route);
+      }
+      return;
+    }
+    if (actionId.startsWith('open_game:')) {
+      const gameId = actionId.slice('open_game:'.length);
+      if (gameId) {
+        onClose();
+        navigate(ROUTES.game(gameId));
+      }
+      return;
+    }
+    if (actionId.startsWith('open_checkout:')) {
+      const productId = actionId.slice('open_checkout:'.length);
+      if (productId) {
+        const hasValues =
+          refillBot.product?.id === productId &&
+          Object.keys(refillBot.fieldValues ?? {}).length > 0;
+        onClose();
+        navigate(
+          ROUTES.checkout(productId),
+          hasValues ? { state: { playerFields: refillBot.fieldValues, quantity: 1 } } : undefined
+        );
+      }
+      return;
+    }
     if (activeTab === 'support' && actionId === 'start_recharge') {
       if (isRefillEnabled) {
         setActiveTab('refill');

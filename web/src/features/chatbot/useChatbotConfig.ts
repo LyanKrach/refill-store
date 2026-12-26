@@ -41,7 +41,7 @@ export function useDualBotConfig(): PublicDualBotConfig {
         enabled: true,
         name: 'Rex IA',
         avatarUrl: '',
-        welcomeMessage: '¡Hola! 🤖 Soy Rex IA, tu asistente de Refill Store. Te guío paso a paso con tu recarga.',
+        welcomeMessage: '¡Hola! 🤖 Soy Rex IA, tu asistente de Refill Store. Te guío paso a paso con juegos, gift cards, streaming o IA (Muse IA).',
       }
     ),
     supportBot: sanitizeProfile(
@@ -49,7 +49,7 @@ export function useDualBotConfig(): PublicDualBotConfig {
         enabled: true,
         name: 'Rex IA',
         avatarUrl: '',
-        welcomeMessage: '¡Hola! 💬 Soy Rex IA, tu asistente de soporte con inteligencia artificial. ¿En qué te puedo ayudar hoy?',
+        welcomeMessage: '¡Hola! 💬 Soy Rex IA, tu asistente con inteligencia artificial. Pregúntame por juegos, gift cards, streaming, Muse IA, precios o pagos.',
       }
     ),
   };

@@ -1,8 +1,26 @@
+export interface ChatbotSuggestedItem {
+  type: 'game' | 'product' | 'family';
+  id: string;
+  gameId?: string;
+  label: string;
+  subtitle?: string;
+  route: string;
+  family?: 'topup' | 'gift_card' | 'game_key' | 'streaming' | 'ia';
+  priceUsd?: number;
+  priceBs?: number;
+  inStock: boolean;
+  stock?: number | null;
+  badge?: string | null;
+  imageUrl?: string | null;
+  requiresDeliveryEmail?: boolean;
+}
+
 /** Respuestas de autoservicio que no requieren consultar a Gemini ni datos de una cuenta. */
 export interface SupportAnswer {
   reply: string;
   needsSupport: boolean;
   action?: 'start_recharge' | 'view_orders';
+  suggestedItems?: ChatbotSuggestedItem[];
 }
 
 export interface KnownAnswerContext {
@@ -20,6 +38,10 @@ function answer(reply: string, action?: SupportAnswer['action']): SupportAnswer 
   return { reply, needsSupport: false, ...(action ? { action } : {}) };
 }
 
+function mentionsStreamingOrIa(question: string): boolean {
+  return /\b(?:streaming|stream|netflix|disney|hbo|max|prime|amazon prime|flujo|flujotv|paramount|crunchyroll|apple tv|muse|ia|ai|inteligencia artificial|tokens|1b|pantalla|pantallas|sin vpn)\b/.test(question);
+}
+
 /**
  * Sólo intercepta intenciones inequívocas. Los problemas con pagos u órdenes
  * llegan al asistente con contexto; nunca se confunden con una compra nueva.
@@ -33,13 +55,17 @@ export function answerKnownSupportQuestion(
 
   const hasProblem = /\b(no llego|no llega|no recibi|no aparece|no funciona|no puedo|no me deja|error|fallo|rechazad[ao]|ya pague|pague y|cobro|usad[ao]|duplicad[ao]|equivoque|cancelar mi|reembols[ao]|devolucion)\b/.test(question);
 
+  // Las preguntas o intenciones de compra sobre Streaming o IA (Muse IA) deben
+  // llegar a Gemini con el catálogo, precios USD/Bs y stock en vivo.
+  if (mentionsStreamingOrIa(question)) return null;
+
   if (!hasProblem && (
     /^(?:hola |buenas )?(?:quiero|quisiera|necesito|deseo|busco|me gustaria|voy a) (?:hacer |realizar )?(?:una? |mi )?(?:recarga|recargar|comprar|diamantes|monedas|paquete|gift card|tarjeta de regalo|game key)\b/.test(question) ||
     /^(?:como|donde) (?:puedo )?(?:recargar|comprar|hacer una recarga|conseguir diamantes)\b/.test(question) ||
     /^(?:recargar|comprar)(?: (?:ahora|diamantes|un paquete|free fire))?$/.test(question)
   )) {
     return answer(
-      '¡Vamos a recargar! Pulsa «Empezar recarga» y te guío para elegir el juego, el paquete y los datos de tu cuenta. También puedes buscar el juego en el catálogo.',
+      '¡Vamos a ello! Pulsa «Empezar recarga» y te guío para elegir el juego, gift card, servicio de streaming o IA y completar tu compra. También puedes explorarlos en el catálogo.',
       'start_recharge'
     );
   }

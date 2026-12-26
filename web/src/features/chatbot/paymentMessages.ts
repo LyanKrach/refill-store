@@ -132,8 +132,8 @@ export function liveOrderMessages(
       return [
         {
           text: [
-            '¡Recarga entregada! 🎉',
-            `🎮 ${order.gameName} · ${order.productName}`,
+            '¡Pedido entregado! 🎉',
+            `📦 ${order.gameName} · ${order.productName}`,
             `💵 Pagado: ${formatBs(order.pricing.totalBs)} Bs`,
             `🧾 Orden: ${order.code}`,
             ...(codes.length > 0 ? ['', 'Tus códigos digitales:'] : []),
@@ -143,7 +143,7 @@ export function liveOrderMessages(
             value: code,
             emphasis: true,
           })),
-          actions: [{ id: 'menu', label: '🔁 Hacer otra recarga' }],
+          actions: [{ id: 'menu', label: '🔁 Hacer otra compra' }],
         },
       ];
     }
