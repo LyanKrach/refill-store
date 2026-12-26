@@ -71,7 +71,7 @@ export function createApp() {
         // Las vistas previa generan un subdominio distinto en cada despliegue,
         // así que no se pueden enumerar: se aceptan por patrón.
         //   Firebase: mi-canal--proyecto.web.app
-        const isFirebasePreview = /^https:\/\/[\w-]+--[\w-]+\.web\.app$/.test(origin);
+        const isFirebasePreview = /^https:\/\/refill-e254f--[\w-]+\.web\.app$/.test(origin);
 
         if (allowed.includes(origin) || isFirebasePreview) {
           return callback(null, true);

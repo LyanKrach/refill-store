@@ -4,8 +4,7 @@ import { z } from 'zod';
 import { FieldValue } from 'firebase-admin/firestore';
 import { users, tickets, now } from '../config/firebase';
 import { asyncHandler, clientIp, ok, parseBody, parseParams, parseQuery, userAgent } from '../lib/http';
-import { failedPrecondition, forbidden, invalidArgument, notFound } from '../lib/errors';
-import { getPhoneLookupVariants, normalizePhone, normalizeWhatsappPhoneE164 } from '../lib/phone';
+import { failedPrecondition, forbidden, notFound } from '../lib/errors';
 import { requireAuth, currentUser } from '../middleware/auth';
 import { rateLimit } from '../middleware/rateLimit';
 import * as usersService from '../services/users';
@@ -69,6 +68,16 @@ const updateProfileSchema = z.object({
     .optional(),
 });
 
+/** Escapa entidades HTML para evitar inyección HTML en correos transaccionales. */
+export function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 meRouter.patch(
   '/',
   asyncHandler(async (req, res) => {
@@ -79,41 +88,19 @@ meRouter.patch(
       userAgent: userAgent(req),
     });
 
+    if (body.phone !== undefined) {
+      await usersService.updateUserPhoneAtomically(user.uid, body.phone);
+    }
+
     const patch: Record<string, unknown> = { updatedAt: now() };
     if (body.displayName !== undefined) patch.displayName = body.displayName;
-    if (body.phone !== undefined) {
-      if (body.phone === null || body.phone.trim() === '') {
-        patch.phone = null;
-        patch.phoneNormalized = null;
-      } else {
-        const normalized = normalizeWhatsappPhoneE164(body.phone) ?? normalizePhone(body.phone);
-        if (!normalized) {
-          throw invalidArgument('Número de teléfono inválido.');
-        }
-
-        const variants = getPhoneLookupVariants(normalized);
-        const [byNormalized, byLegacyPhone] = await Promise.all([
-          users().where('phoneNormalized', '==', normalized).limit(2).get(),
-          variants.length > 0
-            ? users().where('phone', 'in', variants.slice(0, 10)).limit(2).get()
-            : users().where('phone', '==', normalized).limit(2).get(),
-        ]);
-        const isDuplicate = [...byNormalized.docs, ...byLegacyPhone.docs].some(
-          (doc) => doc.id !== user.uid
-        );
-        if (isDuplicate) {
-          throw failedPrecondition('Este número de teléfono ya está registrado en otra cuenta.');
-        }
-
-        patch.phone = normalized;
-        patch.phoneNormalized = normalizeWhatsappPhoneE164(normalized);
-      }
-    }
     if (body.preferences) {
       patch.preferences = { ...profile.preferences, ...body.preferences };
     }
 
-    await users().doc(user.uid).set(patch, { merge: true });
+    if (Object.keys(patch).length > 1) {
+      await users().doc(user.uid).set(patch, { merge: true });
+    }
     ok(res, { profile: await usersService.getProfile(user.uid) });
   })
 );
@@ -385,7 +372,7 @@ meRouter.post(
             replyTo: emailService.DEFAULT_REPLY_TO,
             subject: `Recibimos tu ticket de soporte · ${body.subject}`,
             text: `Hola ${profile.displayName || 'Jugador'},\n\nHemos recibido tu consulta de soporte ("${body.subject}").\n\nMensaje:\n${body.message}\n\nNuestro equipo te responderá pronto. Puedes revisar el estado aquí: ${ticketUrl}\n\nEquipo de Soporte · Refill Store`,
-            html: `<div style="font-family:sans-serif;background:#0b0f19;color:#e5e7eb;padding:24px;border-radius:12px;max-width:540px;margin:0 auto;"><h2 style="color:#fff;margin-top:0;">Recibimos tu consulta de soporte</h2><p>Hola <strong>${profile.displayName || 'Jugador'}</strong>,</p><p>Tu ticket <strong>${body.subject}</strong> fue registrado y nuestro equipo lo revisará en breve.</p><div style="background:#111827;padding:14px;border-radius:8px;border:1px solid #374151;margin:16px 0;white-space:pre-wrap;">${body.message}</div><p><a href="${ticketUrl}" style="display:inline-block;padding:12px 24px;background:#e2373b;color:#fff;text-decoration:none;border-radius:8px;font-weight:600;">Ver mi ticket</a></p></div>`,
+            html: `<div style="font-family:sans-serif;background:#0b0f19;color:#e5e7eb;padding:24px;border-radius:12px;max-width:540px;margin:0 auto;"><h2 style="color:#fff;margin-top:0;">Recibimos tu consulta de soporte</h2><p>Hola <strong>${escapeHtml(profile.displayName || 'Jugador')}</strong>,</p><p>Tu ticket <strong>${escapeHtml(body.subject)}</strong> fue registrado y nuestro equipo lo revisará en breve.</p><div style="background:#111827;padding:14px;border-radius:8px;border:1px solid #374151;margin:16px 0;white-space:pre-wrap;">${escapeHtml(body.message)}</div><p><a href="${ticketUrl}" style="display:inline-block;padding:12px 24px;background:#e2373b;color:#fff;text-decoration:none;border-radius:8px;font-weight:600;">Ver mi ticket</a></p></div>`,
           })
         : Promise.resolve(),
     ]);
@@ -481,7 +468,7 @@ meRouter.post(
               replyTo: emailService.DEFAULT_REPLY_TO,
               subject: `Nueva respuesta de soporte · ${ticket.subject}`,
               text: `Hola ${ticket.userName || 'Jugador'},\n\nNuestro equipo de soporte respondió a tu consulta "${ticket.subject}":\n\n${body}\n\nPuedes ver la conversación y responder aquí: ${ticketUrl}\n\nEquipo de Soporte · Refill Store`,
-              html: `<div style="font-family:sans-serif;background:#0b0f19;color:#e5e7eb;padding:24px;border-radius:12px;max-width:540px;margin:0 auto;"><h2 style="color:#fff;margin-top:0;">Respondimos tu consulta de soporte</h2><p>Hola <strong>${ticket.userName || 'Jugador'}</strong>,</p><p>Tienes una nueva respuesta en tu ticket <strong>${ticket.subject}</strong>:</p><div style="background:#111827;padding:14px;border-radius:8px;border:1px solid #374151;margin:16px 0;white-space:pre-wrap;">${body}</div><p><a href="${ticketUrl}" style="display:inline-block;padding:12px 24px;background:#e2373b;color:#fff;text-decoration:none;border-radius:8px;font-weight:600;">Ver conversación</a></p></div>`,
+              html: `<div style="font-family:sans-serif;background:#0b0f19;color:#e5e7eb;padding:24px;border-radius:12px;max-width:540px;margin:0 auto;"><h2 style="color:#fff;margin-top:0;">Respondimos tu consulta de soporte</h2><p>Hola <strong>${escapeHtml(ticket.userName || 'Jugador')}</strong>,</p><p>Tienes una nueva respuesta en tu ticket <strong>${escapeHtml(ticket.subject)}</strong>:</p><div style="background:#111827;padding:14px;border-radius:8px;border:1px solid #374151;margin:16px 0;white-space:pre-wrap;">${escapeHtml(body)}</div><p><a href="${ticketUrl}" style="display:inline-block;padding:12px 24px;background:#e2373b;color:#fff;text-decoration:none;border-radius:8px;font-weight:600;">Ver conversación</a></p></div>`,
             })
           : Promise.resolve(),
       ]);
@@ -515,10 +502,12 @@ meRouter.post(
   '/close-account',
   asyncHandler(async (req, res) => {
     const user = currentUser(req);
+    await usersService.updateUserPhoneAtomically(user.uid, null).catch(() => undefined);
     await users().doc(user.uid).set(
       {
         displayName: 'Cuenta cerrada',
         phone: null,
+        phoneNormalized: null,
         photoURL: null,
         banned: true,
         bannedReason: 'Cierre solicitado por el usuario',

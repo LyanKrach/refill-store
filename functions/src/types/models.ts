@@ -540,6 +540,8 @@ export interface OrderPricing {
   /** Monto exacto a pagar en bolívares (lo que se compara contra Pabilo). */
   totalBs: number;
   couponCode: string | null;
+  /** Documentos candado en `couponRedemptions/` asociados a esta orden. */
+  couponReservationKeys?: string[];
   /** Código de creador usado, si hubo. */
   creatorCode: string | null;
   /** Costo del proveedor, para calcular utilidad. Sólo lo ve el staff. */

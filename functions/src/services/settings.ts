@@ -5,7 +5,8 @@
  * datos del Pago Móvil, mensajes, banderas de funcionalidades. Se cachea unos
  * segundos en memoria porque casi todos los endpoints lo consultan.
  */
-import { configDoc, now } from '../config/firebase';
+import { FieldValue } from 'firebase-admin/firestore';
+import { configDoc, db, now, privateAppConfigDoc } from '../config/firebase';
 import { DEFAULT_TIERS } from '../lib/tiers';
 import type { AppConfig, PublicConfig } from '../types/models';
 import {
@@ -164,37 +165,214 @@ export function invalidateConfigCache(): void {
   invalidatePublicCatalogCache();
 }
 
+const PRIVATE_TOP_LEVEL_KEYS = ['alerts', 'pricing', 'email'] as const;
+
+function getPrivateAppDoc() {
+  if (typeof privateAppConfigDoc === 'function') return privateAppConfigDoc();
+  return db.collection('privateConfig').doc('app');
+}
+
+function splitConfigPatch(patch: Record<string, unknown>): {
+  publicPatch: Record<string, unknown>;
+  privatePatch: Record<string, unknown>;
+} {
+  const publicPatch: Record<string, unknown> = {};
+  const privatePatch: Record<string, unknown> = {};
+
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) continue;
+    if ((PRIVATE_TOP_LEVEL_KEYS as readonly string[]).includes(key)) {
+      privatePatch[key] = value;
+      continue;
+    }
+    if (key === 'whatsapp' && typeof value === 'object' && value !== null && !Array.isArray(value)) {
+      const wa = value as Record<string, unknown>;
+      if (wa.adminNumber !== undefined) {
+        privatePatch.whatsapp = { adminNumber: wa.adminNumber };
+      }
+      const pubWa: Record<string, unknown> = {};
+      for (const [wk, wv] of Object.entries(wa)) {
+        if (wk !== 'adminNumber' && wv !== undefined) pubWa[wk] = wv;
+      }
+      if (Object.keys(pubWa).length > 0) {
+        publicPatch.whatsapp = pubWa;
+      }
+      continue;
+    }
+    publicPatch[key] = value;
+  }
+
+  return { publicPatch, privatePatch };
+}
+
+function mergeStoredSources(
+  publicStored: Record<string, unknown> | undefined,
+  privateStored: Record<string, unknown> | undefined
+): Record<string, unknown> | undefined {
+  if (!publicStored && !privateStored) return undefined;
+  const combined: Record<string, unknown> = { ...(publicStored ?? {}) };
+  if (privateStored) {
+    for (const key of PRIVATE_TOP_LEVEL_KEYS) {
+      if (privateStored[key] !== undefined) {
+        combined[key] = privateStored[key];
+      }
+    }
+    const privWa = privateStored.whatsapp;
+    if (privWa && typeof privWa === 'object' && !Array.isArray(privWa)) {
+      const pubWa =
+        combined.whatsapp && typeof combined.whatsapp === 'object' && !Array.isArray(combined.whatsapp)
+          ? (combined.whatsapp as Record<string, unknown>)
+          : {};
+      combined.whatsapp = {
+        ...pubWa,
+        ...(privWa as Record<string, unknown>),
+      };
+    }
+  }
+  return combined;
+}
+
 export async function getConfig(options: { fresh?: boolean } = {}): Promise<AppConfig> {
   if (!options.fresh && cached && cached.expiresAt > Date.now()) {
     return cached.value;
   }
 
-  const snap = await configDoc().get();
-  const value = mergeConfig(snap.data());
+  const [snap, privSnap] = await Promise.all([
+    configDoc().get(),
+    getPrivateAppDoc().get().catch(() => null),
+  ]);
+  const combined = mergeStoredSources(
+    snap.data() as Record<string, unknown> | undefined,
+    privSnap?.exists ? (privSnap.data() as Record<string, unknown>) : undefined
+  );
+  const value = mergeConfig(combined);
   cached = { value, expiresAt: Date.now() + CACHE_TTL_MS };
   return value;
 }
 
-/** Crea el documento de configuración si aún no existe. */
+/** Crea los documentos de configuración si aún no existen (separando campos sensibles). */
 export async function ensureConfig(): Promise<AppConfig> {
   const snap = await configDoc().get();
   if (!snap.exists) {
-    await configDoc().set({ ...DEFAULT_CONFIG, updatedAt: now() });
+    const { publicPatch, privatePatch } = splitConfigPatch(
+      DEFAULT_CONFIG as unknown as Record<string, unknown>
+    );
+    const ts = now();
+    await Promise.all([
+      configDoc().set({ ...publicPatch, updatedAt: ts }),
+      getPrivateAppDoc().set({ ...privatePatch, updatedAt: ts }, { merge: true }),
+    ]);
     invalidateConfigCache();
     return { ...DEFAULT_CONFIG };
   }
   return getConfig({ fresh: true });
 }
 
-/** Actualiza parcialmente la configuración desde el panel. */
+/** Migra campos sensibles legacy de `config/app` a `privateConfig/app` y los elimina de `config/app`. */
+export async function migrateSensitiveConfigToPrivate(
+  updatedBy = 'system:migration'
+): Promise<{ migrated: boolean; movedFields: string[] }> {
+  const [pubSnap, privSnap] = await Promise.all([
+    configDoc().get(),
+    getPrivateAppDoc().get(),
+  ]);
+  if (!pubSnap.exists) return { migrated: false, movedFields: [] };
+
+  const pubData = (pubSnap.data() ?? {}) as Record<string, unknown>;
+  const privData = privSnap.exists ? ((privSnap.data() ?? {}) as Record<string, unknown>) : {};
+  const privWrite: Record<string, unknown> = {};
+  const pubDelete: Record<string, unknown> = {};
+  const movedFields: string[] = [];
+
+  for (const key of PRIVATE_TOP_LEVEL_KEYS) {
+    if (pubData[key] !== undefined) {
+      if (privData[key] === undefined) {
+        privWrite[key] = pubData[key];
+      }
+      pubDelete[key] = FieldValue.delete();
+      movedFields.push(key);
+    }
+  }
+
+  const pubWa = pubData.whatsapp as Record<string, unknown> | undefined;
+  if (pubWa && typeof pubWa === 'object' && pubWa.adminNumber !== undefined) {
+    const privWa = privData.whatsapp as Record<string, unknown> | undefined;
+    if (!privWa || privWa.adminNumber === undefined) {
+      privWrite.whatsapp = { adminNumber: pubWa.adminNumber };
+    }
+    pubDelete.whatsapp = { adminNumber: FieldValue.delete() };
+    movedFields.push('whatsapp.adminNumber');
+  }
+
+  if (movedFields.length === 0) return { migrated: false, movedFields: [] };
+
+  const ts = now();
+  if (Object.keys(privWrite).length > 0) {
+    await getPrivateAppDoc().set({ ...privWrite, updatedAt: ts, updatedBy }, { merge: true });
+  }
+  await configDoc().set({ ...pubDelete, updatedAt: ts, updatedBy }, { merge: true });
+  invalidateConfigCache();
+  return { migrated: true, movedFields };
+}
+
+/** Actualiza parcialmente la configuración desde el panel, aislando campos sensibles. */
 export async function updateConfig(
   patch: Record<string, unknown>,
   updatedBy: string | null
 ): Promise<AppConfig> {
-  await configDoc().set(
-    { ...patch, updatedAt: now(), updatedBy },
-    { merge: true }
-  );
+  const { publicPatch, privatePatch } = splitConfigPatch(patch);
+  const ts = now();
+
+  // Garantiza que ningún campo sensible heredado permanezca en `config/app`.
+  const [pubSnap, privSnap] = await Promise.all([
+    configDoc().get(),
+    getPrivateAppDoc().get().catch(() => null),
+  ]);
+  const pubData = pubSnap.exists ? ((pubSnap.data() ?? {}) as Record<string, unknown>) : {};
+  const privData = privSnap?.exists ? ((privSnap.data() ?? {}) as Record<string, unknown>) : {};
+  const legacyToCopy: Record<string, unknown> = {};
+  const publicDeletes: Record<string, unknown> = {};
+
+  for (const key of PRIVATE_TOP_LEVEL_KEYS) {
+    if (pubData[key] !== undefined) {
+      if (privData[key] === undefined && privatePatch[key] === undefined) {
+        legacyToCopy[key] = pubData[key];
+      }
+      publicDeletes[key] = FieldValue.delete();
+    }
+  }
+  const pubWa = pubData.whatsapp as Record<string, unknown> | undefined;
+  const privWa = privData.whatsapp as Record<string, unknown> | undefined;
+  const hasLegacyAdminNumber = Boolean(pubWa && typeof pubWa === 'object' && pubWa.adminNumber !== undefined);
+  if (hasLegacyAdminNumber) {
+    const incomingPrivWa = (privatePatch.whatsapp ?? {}) as Record<string, unknown>;
+    if (privWa?.adminNumber === undefined && incomingPrivWa.adminNumber === undefined) {
+      legacyToCopy.whatsapp = { adminNumber: pubWa!.adminNumber };
+    }
+  }
+
+  const finalPrivateWrite = { ...legacyToCopy, ...privatePatch };
+  if (Object.keys(finalPrivateWrite).length > 0) {
+    await getPrivateAppDoc().set(
+      { ...finalPrivateWrite, updatedAt: ts, updatedBy },
+      { merge: true }
+    );
+  }
+
+  const finalPublicWrite: Record<string, unknown> = {
+    ...publicPatch,
+    ...publicDeletes,
+    updatedAt: ts,
+    updatedBy,
+  };
+  if (hasLegacyAdminNumber || (publicPatch.whatsapp && typeof publicPatch.whatsapp === 'object')) {
+    finalPublicWrite.whatsapp = {
+      ...((publicPatch.whatsapp as Record<string, unknown> | undefined) ?? {}),
+      ...(hasLegacyAdminNumber ? { adminNumber: FieldValue.delete() } : {}),
+    };
+  }
+
+  await configDoc().set(finalPublicWrite, { merge: true });
   invalidateConfigCache();
   return getConfig({ fresh: true });
 }

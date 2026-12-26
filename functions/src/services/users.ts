@@ -6,7 +6,7 @@
  * flujo de compra necesita el perfil ya listo en ese mismo instante.
  */
 import { FieldValue } from 'firebase-admin/firestore';
-import { auth, db, users, registrationRequests, privateSecurityConfigDoc, now } from '../config/firebase';
+import { auth, db, phoneLocks, users, registrationRequests, privateSecurityConfigDoc, now } from '../config/firebase';
 import {
   canonicalizeEmail,
   generateReferralCode,
@@ -15,12 +15,12 @@ import {
   isGmailEmail,
   isOwnReservedEmail,
 } from '../lib/ids';
-import { emailNotVerified, failedPrecondition, forbidden, invalidArgument, notFound } from '../lib/errors';
+import { conflict, emailNotVerified, failedPrecondition, forbidden, invalidArgument, notFound } from '../lib/errors';
 import { log } from '../lib/logger';
 import { round } from '../lib/money';
 import * as stats from './stats';
 import * as tiers from '../lib/tiers';
-import { normalizeWhatsappPhoneE164 } from '../lib/phone';
+import { getPhoneLookupVariants, normalizePhone, normalizeWhatsappPhoneE164 } from '../lib/phone';
 import { getConfig } from './settings';
 import { sendWelcomeEmail } from './welcomeEmail';
 import type { AuthUser } from '../middleware/auth';
@@ -658,6 +658,97 @@ export async function moveWallet(input: WalletMovementInput): Promise<{
 }> {
   const result = await db.runTransaction((tx) => moveWalletInTx(tx, input));
   return { balanceUsd: result.balanceUsd, transactionId: result.transactionId };
+}
+
+function getPhoneLocksCol() {
+  if (typeof phoneLocks === 'function') return phoneLocks();
+  return db.collection('phoneLocks');
+}
+
+/**
+ * Actualiza (o elimina) el teléfono del usuario garantizando unicidad atómica
+ * mediante candado `phoneLocks/{e164}` en una transacción de Firestore.
+ * Libera el candado anterior si el usuario cambia o borra su número y responde
+ * HTTP 409 si el teléfono ya pertenece a otra cuenta.
+ */
+export async function updateUserPhoneAtomically(
+  uid: string,
+  rawPhone: string | null
+): Promise<{ phone: string | null; phoneNormalized: string | null }> {
+  const isClearing = rawPhone === null || rawPhone.trim() === '';
+  const normalized = isClearing
+    ? null
+    : (normalizeWhatsappPhoneE164(rawPhone) ?? normalizePhone(rawPhone));
+
+  if (!isClearing && !normalized) {
+    throw invalidArgument('Número de teléfono inválido.');
+  }
+
+  const normalizedE164 = normalized ? normalizeWhatsappPhoneE164(normalized) : null;
+  const lockKey = normalizedE164 ?? normalized;
+
+  // Chequeo previo contra cuentas legacy que pudieran tener el teléfono sin doc en `phoneLocks`.
+  if (normalized) {
+    const variants = getPhoneLookupVariants(normalized);
+    const [byNormalized, byLegacyPhone] = await Promise.all([
+      users().where('phoneNormalized', '==', normalized).limit(2).get(),
+      variants.length > 0
+        ? users().where('phone', 'in', variants.slice(0, 10)).limit(2).get()
+        : users().where('phone', '==', normalized).limit(2).get(),
+    ]);
+    const isDuplicate = [...byNormalized.docs, ...byLegacyPhone.docs].some(
+      (doc) => doc.id !== uid
+    );
+    if (isDuplicate) {
+      throw conflict('Este número de teléfono ya está registrado en otra cuenta.');
+    }
+  }
+
+  const locksCol = getPhoneLocksCol();
+  const userRef = users().doc(uid);
+
+  await db.runTransaction(async (tx) => {
+    const userSnap = await tx.get(userRef);
+    const currentData = userSnap.data() as { phone?: string | null; phoneNormalized?: string | null } | undefined;
+    const oldRaw = currentData?.phoneNormalized ?? currentData?.phone ?? null;
+    const oldKey = oldRaw
+      ? (normalizeWhatsappPhoneE164(oldRaw) ?? normalizePhone(oldRaw) ?? null)
+      : null;
+
+    const newLockRef = lockKey ? locksCol.doc(lockKey) : null;
+    const oldLockRef = oldKey && oldKey !== lockKey ? locksCol.doc(oldKey) : null;
+
+    const [newLockSnap, oldLockSnap] = await Promise.all([
+      newLockRef ? tx.get(newLockRef) : Promise.resolve(null),
+      oldLockRef ? tx.get(oldLockRef) : Promise.resolve(null),
+    ]);
+
+    if (newLockSnap?.exists) {
+      const ownerUid = newLockSnap.data()?.uid as string | undefined;
+      if (ownerUid && ownerUid !== uid) {
+        throw conflict('Este número de teléfono ya está registrado en otra cuenta.');
+      }
+    }
+
+    const timestamp = now();
+    if (oldLockRef && oldLockSnap?.exists && oldLockSnap.data()?.uid === uid) {
+      tx.delete(oldLockRef);
+    }
+    if (newLockRef && lockKey) {
+      tx.set(newLockRef, { uid, phone: lockKey, updatedAt: timestamp }, { merge: true });
+    }
+    tx.set(
+      userRef,
+      {
+        phone: normalized,
+        phoneNormalized: normalizedE164,
+        updatedAt: timestamp,
+      },
+      { merge: true }
+    );
+  });
+
+  return { phone: normalized, phoneNormalized: normalizedE164 };
 }
 
 /** Ajuste manual de saldo desde el panel (reembolsos, cortesías). */

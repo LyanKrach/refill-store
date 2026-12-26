@@ -65,6 +65,10 @@ export const COLLECTIONS = {
   registrationRequests: 'registrationRequests',
   /** Inventario privado de cuentas para entrega instantánea (ej. Muse IA). */
   accountInventory: 'accountInventory',
+  /** Candado atómico de unicidad de teléfono (doc id = teléfono E.164). */
+  phoneLocks: 'phoneLocks',
+  /** Reservas y consumos atómicos de cupones. */
+  couponRedemptions: 'couponRedemptions',
 } as const;
 
 export const CONFIG_DOC_ID = 'app';
@@ -92,7 +96,11 @@ export const bankLedger = () => db.collection(COLLECTIONS.bankLedger);
 export const bcvRates = () => db.collection(COLLECTIONS.bcvRates);
 export const registrationRequests = () => db.collection(COLLECTIONS.registrationRequests);
 export const accountInventory = () => db.collection(COLLECTIONS.accountInventory);
+export const phoneLocks = () => db.collection(COLLECTIONS.phoneLocks);
+export const couponRedemptions = () => db.collection(COLLECTIONS.couponRedemptions);
 export const configDoc = () => db.collection(COLLECTIONS.config).doc(CONFIG_DOC_ID);
+/** Configuración privada de la tienda (alertas, adminNumber, márgenes, email). */
+export const privateAppConfigDoc = () => db.collection('privateConfig').doc('app');
 /** Configuración editable del módulo Cotizador y Regalos de Steam. */
 export const steamGifterConfigDoc = () => db.collection(COLLECTIONS.config).doc('steamGifter');
 /** Configuración privada que no se expone por las reglas públicas de Firestore. */

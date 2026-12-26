@@ -1,9 +1,80 @@
 /** Cupones de descuento: validación y consumo. */
 import { FieldValue } from 'firebase-admin/firestore';
-import { coupons, orders, now, Timestamp } from '../config/firebase';
+import { couponRedemptions, coupons, db, orders, now, Timestamp } from '../config/firebase';
 import { failedPrecondition, notFound } from '../lib/errors';
 import { round } from '../lib/money';
 import type { Coupon, OrderStatus } from '../types/models';
+
+const COUPON_LOCK_SCAN_CAP = 20;
+
+function getRedemptionsCol() {
+  if (typeof couponRedemptions === 'function') return couponRedemptions();
+  return db.collection('couponRedemptions');
+}
+
+function sanitizeLockSegment(value: string): string {
+  return value.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '_').slice(0, 80);
+}
+
+function evaluateCouponRules(
+  coupon: Coupon,
+  options: {
+    subtotalUsd: number;
+    gameId: string;
+    productId: string;
+    clientPlatform?: 'web' | 'app';
+  }
+): number {
+  if (!coupon.active) throw failedPrecondition('Ese cupón ya no está activo.');
+  const audience = coupon.audience ?? 'both';
+  if (audience !== 'both' && audience !== (options.clientPlatform ?? 'web')) {
+    throw failedPrecondition(
+      audience === 'app'
+        ? 'Ese cupón sólo se puede usar desde la app.'
+        : 'Ese cupón sólo se puede usar desde la web.'
+    );
+  }
+
+  const nowMs = Date.now();
+  const from = toMillis(coupon.validFrom);
+  const until = toMillis(coupon.validUntil);
+  if (from !== null && nowMs < from) throw failedPrecondition('Ese cupón todavía no es válido.');
+  if (until !== null && nowMs > until) throw failedPrecondition('Ese cupón ya venció.');
+
+  if (options.subtotalUsd < coupon.minOrderUsd) {
+    throw failedPrecondition(
+      `Ese cupón aplica en compras desde $${coupon.minOrderUsd.toFixed(2)}.`
+    );
+  }
+
+  if ((coupon.gameIds ?? []).length > 0 && !coupon.gameIds.includes(options.gameId)) {
+    throw failedPrecondition('Ese cupón no aplica para este juego.');
+  }
+
+  if ((coupon.productIds ?? []).length > 0 && !coupon.productIds.includes(options.productId)) {
+    throw failedPrecondition('Ese cupón no aplica para este producto.');
+  }
+
+  let discountUsd =
+    coupon.type === 'percent'
+      ? (options.subtotalUsd * coupon.value) / 100
+      : coupon.value;
+
+  if (coupon.maxDiscountUsd !== null && coupon.maxDiscountUsd !== undefined) {
+    discountUsd = Math.min(discountUsd, coupon.maxDiscountUsd);
+  }
+
+  // Nunca dejar el total en cero o negativo.
+  discountUsd = Math.min(discountUsd, round(options.subtotalUsd - 0.01, 2));
+  return round(Math.max(discountUsd, 0), 2);
+}
+
+export interface CouponReservationPlan {
+  coupon: Coupon;
+  discountUsd: number;
+  reservationKeys: string[];
+  applyWrites: (tx: FirebaseFirestore.Transaction) => void;
+}
 
 export interface CouponEvaluation {
   coupon: Coupon;
@@ -168,11 +239,220 @@ export async function evaluate(options: {
   return { coupon, discountUsd: round(Math.max(discountUsd, 0), 2) };
 }
 
-/** Incrementa el contador de usos. Se llama al confirmar el pago. */
-export async function consume(code: string): Promise<void> {
-  await coupons()
-    .doc(code.trim().toUpperCase())
-    .set({ usageCount: FieldValue.increment(1), updatedAt: now() }, { merge: true });
+/**
+ * Fase de lectura + validación + plan de escritura para reservar un cupón dentro
+ * de la transacción de `createOrder`. Impide TOCTOU en `usageLimit` y `perUserLimit`.
+ */
+export async function prepareCouponReservationInTx(
+  tx: FirebaseFirestore.Transaction,
+  options: {
+    code: string;
+    uid: string;
+    subtotalUsd: number;
+    gameId: string;
+    productId: string;
+    playerId?: string | null;
+    clientPlatform?: 'web' | 'app';
+    orderId: string;
+  }
+): Promise<CouponReservationPlan> {
+  const code = options.code.trim().toUpperCase();
+  const couponRef = coupons().doc(code);
+  const couponSnap = await tx.get(couponRef);
+  if (!couponSnap.exists) throw notFound('Ese cupón no existe.');
+
+  const rawCoupon = couponSnap.data() as Record<string, unknown>;
+  const coupon = { code: couponSnap.id, ...rawCoupon } as Coupon;
+  const usageCount = Number(rawCoupon.usageCount ?? 0);
+  const activeReservations = Number(rawCoupon.activeReservations ?? 0);
+
+  const discountUsd = evaluateCouponRules(coupon, options);
+
+  if (coupon.usageLimit !== null && coupon.usageLimit !== undefined) {
+    if (usageCount + activeReservations >= coupon.usageLimit) {
+      throw failedPrecondition('Ese cupón alcanzó su límite de usos.');
+    }
+  }
+
+  const perUserLimit = Number(coupon.perUserLimit ?? 0);
+  const redemptionsCol = getRedemptionsCol();
+  const reservationKeys: string[] = [];
+  const cleanUid = sanitizeLockSegment(options.uid);
+  const cleanGame = sanitizeLockSegment(options.gameId);
+  const cleanPlayer = options.playerId ? sanitizeLockSegment(options.playerId) : '';
+
+  if (perUserLimit > 0 && perUserLimit <= COUPON_LOCK_SCAN_CAP) {
+    const userKeys = Array.from({ length: perUserLimit }, (_, i) => `${code}__u__${cleanUid}__s${i}`);
+    const playerKeys = cleanPlayer
+      ? Array.from({ length: perUserLimit }, (_, i) => `${code}__p__${cleanGame}__${cleanPlayer}__s${i}`)
+      : [];
+
+    const [userSnaps, playerSnaps] = await Promise.all([
+      Promise.all(userKeys.map((k) => tx.get(redemptionsCol.doc(k)))),
+      playerKeys.length > 0
+        ? Promise.all(playerKeys.map((k) => tx.get(redemptionsCol.doc(k))))
+        : Promise.resolve([]),
+    ]);
+
+    const freeUserIdx = userSnaps.findIndex(
+      (s) => !s.exists || s.data()?.status === 'released'
+    );
+    if (freeUserIdx === -1) {
+      throw failedPrecondition('Ya usaste ese cupón el máximo de veces permitido.');
+    }
+    reservationKeys.push(userKeys[freeUserIdx]);
+
+    if (playerKeys.length > 0) {
+      const freePlayerIdx = playerSnaps.findIndex(
+        (s) => !s.exists || s.data()?.status === 'released'
+      );
+      if (freePlayerIdx === -1) {
+        throw failedPrecondition(
+          'Ese cupón ya se usó para recargar esa cuenta del juego el máximo de veces permitido.'
+        );
+      }
+      reservationKeys.push(playerKeys[freePlayerIdx]);
+    }
+  }
+
+  return {
+    coupon,
+    discountUsd,
+    reservationKeys,
+    applyWrites: (writeTx: FirebaseFirestore.Transaction) => {
+      const ts = now();
+      for (const key of reservationKeys) {
+        writeTx.set(redemptionsCol.doc(key), {
+          code,
+          uid: options.uid,
+          gameId: options.gameId,
+          playerId: options.playerId ?? null,
+          orderId: options.orderId,
+          status: 'reserved',
+          createdAt: ts,
+          updatedAt: ts,
+        });
+      }
+      writeTx.set(
+        couponRef,
+        {
+          activeReservations: Math.max(0, activeReservations) + 1,
+          updatedAt: ts,
+        },
+        { merge: true }
+      );
+    },
+  };
+}
+
+/** Incrementa el contador de usos (idempotente cuando se pasan `reservationKeys`). */
+export async function consume(
+  code: string,
+  options?: { orderId?: string; reservationKeys?: string[] }
+): Promise<void> {
+  const normalizedCode = code.trim().toUpperCase();
+  const couponRef = coupons().doc(normalizedCode);
+  const keys = (options?.reservationKeys ?? []).filter(Boolean);
+
+  if (keys.length === 0) {
+    await couponRef.set(
+      { usageCount: FieldValue.increment(1), updatedAt: now() },
+      { merge: true }
+    );
+    return;
+  }
+
+  const redemptionsCol = getRedemptionsCol();
+  await db.runTransaction(async (tx) => {
+    const [couponSnap, ...keySnaps] = await Promise.all([
+      tx.get(couponRef),
+      ...keys.map((key) => tx.get(redemptionsCol.doc(key))),
+    ]);
+
+    const anyAlreadyConsumed = keySnaps.some(
+      (snap) => snap.exists && snap.data()?.status === 'consumed'
+    );
+    if (anyAlreadyConsumed) return;
+
+    const hadReservation = keySnaps.some(
+      (snap) =>
+        snap.exists &&
+        snap.data()?.status === 'reserved' &&
+        (!options?.orderId || snap.data()?.orderId === options.orderId)
+    );
+    const ts = now();
+    const currentUsage = Number(couponSnap.data()?.usageCount ?? 0);
+    const currentActive = Number(couponSnap.data()?.activeReservations ?? 0);
+
+    for (let i = 0; i < keys.length; i += 1) {
+      const snap = keySnaps[i];
+      if (!snap.exists || !options?.orderId || snap.data()?.orderId === options.orderId) {
+        tx.set(
+          redemptionsCol.doc(keys[i]),
+          { status: 'consumed', updatedAt: ts },
+          { merge: true }
+        );
+      }
+    }
+
+    tx.set(
+      couponRef,
+      {
+        usageCount: currentUsage + 1,
+        ...(hadReservation ? { activeReservations: Math.max(0, currentActive - 1) } : {}),
+        updatedAt: ts,
+      },
+      { merge: true }
+    );
+  });
+}
+
+/** Libera una reserva de cupón cuando la orden se cancela o expira (idempotente). */
+export async function releaseReservation(
+  code: string,
+  options: { orderId: string; reservationKeys?: string[] }
+): Promise<void> {
+  const keys = (options.reservationKeys ?? []).filter(Boolean);
+  if (keys.length === 0) return;
+
+  const normalizedCode = code.trim().toUpperCase();
+  const couponRef = coupons().doc(normalizedCode);
+  const redemptionsCol = getRedemptionsCol();
+
+  await db.runTransaction(async (tx) => {
+    const [couponSnap, ...keySnaps] = await Promise.all([
+      tx.get(couponRef),
+      ...keys.map((key) => tx.get(redemptionsCol.doc(key))),
+    ]);
+
+    const matchingReserved = keySnaps
+      .map((snap, idx) => ({ snap, key: keys[idx] }))
+      .filter(
+        ({ snap }) =>
+          snap.exists &&
+          snap.data()?.status === 'reserved' &&
+          snap.data()?.orderId === options.orderId
+      );
+    if (matchingReserved.length === 0) return;
+
+    const ts = now();
+    const currentActive = Number(couponSnap.data()?.activeReservations ?? 0);
+    for (const { key } of matchingReserved) {
+      tx.set(
+        redemptionsCol.doc(key),
+        { status: 'released', updatedAt: ts },
+        { merge: true }
+      );
+    }
+    tx.set(
+      couponRef,
+      {
+        activeReservations: Math.max(0, currentActive - 1),
+        updatedAt: ts,
+      },
+      { merge: true }
+    );
+  });
 }
 
 export async function list(): Promise<Coupon[]> {

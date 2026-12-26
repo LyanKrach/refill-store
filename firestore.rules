@@ -67,17 +67,32 @@ service cloud.firestore {
       allow read: if isSelf(uid) || isStaff();
 
       // El usuario sólo puede tocar preferencias cosméticas de su perfil.
-      // Nada de role, walletBalance, banned, stats, points… eso es del backend.
+      // Nada de role, walletBalance, banned, stats, points, phone… eso es del backend.
       allow update: if isSelf(uid) && onlyChanges([
-        'displayName', 'photoURL', 'photoUrl', 'avatarUrl', 'phone',
+        'displayName', 'photoURL', 'photoUrl', 'avatarUrl',
         'preferences', 'updatedAt'
-      ]);
+      ])
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['displayName'])
+          || (request.resource.data.displayName is string && request.resource.data.displayName.size() <= 60))
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['photoURL'])
+          || request.resource.data.photoURL == null
+          || (request.resource.data.photoURL is string && (request.resource.data.photoURL == '' || (request.resource.data.photoURL.matches('^https://.*') && request.resource.data.photoURL.size() <= 1000))))
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['photoUrl'])
+          || request.resource.data.photoUrl == null
+          || (request.resource.data.photoUrl is string && (request.resource.data.photoUrl == '' || (request.resource.data.photoUrl.matches('^https://.*') && request.resource.data.photoUrl.size() <= 1000))))
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['avatarUrl'])
+          || request.resource.data.avatarUrl == null
+          || (request.resource.data.avatarUrl is string && (request.resource.data.avatarUrl == '' || (request.resource.data.avatarUrl.matches('^https://.*') && request.resource.data.avatarUrl.size() <= 1000))))
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['preferences'])
+          || (request.resource.data.preferences is map
+            && request.resource.data.preferences.keys().hasOnly(['notifyEmail', 'notifyOrderUpdates'])));
 
       allow create, delete: if false;
 
-      // IDs de jugador guardados: propiedad total del usuario.
+      // IDs de jugador guardados: lectura del dueño o staff; escritura sólo backend (/api/me/player-ids).
       match /playerIds/{playerIdDoc} {
-        allow read, write: if isSelf(uid);
+        allow read: if isSelf(uid) || isStaff();
+        allow write: if false;
       }
 
       // Movimientos de la cartera: el usuario los LEE, nunca los escribe. El
@@ -228,6 +243,16 @@ service cloud.firestore {
     // Inventario de cuentas y credenciales (Muse IA / entrega instantánea).
     // Sólo se accede y asigna mediante Cloud Functions con Admin SDK.
     match /accountInventory/{docId} {
+      allow read, write: if false;
+    }
+
+    // Candado atómico de unicidad de teléfono. Sólo Admin SDK.
+    match /phoneLocks/{phone} {
+      allow read, write: if false;
+    }
+
+    // Reservas y consumos atómicos de cupones. Sólo Admin SDK.
+    match /couponRedemptions/{redemptionId} {
       allow read, write: if false;
     }
 

@@ -467,75 +467,10 @@ export async function resolveWebUserForWhatsappOrder(params: {
     }
   }
 
-  const cleanPlayerId = (params.playerId ?? '').trim();
-  if (cleanPlayerId) {
-    const isAcceptablePlayerMatch = (candidate: UserProfile): boolean => {
-      if (isAdminUserProfile(candidate)) return false;
-      if (normalizedPhone) {
-        const candidatePhone = normalizeWhatsappPhoneE164(
-          candidate.phoneNormalized ?? candidate.phone ?? null
-        );
-        if (candidatePhone && candidatePhone !== normalizedPhone) return false;
-      }
-      return true;
-    };
-
-    // 1) Subcolección `users/{uid}/playerIds` si collectionGroup está disponible
-    const dbWithGroup = db as FirebaseFirestore.Firestore & {
-      collectionGroup?: (collectionId: string) => FirebaseFirestore.Query;
-    };
-    if (typeof dbWithGroup.collectionGroup === 'function') {
-      try {
-        const groupSnap = await dbWithGroup
-          .collectionGroup('playerIds')
-          .where('playerId', '==', cleanPlayerId)
-          .limit(5)
-          .get();
-        for (const pDoc of groupSnap.docs) {
-          const parentUserRef = pDoc.ref?.parent?.parent;
-          if (parentUserRef) {
-            const uSnap = await parentUserRef.get();
-            if (uSnap.exists) {
-              const candidate = { uid: uSnap.id, ...(uSnap.data() as Omit<UserProfile, 'uid'>) };
-              if (isAcceptablePlayerMatch(candidate)) {
-                return candidate;
-              }
-            }
-          }
-        }
-      } catch (err) {
-        log.warn('Búsqueda collectionGroup(playerIds) omitida en sync WhatsApp', {
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-    }
-
-    // 2) Historial de órdenes Web autenticadas con el mismo `playerId` (excluyendo admins)
-    try {
-      const ordSnap = await orders().where('playerId', '==', cleanPlayerId).limit(10).get();
-      for (const ordDoc of ordSnap.docs) {
-        const ordData = ordDoc.data() as Partial<Order>;
-        if (
-          ordData.uid &&
-          !ordData.uid.startsWith('whatsapp:') &&
-          ordData.uid !== ADMIN_FALLBACK_UID
-        ) {
-          const uSnap = await users().doc(ordData.uid).get();
-          if (uSnap.exists) {
-            const candidate = { uid: uSnap.id, ...(uSnap.data() as Omit<UserProfile, 'uid'>) };
-            if (isAcceptablePlayerMatch(candidate)) {
-              return candidate;
-            }
-          }
-        }
-      }
-    } catch (err) {
-      log.warn('Búsqueda de usuario por órdenes previas omitida en sync WhatsApp', {
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }
-
+  // Seguridad C-2: NO se atribuyen órdenes ni excedentes por `playerId` ni por
+  // `collectionGroup('playerIds')`, porque los Player IDs son públicos y cualquiera
+  // podría guardar el ID de otra persona para secuestrar sus órdenes/RefillCoins.
+  // Solo se atribuye por `explicitUserId` (validado) o teléfono único en `PATCH /api/me`.
   return null;
 }
 

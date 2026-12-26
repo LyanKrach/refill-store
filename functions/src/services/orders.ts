@@ -530,16 +530,21 @@ export async function createOrder(
   const unitUsd = round(product.priceUsd, 4);
   const subtotalUsd = round(unitUsd * quantity, 4);
 
-  let discountUsd = 0;
+  let baseDiscountUsd = 0;
   let couponCode: string | null = null;
+  let couponReservationKeys: string[] = [];
+  const wantsCoupon = Boolean(input.couponCode && config.features.couponsEnabled);
+  const canReserveCouponInTx =
+    wantsCoupon && typeof couponsService.prepareCouponReservationInTx === 'function';
 
   // Descuento por nivel de fidelidad (siempre aplica, no requiere cupón).
   const tierPercent = await usersService.tierDiscountPercent(profile.tier);
   if (tierPercent > 0) {
-    discountUsd = round((subtotalUsd * tierPercent) / 100, 2);
+    baseDiscountUsd = round((subtotalUsd * tierPercent) / 100, 2);
   }
 
-  if (input.couponCode && config.features.couponsEnabled) {
+  // Fallback sólo para entornos de test legacy sin `prepareCouponReservationInTx`.
+  if (wantsCoupon && !canReserveCouponInTx && input.couponCode) {
     const evaluation = await couponsService.evaluate({
       code: input.couponCode,
       uid: user.uid,
@@ -549,7 +554,7 @@ export async function createOrder(
       playerId: playerData.playerId,
       clientPlatform: input.clientPlatform ?? 'web',
     });
-    discountUsd = round(discountUsd + evaluation.discountUsd, 2);
+    baseDiscountUsd = round(baseDiscountUsd + evaluation.discountUsd, 2);
     couponCode = evaluation.coupon.code;
   }
 
@@ -581,13 +586,13 @@ export async function createOrder(
     const resolved = await creatorsService.resolveForPurchase(input.creatorCode, user.uid);
     creatorRef = resolved.ref;
     if (resolved.creator.discountPercent > 0) {
-      discountUsd = round(discountUsd + (subtotalUsd * resolved.creator.discountPercent) / 100, 2);
+      baseDiscountUsd = round(baseDiscountUsd + (subtotalUsd * resolved.creator.discountPercent) / 100, 2);
     }
   }
 
   // Nunca por debajo de un céntimo: el monto debe poder pagarse y verificarse.
-  discountUsd = Math.min(discountUsd, round(subtotalUsd - 0.01, 4));
-  const totalUsd = round(subtotalUsd - discountUsd, 4);
+  let discountUsd = Math.min(baseDiscountUsd, round(subtotalUsd - 0.01, 4));
+  let totalUsd = round(subtotalUsd - discountUsd, 4);
   const rate = config.rate.value;
   const costUsd = round(product.costUsd * quantity, 4);
 
@@ -630,11 +635,25 @@ export async function createOrder(
   const timestamp = now();
   const expiresAt = minutesFromNow(config.checkout.orderExpiryMinutes);
 
-  const buildOrderPayload = (split: {
-    walletAppliedUsd: number;
-    amountDueUsd: number;
-    paidWithWallet: boolean;
-  }): { order: Omit<Order, 'id'>; totalBs: number } => {
+  const buildOrderPayload = (
+    split: {
+      walletAppliedUsd: number;
+      amountDueUsd: number;
+      paidWithWallet: boolean;
+    },
+    pricingOverride?: {
+      discountUsd: number;
+      totalUsd: number;
+      couponCode: string | null;
+      couponReservationKeys: string[];
+    }
+  ): { order: Omit<Order, 'id'>; totalBs: number } => {
+    const finalDiscountUsd = pricingOverride ? pricingOverride.discountUsd : discountUsd;
+    const finalTotalUsd = pricingOverride ? pricingOverride.totalUsd : totalUsd;
+    const finalCouponCode = pricingOverride ? pricingOverride.couponCode : couponCode;
+    const finalReservationKeys = pricingOverride
+      ? pricingOverride.couponReservationKeys
+      : couponReservationKeys;
     const paymentMethod: PaymentMethod = split.paidWithWallet
       ? 'wallet'
       : wantsTransfer
@@ -678,9 +697,9 @@ export async function createOrder(
       productIds,
       montoBs: totalBs,
       tasaBcv: rate,
-      montoUsd: totalUsd,
+      montoUsd: finalTotalUsd,
       costoProveedorUsd: costUsd,
-      gananciaNetaUsd: round(totalUsd - costUsd, 4),
+      gananciaNetaUsd: round(finalTotalUsd - costUsd, 4),
       tipoDespacho: product.fulfillment === 'auto' ? 'AUTOMATICO' : 'MANUAL',
       ...(split.paidWithWallet
         ? { estado: product.fulfillment === 'auto' ? 'PAGO_VALIDADO' : 'REVISION_MANUAL' }
@@ -711,16 +730,17 @@ export async function createOrder(
         unitUsd,
         quantity,
         subtotalUsd,
-        discountUsd,
-        totalUsd,
+        discountUsd: finalDiscountUsd,
+        totalUsd: finalTotalUsd,
         walletAppliedUsd: split.walletAppliedUsd,
         amountDueUsd: split.amountDueUsd,
         rate,
         totalBs,
-        couponCode,
+        couponCode: finalCouponCode,
+        ...(finalReservationKeys.length > 0 ? { couponReservationKeys: finalReservationKeys } : {}),
         creatorCode: creatorRef?.code ?? null,
         costUsd,
-        profitUsd: round(totalUsd - costUsd, 4),
+        profitUsd: round(finalTotalUsd - costUsd, 4),
       },
       creator: creatorRef,
       contactPhone,
@@ -772,25 +792,57 @@ export async function createOrder(
   let paidWithWallet = false;
   let totalBs = 0;
 
-  if (input.useWallet && walletEnabled) {
+  if ((input.useWallet && walletEnabled) || canReserveCouponInTx) {
     const movementId = `order_${orderRef.id}`;
     const txOutcome = await db.runTransaction(async (tx) => {
-      const walletState = await usersService.readWalletInTx(tx, user.uid, movementId);
-      const liveBalance = walletState.userSnap.exists
-        ? ((walletState.userSnap.data()?.walletBalanceUsd as number | undefined) ?? 0)
+      const [walletState, couponPlan] = await Promise.all([
+        input.useWallet && walletEnabled
+          ? usersService.readWalletInTx(tx, user.uid, movementId)
+          : Promise.resolve(null),
+        canReserveCouponInTx && input.couponCode
+          ? couponsService.prepareCouponReservationInTx(tx, {
+              code: input.couponCode,
+              uid: user.uid,
+              subtotalUsd,
+              gameId: game.id,
+              productId: product.id,
+              playerId: playerData.playerId,
+              clientPlatform: input.clientPlatform ?? 'web',
+              orderId: orderRef.id,
+            })
+          : Promise.resolve(null),
+      ]);
+
+      const nextDiscountUsd = Math.min(
+        round(baseDiscountUsd + (couponPlan?.discountUsd ?? 0), 2),
+        round(subtotalUsd - 0.01, 4)
+      );
+      const nextTotalUsd = round(subtotalUsd - nextDiscountUsd, 4);
+      const nextCouponCode = couponPlan?.coupon.code ?? couponCode;
+      const nextReservationKeys = couponPlan?.reservationKeys ?? [];
+
+      const liveBalance = walletState
+        ? walletState.userSnap.exists
+          ? ((walletState.userSnap.data()?.walletBalanceUsd as number | undefined) ?? 0)
+          : (profile.walletBalanceUsd ?? 0)
         : (profile.walletBalanceUsd ?? 0);
 
       const split = computeWalletSplit({
-        useWallet: true,
-        walletEnabled: true,
+        useWallet: Boolean(input.useWallet && walletEnabled),
+        walletEnabled,
         walletBalanceUsd: liveBalance,
-        totalUsd,
+        totalUsd: nextTotalUsd,
         walletAmountUsd: input.walletAmountUsd,
       });
 
-      const built = buildOrderPayload(split);
+      const built = buildOrderPayload(split, {
+        discountUsd: nextDiscountUsd,
+        totalUsd: nextTotalUsd,
+        couponCode: nextCouponCode,
+        couponReservationKeys: nextReservationKeys,
+      });
 
-      if (split.walletAppliedUsd > 0) {
+      if (walletState && split.walletAppliedUsd > 0) {
         usersService.writeWalletInTx(tx, walletState, {
           uid: user.uid,
           deltaUsd: -split.walletAppliedUsd,
@@ -801,6 +853,10 @@ export async function createOrder(
         });
       }
 
+      if (couponPlan) {
+        couponPlan.applyWrites(tx);
+      }
+
       tx.set(orderRef, built.order);
 
       return {
@@ -808,6 +864,10 @@ export async function createOrder(
         totalBs: built.totalBs,
         walletAppliedUsd: split.walletAppliedUsd,
         paidWithWallet: split.paidWithWallet,
+        discountUsd: nextDiscountUsd,
+        totalUsd: nextTotalUsd,
+        couponCode: nextCouponCode,
+        couponReservationKeys: nextReservationKeys,
       };
     });
 
@@ -815,6 +875,10 @@ export async function createOrder(
     totalBs = txOutcome.totalBs;
     walletAppliedUsd = txOutcome.walletAppliedUsd;
     paidWithWallet = txOutcome.paidWithWallet;
+    discountUsd = txOutcome.discountUsd;
+    totalUsd = txOutcome.totalUsd;
+    couponCode = txOutcome.couponCode;
+    couponReservationKeys = txOutcome.couponReservationKeys;
   } else {
     const split = computeWalletSplit({
       useWallet: false,
@@ -863,7 +927,12 @@ export async function createOrder(
   if (paidWithWallet) {
     await Promise.all([
       catalog.decrementStock(product.id, quantity),
-      couponCode ? couponsService.consume(couponCode) : Promise.resolve(),
+      couponCode
+        ? couponsService.consume(couponCode, {
+            orderId: orderRef.id,
+            reservationKeys: couponReservationKeys,
+          })
+        : Promise.resolve(),
       sendOrderEmail('payment_verified', orderRef.id),
     ]);
 
@@ -1372,6 +1441,9 @@ async function claimPaymentVerification(
     if (current.status === 'verifying') return { kind: 'in_progress', order: current };
     if (!['awaiting_payment', 'payment_rejected'].includes(current.status)) {
       throw failedPrecondition('Esta orden ya no admite verificación de pago.');
+    }
+    if (current.pricing?.walletRefunded === true || current.refundedAt != null) {
+      throw failedPrecondition('Esta orden ya fue reembolsada o cancelada.');
     }
     if (current.expiresAt.toMillis() < Date.now()) {
       throw failedPrecondition('Esta orden expiró. Crea una nueva con la tasa vigente.');
@@ -2108,7 +2180,37 @@ export async function verifyPayment(
     amountCheck.shortfallBs > 0 &&
     (result.reportedAmount ?? 0) > 0;
 
+  let canonicalLockIds = extractPabiloCanonicalLockIds(result.raw, esBinancePay);
+  let canonicalLocksClaimed = false;
+
   if (esParcial) {
+    const partialCanonicalClaim = await claimPabiloMovementLocks(canonicalLockIds, order, reference);
+    if (partialCanonicalClaim.kind === 'conflict') {
+      await releaseReferenceLock(reference, orderId);
+      const reason = partialCanonicalClaim.conflictOrderCode
+        ? `Ese pago ya fue utilizado en la orden ${partialCanonicalClaim.conflictOrderCode}.`
+        : 'Ese pago ya está asociado a otra orden.';
+      await orders().doc(orderId).set(
+        {
+          status: 'payment_rejected',
+          payment: {
+            ...clearedPaymentRefFields(),
+            lastAttemptedReference: reference,
+          },
+          updatedAt: now(),
+        },
+        { merge: true }
+      );
+      await addEvent({
+        orderId,
+        type: 'payment_duplicate',
+        message: reason,
+        status: 'payment_rejected',
+      });
+      throw paymentRejected(reason, { canRetry: true, expiresAt: nuevoVencimiento.toMillis() });
+    }
+    canonicalLocksClaimed = true;
+
     // El candado NO se libera: esa referencia queda consumida por esta orden.
     const abonado = reportedAmountBs!;
     const totalPagado = round(yaPagadoBs + abonado, 2);
@@ -2322,31 +2424,33 @@ export async function verifyPayment(
   // Candados secundarios sobre el movimiento/referencia canónica devuelta por
   // Pabilo (`pabilo_id_*` y `bank_ref_*`) antes de acreditar excedente o marcar
   // pagada la orden. Se reservan juntos o no se reserva ninguno.
-  const canonicalLockIds = extractPabiloCanonicalLockIds(result.raw, esBinancePay);
-  const canonicalClaim = await claimPabiloMovementLocks(canonicalLockIds, order, reference);
-  if (canonicalClaim.kind === 'conflict') {
-    await releaseReferenceLock(reference, orderId);
-    const reason = canonicalClaim.conflictOrderCode
-      ? `Ese pago ya fue utilizado en la orden ${canonicalClaim.conflictOrderCode}.`
-      : 'Ese pago ya está asociado a otra orden.';
-    await orders().doc(orderId).set(
-      {
-        status: 'payment_rejected',
-        payment: {
-          ...clearedPaymentRefFields(),
-          lastAttemptedReference: reference,
+  canonicalLockIds = extractPabiloCanonicalLockIds(result.raw, esBinancePay);
+  if (!canonicalLocksClaimed) {
+    const canonicalClaim = await claimPabiloMovementLocks(canonicalLockIds, order, reference);
+    if (canonicalClaim.kind === 'conflict') {
+      await releaseReferenceLock(reference, orderId);
+      const reason = canonicalClaim.conflictOrderCode
+        ? `Ese pago ya fue utilizado en la orden ${canonicalClaim.conflictOrderCode}.`
+        : 'Ese pago ya está asociado a otra orden.';
+      await orders().doc(orderId).set(
+        {
+          status: 'payment_rejected',
+          payment: {
+            ...clearedPaymentRefFields(),
+            lastAttemptedReference: reference,
+          },
+          updatedAt: now(),
         },
-        updatedAt: now(),
-      },
-      { merge: true }
-    );
-    await addEvent({
-      orderId,
-      type: 'payment_duplicate',
-      message: reason,
-      status: 'payment_rejected',
-    });
-    throw paymentRejected(reason, { canRetry: true, expiresAt: nuevoVencimiento.toMillis() });
+        { merge: true }
+      );
+      await addEvent({
+        orderId,
+        type: 'payment_duplicate',
+        message: reason,
+        status: 'payment_rejected',
+      });
+      throw paymentRejected(reason, { canRetry: true, expiresAt: nuevoVencimiento.toMillis() });
+    }
   }
 
     // --- Cálculo del excedente de pago (Sobran bolívares / USDT) ---
@@ -2531,7 +2635,10 @@ export async function verifyPayment(
         ? catalog.decrementStock(order.productId, order.pricing.quantity)
         : Promise.resolve(),
       order.pricing.couponCode
-        ? couponsService.consume(order.pricing.couponCode)
+        ? couponsService.consume(order.pricing.couponCode, {
+            orderId,
+            reservationKeys: order.pricing.couponReservationKeys,
+          })
         : Promise.resolve(),
       surplusIsRelevant
         ? adminAlerts.alert({
@@ -2797,13 +2904,27 @@ export async function refundWalletIfApplied(order: Order, reason?: string): Prom
   return outcome.refundedAmountUsd;
 }
 
-/** Cierra una orden impaga y devuelve el saldo que hubiera consumido. */
+/** Cierra una orden impaga y devuelve el saldo que hubiera consumido de forma atómica. */
 async function expireOrder(order: Order): Promise<void> {
-  const refunded = await refundWalletIfApplied(order, `Orden ${order.code} caducada`);
+  const outcome = await executeOrderRefundTx({
+    orderId: order.id,
+    allowedStatuses: ['awaiting_payment', 'payment_rejected'],
+    targetStatus: 'expired',
+    motivo: `Orden ${order.code} caducada`,
+    toWallet: true,
+    amountMode: 'applied_and_partial',
+  });
+  if (!outcome.statusChanged) return;
 
-  await orders()
-    .doc(order.id)
-    .set({ status: 'expired', updatedAt: now() }, { merge: true });
+  const refunded = outcome.refundedAmountUsd;
+  if (outcome.order.pricing?.couponCode && typeof couponsService.releaseReservation === 'function') {
+    await couponsService
+      .releaseReservation(outcome.order.pricing.couponCode, {
+        orderId: order.id,
+        reservationKeys: outcome.order.pricing.couponReservationKeys,
+      })
+      .catch(() => undefined);
+  }
 
   await addEvent({
     orderId: order.id,
@@ -2892,63 +3013,102 @@ export async function setPaymentMethod(
  * manual), sin pedir referencia ni consultar al banco.
  */
 export async function payWithWallet(user: AuthUser, orderId: string): Promise<Order> {
-  const order = await getOrderFor(orderId, user);
+  const preOrder = await getOrderFor(orderId, user);
   const config = await getConfig();
   assertStoreNotInMaintenance(config, user);
 
-  if (!['awaiting_payment', 'payment_rejected'].includes(order.status)) {
-    throw failedPrecondition('Esta orden ya no admite pago.');
-  }
-  if (order.gameId === 'wallet') {
-    throw failedPrecondition('Una recarga de saldo no se puede pagar con el propio saldo.');
-  }
   if (config.checkout.walletEnabled === false) {
     throw failedPrecondition('El pago con RefillCoins no está disponible ahora mismo.');
-  }
-  if ((order.payment.paidBs ?? 0) > 0) {
-    throw failedPrecondition(
-      'Esta orden ya tiene un pago parcial. Completa la diferencia con el mismo método.'
-    );
-  }
-  if (order.expiresAt.toMillis() < Date.now()) {
-    throw failedPrecondition('La orden expiró. Crea una nueva.');
-  }
-
-  const dueUsd = round(order.pricing.amountDueUsd ?? order.pricing.totalUsd, 2);
-  if (dueUsd <= 0) {
-    throw failedPrecondition('Esta orden no tiene nada pendiente de pago.');
   }
 
   const profile = await usersService.ensureProfile(user);
   usersService.assertNotBanned(profile);
   await usersService.assertEmailVerified(user, profile);
 
-  if (round(profile.walletBalanceUsd ?? 0, 2) < dueUsd) {
-    throw failedPrecondition(
-      `Saldo insuficiente: necesitas $${dueUsd.toFixed(2)} RefillCoins y tienes $${round(profile.walletBalanceUsd ?? 0, 2).toFixed(2)}.`,
-      { code: 'insufficient_wallet' }
+  const orderRef = orders().doc(orderId);
+  const movementId = `pay_wallet_${orderId}`;
+
+  // Validación de estado + débito con movementId determinístico + transición a `paid`
+  // ocurren en una ÚNICA transacción atómica (evita TOCTOU con cancelOrder y doble débito).
+  const txOutcome = await db.runTransaction(async (tx) => {
+    const [orderSnap, walletState] = await Promise.all([
+      tx.get(orderRef),
+      usersService.readWalletInTx(tx, preOrder.uid, movementId),
+    ]);
+    if (!orderSnap.exists) throw notFound('Orden no encontrada.');
+
+    const current = { id: orderSnap.id, ...orderSnap.data() } as Order;
+    if (current.uid !== preOrder.uid) throw forbidden('Esa orden no es tuya.');
+
+    // Si este mismo paymentId determinístico ya se aplicó en una llamada concurrente,
+    // devolvemos la orden sin volver a debitar ni re-despachar.
+    if (walletState.movementSnap?.exists) {
+      return { order: current, dueUsd: 0, alreadyPaid: true };
+    }
+
+    if (!['awaiting_payment', 'payment_rejected'].includes(current.status)) {
+      throw failedPrecondition('Esta orden ya no admite pago.');
+    }
+    if (current.pricing?.walletRefunded === true || current.refundedAt != null) {
+      throw failedPrecondition('Esta orden ya fue reembolsada o cancelada.');
+    }
+    if (current.gameId === 'wallet') {
+      throw failedPrecondition('Una recarga de saldo no se puede pagar con el propio saldo.');
+    }
+    if ((current.payment?.paidBs ?? 0) > 0) {
+      throw failedPrecondition(
+        'Esta orden ya tiene un pago parcial. Completa la diferencia con el mismo método.'
+      );
+    }
+    if (current.expiresAt.toMillis() < Date.now()) {
+      throw failedPrecondition('La orden expiró. Crea una nueva.');
+    }
+
+    const dueUsd = round(current.pricing.amountDueUsd ?? current.pricing.totalUsd, 2);
+    if (dueUsd <= 0) {
+      throw failedPrecondition('Esta orden no tiene nada pendiente de pago.');
+    }
+
+    const liveBalance = round(
+      (walletState.userSnap.data()?.walletBalanceUsd as number | undefined) ?? 0,
+      2
     );
+    if (liveBalance < dueUsd) {
+      throw failedPrecondition(
+        `Saldo insuficiente: necesitas $${dueUsd.toFixed(2)} RefillCoins y tienes $${liveBalance.toFixed(2)}.`,
+        { code: 'insufficient_wallet' }
+      );
+    }
+
+    usersService.writeWalletInTx(tx, walletState, {
+      uid: current.uid,
+      deltaUsd: -dueUsd,
+      reason: `Pago de la orden ${current.productName}`,
+      orderId,
+      orderCode: current.code,
+      movementId,
+    });
+
+    const timestamp = now();
+    tx.update(orderRef, {
+      status: 'paid',
+      estado: current.fulfillment === 'auto' ? 'PAGO_VALIDADO' : 'REVISION_MANUAL',
+      'payment.method': 'wallet',
+      'payment.verifiedAt': timestamp,
+      'pricing.walletAppliedUsd': round((current.pricing.walletAppliedUsd ?? 0) + dueUsd, 2),
+      'pricing.amountDueUsd': 0,
+      updatedAt: timestamp,
+    });
+
+    return { order: current, dueUsd, alreadyPaid: false };
+  });
+
+  if (txOutcome.alreadyPaid) {
+    return getOrder(orderId);
   }
 
-  // Lanza si el saldo no alcanza en el instante del débito.
-  await usersService.moveWallet({
-    uid: order.uid,
-    deltaUsd: -dueUsd,
-    reason: `Pago de la orden ${order.productName}`,
-    orderId,
-    orderCode: order.code,
-  });
-
-  const timestamp = now();
-  await orders().doc(orderId).update({
-    status: 'paid',
-    estado: order.fulfillment === 'auto' ? 'PAGO_VALIDADO' : 'REVISION_MANUAL',
-    'payment.method': 'wallet',
-    'payment.verifiedAt': timestamp,
-    'pricing.walletAppliedUsd': round((order.pricing.walletAppliedUsd ?? 0) + dueUsd, 2),
-    'pricing.amountDueUsd': 0,
-    updatedAt: timestamp,
-  });
+  const order = txOutcome.order;
+  const dueUsd = txOutcome.dueUsd;
 
   await Promise.all([
     addEvent({
@@ -2969,7 +3129,12 @@ export async function payWithWallet(user: AuthUser, orderId: string): Promise<Or
       data: { dueUsd },
     }),
     catalog.decrementStock(order.productId, order.pricing.quantity),
-    order.pricing.couponCode ? couponsService.consume(order.pricing.couponCode) : Promise.resolve(),
+    order.pricing.couponCode
+      ? couponsService.consume(order.pricing.couponCode, {
+          orderId,
+          reservationKeys: order.pricing.couponReservationKeys,
+        })
+      : Promise.resolve(),
     sendOrderEmail('payment_verified', orderId),
   ]);
 
@@ -2986,13 +3151,30 @@ export async function payWithWallet(user: AuthUser, orderId: string): Promise<Or
 export async function cancelOrder(user: AuthUser, orderId: string): Promise<Order> {
   const order = await getOrderFor(orderId, user);
 
-  if (!['awaiting_payment', 'payment_rejected'].includes(order.status)) {
+  const outcome = await executeOrderRefundTx({
+    orderId,
+    allowedStatuses: ['awaiting_payment', 'payment_rejected'],
+    targetStatus: 'cancelled',
+    motivo: `Orden ${order.code} cancelada`,
+    actorUid: user.uid,
+    toWallet: true,
+    amountMode: 'applied_and_partial',
+  });
+
+  if (!outcome.statusChanged) {
     throw failedPrecondition('Esta orden ya no se puede cancelar.');
   }
 
-  const refunded = await refundWalletIfApplied(order, `Orden ${order.code} cancelada`);
+  const refunded = outcome.refundedAmountUsd;
+  if (outcome.order.pricing?.couponCode && typeof couponsService.releaseReservation === 'function') {
+    await couponsService
+      .releaseReservation(outcome.order.pricing.couponCode, {
+        orderId,
+        reservationKeys: outcome.order.pricing.couponReservationKeys,
+      })
+      .catch(() => undefined);
+  }
 
-  await orders().doc(orderId).set({ status: 'cancelled', updatedAt: now() }, { merge: true });
   await addEvent({
     orderId,
     type: 'cancelled',

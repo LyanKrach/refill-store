@@ -826,6 +826,13 @@ adminRouter.post(
   })
 );
 
+/** Neutraliza fórmulas de hoja de cálculo y escapa caracteres CSV. */
+export function escapeCsvCell(value: unknown): string {
+  const raw = value === null || value === undefined ? '' : String(value);
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+}
+
 /** Exportación CSV del periodo indicado. */
 adminRouter.get(
   '/orders/export/csv',
@@ -853,11 +860,6 @@ adminRouter.get(
       'utilidad_usd',
     ].join(',');
 
-    const escape = (value: unknown) => {
-      const text = value === null || value === undefined ? '' : String(value);
-      return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-    };
-
     const rows = list.map((order) =>
       [
         order.code,
@@ -875,7 +877,7 @@ adminRouter.get(
         order.pricing.costUsd,
         order.pricing.profitUsd,
       ]
-        .map(escape)
+        .map(escapeCsvCell)
         .join(',')
     );
 
@@ -3062,6 +3064,47 @@ const uploadImageSchema = z.object({
   contentType: z.string().trim().optional(),
 });
 
+const ALLOWED_UPLOAD_IMAGE_MIMES = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+} as const;
+
+type AllowedUploadImageMime = keyof typeof ALLOWED_UPLOAD_IMAGE_MIMES;
+
+function matchesAllowedImageMagicBytes(buffer: Buffer, mimeType: AllowedUploadImageMime): boolean {
+  if (mimeType === 'image/jpeg') {
+    return buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  }
+  if (mimeType === 'image/png') {
+    return (
+      buffer.length >= 8 &&
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47 &&
+      buffer[4] === 0x0d &&
+      buffer[5] === 0x0a &&
+      buffer[6] === 0x1a &&
+      buffer[7] === 0x0a
+    );
+  }
+  if (mimeType === 'image/webp') {
+    return (
+      buffer.length >= 12 &&
+      buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+    );
+  }
+  if (mimeType === 'image/gif') {
+    if (buffer.length < 6) return false;
+    const sig = buffer.subarray(0, 6).toString('ascii');
+    return sig === 'GIF87a' || sig === 'GIF89a';
+  }
+  return false;
+}
+
 adminRouter.post(
   '/upload-image',
   requireStaff,
@@ -3069,12 +3112,12 @@ adminRouter.post(
     const { data, folder, contentType } = parseBody(req, uploadImageSchema);
 
     let buffer: Buffer;
-    let mimeType = contentType || 'image/webp';
+    let rawMime = (contentType || 'image/webp').trim().toLowerCase();
 
     if (data.startsWith('data:')) {
       const match = data.match(/^data:([^;]+);base64,(.+)$/);
       if (match) {
-        mimeType = match[1];
+        rawMime = match[1].trim().toLowerCase();
         buffer = Buffer.from(match[2], 'base64');
       } else {
         buffer = Buffer.from(data.split(',')[1] || data, 'base64');
@@ -3083,22 +3126,23 @@ adminRouter.post(
       buffer = Buffer.from(data, 'base64');
     }
 
-    if (!mimeType.startsWith('image/')) {
-      throw invalidArgument('El archivo subido no es una imagen válida.');
+    const normalizedMime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+    if (!(normalizedMime in ALLOWED_UPLOAD_IMAGE_MIMES)) {
+      throw invalidArgument('Sólo se permiten imágenes JPEG, PNG, WEBP o GIF (sin SVG).');
     }
+    const mimeType = normalizedMime as AllowedUploadImageMime;
 
     if (buffer.length > 5 * 1024 * 1024) {
       throw invalidArgument('La imagen no puede pesar más de 5 MB.');
     }
 
+    if (!matchesAllowedImageMagicBytes(buffer, mimeType)) {
+      throw invalidArgument('El contenido del archivo no coincide con una imagen válida.');
+    }
+
     const bucketName = process.env.STORAGE_BUCKET || 'refill-e254f-catalogo';
     const bucket = getStorage().bucket(bucketName);
-
-    let ext = 'webp';
-    if (mimeType === 'image/png') ext = 'png';
-    else if (mimeType === 'image/jpeg' || mimeType === 'image/jpg') ext = 'jpg';
-    else if (mimeType === 'image/svg+xml') ext = 'svg';
-    else if (mimeType === 'image/gif') ext = 'gif';
+    const ext = ALLOWED_UPLOAD_IMAGE_MIMES[mimeType];
 
     const safeFolder = folder.replace(/[^a-zA-Z0-9_-]/g, '') || 'banners';
     const fileId = `${Date.now()}-${randomUUID().slice(0, 8)}`;

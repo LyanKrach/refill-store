@@ -74,3 +74,12 @@ export function rateLimit(options: RateLimitOptions): RequestHandler {
     }
   };
 }
+
+/** Presupuesto global compartido para llamadas a Gemini (Rex IA y lectura de comprobantes). */
+export const geminiGlobalRateLimit = rateLimit({
+  name: 'gemini_global',
+  max: 120,
+  windowSeconds: 60,
+  keyResolver: () => 'gemini_global',
+  message: 'El asistente está recibiendo muchas consultas en este momento. Intenta en un minuto.',
+});

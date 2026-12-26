@@ -21,7 +21,7 @@ import {
 } from '../lib/storefront';
 import { PAGE_LIMIT } from '../lib/pagination';
 import { getCachedPublicCatalog } from '../lib/publicCatalogCache';
-import { rateLimit } from '../middleware/rateLimit';
+import { geminiGlobalRateLimit, rateLimit } from '../middleware/rateLimit';
 import * as fazerCards from '../services/fazercards';
 import * as chatbotService from '../services/chatbot';
 import * as centralOne from '../services/centralOne';
@@ -48,11 +48,11 @@ const chatbotAnswerSchema = z.object({
     .array(
       z.object({
         role: z.enum(['user', 'assistant']),
-        content: z.string().trim().min(1).max(1500),
+        content: z.string().trim().min(1).max(600),
       })
     )
     .min(1)
-    .max(12)
+    .max(6)
     .superRefine((messages, context) => {
       if (messages[messages.length - 1]?.role !== 'user') {
         context.addIssue({ code: z.ZodIssueCode.custom, message: 'El último mensaje debe ser una pregunta.' });
@@ -78,6 +78,7 @@ publicRouter.post(
     keyResolver: (req) => clientIp(req) ?? req.user?.uid ?? 'anon',
     message: 'Enviaste varias preguntas seguidas. Espera un momento e inténtalo de nuevo.',
   }),
+  geminiGlobalRateLimit,
   asyncHandler(async (req, res) => {
     const { messages } = parseBody(req, chatbotAnswerSchema);
     const answer = await chatbotService.answerSupportQuestion(messages, resolveStorefront(req));
@@ -490,6 +491,12 @@ publicRouter.post(
     message: 'Has realizado varias consultas seguidas. Espera un momento antes de intentar de nuevo.',
   }),
   asyncHandler(async (req, res) => {
+    const allowedGlobal = await consumeCentralOneValidateBudget(req, res);
+    if (!allowedGlobal) {
+      throw failedPrecondition(
+        'Estamos verificando muchos IDs en este momento. Espera unos segundos e intenta de nuevo.'
+      );
+    }
     const body = parseBody(
       req,
       z.object({

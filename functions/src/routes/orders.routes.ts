@@ -11,7 +11,7 @@ import {
   userAgent,
 } from '../lib/http';
 import { requireAuth, currentUser } from '../middleware/auth';
-import { rateLimit } from '../middleware/rateLimit';
+import { geminiGlobalRateLimit, rateLimit } from '../middleware/rateLimit';
 import * as ordersService from '../services/orders';
 import * as usersService from '../services/users';
 import * as couponsService from '../services/coupons';
@@ -274,6 +274,14 @@ ordersRouter.post(
     windowSeconds: 300,
     message: 'Has analizado muchos comprobantes seguidos. Espera unos minutos o ingresa la referencia manualmente.',
   }),
+  rateLimit({
+    name: 'analyze_payment_proof_ip',
+    max: 20,
+    windowSeconds: 300,
+    keyResolver: (req) => clientIp(req) ?? 'anon',
+    message: 'Has analizado muchos comprobantes desde esta conexión. Espera unos minutos o ingresa la referencia manualmente.',
+  }),
+  geminiGlobalRateLimit,
   asyncHandler(async (req, res) => {
     const user = currentUser(req);
     const config = await getConfig();

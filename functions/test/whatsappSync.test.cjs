@@ -393,7 +393,7 @@ test('3) syncWhatsappOrder vincula usuario Web por teléfono, incrementa gasto a
   assert.equal(orderData.subOrdenes.length, 2);
 });
 
-test('4) Endpoint HTTP POST /api/orders/sync-whatsapp valida x-api-secret y vincula por playerId histórico', async () => {
+test('4) Endpoint HTTP POST /api/orders/sync-whatsapp valida x-api-secret y NO vincula por playerId histórico (C-2)', async () => {
   store.clear();
 
   await mockDb.collection('users').doc('user-by-playerid').set({
@@ -431,7 +431,7 @@ test('4) Endpoint HTTP POST /api/orders/sync-whatsapp valida x-api-secret y vinc
     });
     assert.equal(unauthRes.status, 401);
 
-    // Con x-api-secret válido -> 200 y sube a Oro (96 + 5.50 = 101.50 >= 100)
+    // Con x-api-secret válido pero sin coincidencia de teléfono -> NO vincula por playerId público (C-2)
     const okRes = await fetch(`http://127.0.0.1:${port}/api/orders/sync-whatsapp`, {
       method: 'POST',
       headers: {
@@ -459,12 +459,11 @@ test('4) Endpoint HTTP POST /api/orders/sync-whatsapp valida x-api-secret y vinc
     assert.equal(okRes.status, 200);
     const body = await okRes.json();
     assert.equal(body.ok, true);
-    assert.equal(body.matchedUserId, 'user-by-playerid');
-    assert.equal(body.newTier, 'oro');
+    assert.equal(body.matchedUserId, null);
 
-    const updatedUser = (await mockDb.collection('users').doc('user-by-playerid').get()).data();
-    assert.equal(updatedUser.stats.totalSpentUsd, 101.5);
-    assert.equal(updatedUser.tier, 'oro');
+    const untouchedUser = (await mockDb.collection('users').doc('user-by-playerid').get()).data();
+    assert.equal(untouchedUser.stats.totalSpentUsd, 96.0);
+    assert.equal(untouchedUser.tier, 'plata');
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

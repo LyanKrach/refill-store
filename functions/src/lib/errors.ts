@@ -58,6 +58,9 @@ export const invalidArgument = (msg: string, details?: Record<string, unknown>) 
 export const failedPrecondition = (msg: string, details?: Record<string, unknown>) =>
   new AppError('failed_precondition', msg, details);
 
+export const conflict = (msg: string, details?: Record<string, unknown>) =>
+  new AppError('already_exists', msg, details);
+
 export const rateLimited = (msg = 'Demasiadas solicitudes. Espera un momento.') =>
   new AppError('rate_limited', msg);
 

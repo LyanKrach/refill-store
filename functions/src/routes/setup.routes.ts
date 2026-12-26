@@ -12,6 +12,7 @@
  * Una vez tengas tu primer administrador, borra el secreto:
  *   firebase functions:secrets:destroy SETUP_TOKEN
  */
+import { timingSafeEqual } from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { auth } from '../config/firebase';
@@ -42,7 +43,9 @@ function assertSetupToken(token: string) {
   if (!expected) {
     throw forbidden('La configuración inicial está deshabilitada (SETUP_TOKEN no definido).');
   }
-  if (token !== expected) {
+  const bufA = Buffer.from(token, 'utf8');
+  const bufB = Buffer.from(expected, 'utf8');
+  if (bufA.length !== bufB.length || !timingSafeEqual(bufA, bufB)) {
     throw forbidden('Token de configuración inválido.');
   }
 }

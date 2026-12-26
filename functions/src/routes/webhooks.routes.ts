@@ -158,7 +158,7 @@ webhooksRouter.post(
   asyncHandler(async (req, res) => {
     const responder = (resultado: string) => res.status(200).json({ ok: true, resultado });
     const token = FAZERCARDS_WEBHOOK_TOKEN.value().trim();
-    if (PLACEHOLDERS.includes(token.toUpperCase()) || req.params.token !== token) {
+    if (PLACEHOLDERS.includes(token.toUpperCase()) || !equals(req.params.token, token)) {
       log.warn('Webhook de FazerCards con token inválido');
       return responder('token inválido');
     }
