@@ -50,7 +50,14 @@ export interface AuthCardProps {
 }
 
 export function AuthCard({ onSuccess, isModal = false }: AuthCardProps) {
-  const { signingIn, signInWithGoogle, signInWithEmail, registerWithEmail, resetPassword } = useAuth();
+  const {
+    signingIn,
+    signInWithGoogle,
+    signInWithEmail,
+    signInWithPhone,
+    registerWithEmail,
+    resetPassword,
+  } = useAuth();
 
   const [mode, setMode] = useState<Mode>('login');
   const [identifier, setIdentifier] = useState('');
@@ -86,22 +93,13 @@ export function AuthCard({ onSuccess, isModal = false }: AuthCardProps) {
 
     try {
       if (mode === 'login') {
-        let targetEmail = identifier.trim();
-        if (!targetEmail.includes('@')) {
-          const normalized = normalizePhone(targetEmail);
-          const res = await api.post<{ exists: boolean; email: string | null; maskedEmail: string | null }>(
-            '/auth/resolve-phone',
-            { phone: normalized },
-            { anonymous: true }
-          );
-          if (!res.exists || !res.email) {
-            toast.error('No encontramos ninguna cuenta asociada a este número de teléfono.');
-            return;
-          }
-          targetEmail = res.email;
+        const rawIdentifier = identifier.trim();
+        if (!rawIdentifier.includes('@')) {
+          const normalized = normalizePhone(rawIdentifier);
+          await signInWithPhone(normalized, password);
+        } else {
+          await signInWithEmail(rawIdentifier, password);
         }
-
-        await signInWithEmail(targetEmail, password);
         toast.success('¡Bienvenido de vuelta!');
         onSuccess?.();
       } else {
@@ -181,20 +179,10 @@ export function AuthCard({ onSuccess, isModal = false }: AuthCardProps) {
     }
 
     try {
-      const res = await api.post<{ exists: boolean; email: string | null; maskedEmail: string | null }>(
-        '/auth/resolve-phone',
-        { phone: normalized },
-        { anonymous: true }
-      );
-
-      if (!res.exists || !res.email) {
-        toast.error('No encontramos ninguna cuenta asociada a este número de teléfono.');
-        return;
-      }
-
-      await resetPassword(res.email);
+      const res = await resetPassword(normalized);
       toast.success(
-        `Hemos enviado las instrucciones de recuperación al correo asociado a tu número (${res.maskedEmail || res.email})`
+        res.message ||
+          'Si ese número tiene una cuenta, recibirás instrucciones en el correo asociado.'
       );
     } catch (error) {
       toast.error(authErrorMessage(error));

@@ -78,11 +78,159 @@ export interface TelegramUpdate {
 
 export interface TelegramSupportSession {
   chatId: string;
-  state?: 'awaiting_order_query' | 'awaiting_support_message' | null;
+  state?: 'awaiting_order_query' | 'awaiting_order_verification' | 'awaiting_support_message' | null;
   lastOrderId?: string | null;
   lastOrderCode?: string | null;
   lastClientRetryAt?: number | null;
+  pendingOrderQuery?: string | null;
+  pendingOrderIsManual?: boolean;
+  pendingVerificationExpiresAt?: number | null;
+  pendingVerificationAttempts?: number;
+  verifiedOrderIds?: Record<string, number>;
+  queryTimestamps?: number[];
   updatedAt?: unknown;
+}
+
+const CLIENT_QUERY_LIMIT = 10;
+const CLIENT_QUERY_WINDOW_MS = 5 * 60_000;
+const VERIFICATION_TTL_MS = 10 * 60_000;
+const VERIFIED_ORDER_TTL_MS = 30 * 60_000;
+const MAX_VERIFICATION_ATTEMPTS = 3;
+
+/** Enmascara el Player ID para clientes (ej. `9681234029` -> `968****029`). */
+export function maskPlayerId(value: string | null | undefined): string {
+  const clean = String(value ?? '').trim();
+  if (!clean) return 'N/A';
+  if (clean.length <= 4) return '****';
+  if (clean.length <= 6) {
+    return `${clean.slice(0, 1)}***${clean.slice(-2)}`;
+  }
+  return `${clean.slice(0, 3)}****${clean.slice(-3)}`;
+}
+
+/** Enmascara el nickname del jugador para clientes (ej. `Yohelvis` -> `Yo****s`). */
+export function maskPlayerNickname(value: string | null | undefined): string {
+  const clean = String(value ?? '').trim();
+  if (!clean) return '';
+  if (clean.length <= 2) return '**';
+  if (clean.length <= 4) return `${clean[0]}**${clean[clean.length - 1]}`;
+  return `${clean.slice(0, 2)}***${clean.slice(-1)}`;
+}
+
+function pruneVerifiedOrderIds(
+  map: Record<string, number> | undefined,
+  nowMs: number
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!map || typeof map !== 'object') return out;
+  for (const [orderId, expiresAt] of Object.entries(map)) {
+    if (typeof expiresAt === 'number' && expiresAt > nowMs) {
+      out[orderId] = expiresAt;
+    }
+  }
+  return out;
+}
+
+function isOrderVerifiedForSession(
+  session: TelegramSupportSession,
+  orderId: string,
+  nowMs = Date.now()
+): boolean {
+  const expiresAt = session.verifiedOrderIds?.[orderId];
+  return typeof expiresAt === 'number' && expiresAt > nowMs;
+}
+
+async function consumeClientQueryRateLimit(
+  chatId: string,
+  session: TelegramSupportSession,
+  nowMs = Date.now()
+): Promise<{ allowed: boolean; nextTimestamps: number[] }> {
+  const recent = (Array.isArray(session.queryTimestamps) ? session.queryTimestamps : []).filter(
+    (ts) => typeof ts === 'number' && nowMs - ts < CLIENT_QUERY_WINDOW_MS
+  );
+  if (recent.length >= CLIENT_QUERY_LIMIT) {
+    return { allowed: false, nextTimestamps: recent };
+  }
+  const nextTimestamps = [...recent, nowMs];
+  await updateSession(chatId, { queryTimestamps: nextTimestamps });
+  return { allowed: true, nextTimestamps };
+}
+
+function extractLast4Digits(raw: string | null | undefined): string | null {
+  const digits = String(raw ?? '').replace(/\D+/g, '');
+  if (digits.length < 4) return null;
+  return digits.slice(-4);
+}
+
+async function verifyOrderSecondFactor(order: Order, rawInput: string): Promise<boolean> {
+  const input = rawInput.trim();
+  if (!input) return false;
+
+  const emails = new Set<string>();
+  const phoneLast4 = new Set<string>();
+  const addEmail = (val: unknown) => {
+    if (typeof val !== 'string') return;
+    const clean = val.trim().toLowerCase();
+    if (clean.includes('@')) emails.add(clean);
+  };
+  const addPhone = (val: unknown) => {
+    if (typeof val !== 'string') return;
+    const trimmed = val.trim();
+    if (!trimmed || trimmed.includes('@lid')) return;
+    if (trimmed.includes('@') && !trimmed.toLowerCase().includes('@s.whatsapp.net')) return;
+    const last4 = extractLast4Digits(trimmed.replace(/@s\.whatsapp\.net$/i, ''));
+    if (last4) phoneLast4.add(last4);
+  };
+
+  const raw = order as unknown as Record<string, unknown>;
+  addEmail(order.user?.email);
+  addEmail(order.deliveryEmail);
+  addEmail(raw.userEmail);
+  addEmail(raw.customerEmail);
+  addEmail(raw.clienteContacto);
+
+  addPhone(order.contactPhone);
+  addPhone(order.customerPhone);
+  addPhone(order.customerPhoneNormalized);
+  addPhone(raw.userPhone);
+  addPhone(raw.clienteContacto);
+  if (typeof order.uid === 'string' && order.uid.startsWith('whatsapp:')) {
+    addPhone(order.uid.slice('whatsapp:'.length));
+  }
+
+  // Fallback al perfil de usuario si la orden no traía contacto directo
+  if (order.uid && !order.uid.startsWith('whatsapp:')) {
+    try {
+      const userSnap = await db.collection('users').doc(order.uid).get();
+      if (userSnap.exists) {
+        const u = userSnap.data() as Record<string, unknown>;
+        addEmail(u.email);
+        addPhone(u.phoneNormalized);
+        addPhone(u.phone);
+      }
+    } catch {
+      // Fail-closed si no se puede leer perfil
+    }
+  }
+
+  if (input.includes('@')) {
+    return emails.has(input.toLowerCase());
+  }
+  const digits = input.replace(/\D+/g, '');
+  if (digits.length >= 4 && digits.length <= 15) {
+    return phoneLast4.has(digits.slice(-4));
+  }
+  return false;
+}
+
+function clearPendingVerificationPatch(): Partial<TelegramSupportSession> {
+  return {
+    state: null,
+    pendingOrderQuery: null,
+    pendingOrderIsManual: false,
+    pendingVerificationExpiresAt: null,
+    pendingVerificationAttempts: 0,
+  };
 }
 
 // --- Configuración y Token --------------------------------------------------
@@ -387,13 +535,17 @@ function renderCustomerOrderView(order: Order): {
   const totalBs = order.pricing?.totalBs ?? (order as { totalBs?: number }).totalBs;
   const totalUsd = order.pricing?.totalUsd ?? (order as { totalUsd?: number }).totalUsd ?? 0;
 
+  const maskedId = maskPlayerId(order.playerId);
+  const maskedZone = order.playerId2 ? maskPlayerId(order.playerId2) : '';
+  const maskedNick = maskPlayerNickname(order.playerNickname);
+
   const text = [
     `📦 <b>Detalle de tu Orden</b>`,
     ``,
     `<b>Código:</b> <code>${escapeHtml(orderCode)}</code>`,
     `<b>Juego:</b> ${escapeHtml(order.gameName || 'Recarga de Juego')}`,
     `<b>Producto:</b> ${escapeHtml(order.productName || 'Diamantes / Paquete')}`,
-    `<b>ID de Jugador:</b> <code>${escapeHtml(order.playerId || 'N/A')}</code>${order.playerId2 ? ` (Zona: <code>${escapeHtml(order.playerId2)}</code>)` : ''}${order.playerNickname ? `\n<b>Nombre / Nickname:</b> <code>${escapeHtml(order.playerNickname)}</code>` : ''}`,
+    `<b>ID de Jugador:</b> <code>${escapeHtml(maskedId)}</code>${maskedZone ? ` (Zona: <code>${escapeHtml(maskedZone)}</code>)` : ''}${maskedNick ? `\n<b>Nombre / Nickname:</b> <code>${escapeHtml(maskedNick)}</code>` : ''}`,
     `<b>Monto:</b> ${totalBs ? `${totalBs.toLocaleString('es-VE')} Bs` : ''} ($${totalUsd.toFixed(2)})`,
     `<b>Estado:</b> ${statusInfo.emoji} <b>${escapeHtml(statusInfo.label)}</b>`,
   ].join('\n');
@@ -499,13 +651,180 @@ export async function handleTelegramSupportWebhook(
 
 // --- Manejador de Mensajes de Texto -----------------------------------------
 
+async function deliverVerifiedOrderResponse(
+  message: NonNullable<TelegramUpdate['message']>,
+  chatId: string,
+  order: Order,
+  isAdmin: boolean,
+  isManualIntent: boolean
+): Promise<void> {
+  const orderCode = order.code || (order as { displayId?: string }).displayId || order.id;
+  const isManualOrder = isManualIntent || order.status === 'awaiting_manual';
+
+  if (isManualOrder) {
+    const totalBs = order.pricing?.totalBs ?? (order as { totalBs?: number }).totalBs;
+    const totalUsd = order.pricing?.totalUsd ?? (order as { totalUsd?: number }).totalUsd ?? 0;
+    const formattedBs = totalBs ? `${totalBs.toLocaleString('es-VE')} Bs` : '';
+
+    // 1. Mensaje de confirmación al cliente (con Player ID enmascarado para no-admin)
+    const clientPlayerId = isAdmin ? (order.playerId || 'N/A') : maskPlayerId(order.playerId);
+    const clientPlayerZone = order.playerId2
+      ? (isAdmin ? order.playerId2 : maskPlayerId(order.playerId2))
+      : '';
+    const clientText = [
+      `🎮 <b>Recarga Manual en Proceso</b>`,
+      ``,
+      `<b>Código de Orden:</b> <code>${escapeHtml(orderCode)}</code>`,
+      `<b>Juego:</b> ${escapeHtml(order.gameName || 'Recarga Manual')}`,
+      `<b>Producto:</b> ${escapeHtml(order.productName || 'Paquete')}`,
+      `<b>Datos de Cuenta / Jugador:</b> <code>${escapeHtml(clientPlayerId)}</code>${clientPlayerZone ? ` (Zona: <code>${escapeHtml(clientPlayerZone)}</code>)` : ''}`,
+      `<b>Monto Pagado:</b> ${formattedBs} (${totalUsd.toFixed(2)})`,
+      `<b>Estado:</b> 🕒 <b>Pago Verificado · En Espera de Entrega</b>`,
+      ``,
+      `✅ <i>¡Tu pago ya está confirmado! Hemos notificado automáticamente a nuestros asesores con los datos de tu orden para realizar la recarga manual. Te notificaremos por aquí apenas esté lista.</i>`,
+    ].join('\n');
+
+    await sendTelegramMessage(chatId, clientText, {
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: '👨‍💻 Hablar con un Asesor Humano', callback_data: 'menu_support' }],
+          [{ text: '⬅️ Menú Principal', callback_data: 'main_menu' }],
+        ],
+      },
+    });
+
+    // 2. Notificación INMEDIATA al Telegram del Administrador
+    const config = await getConfig();
+    const adminChatId = config.alerts?.telegramChatId?.trim() || process.env.ADMIN_TELEGRAM_CHAT_ID?.trim();
+
+    if (adminChatId) {
+      const from = message.from;
+      const fromName = [from?.first_name, from?.last_name].filter(Boolean).join(' ') || 'Cliente Telegram';
+      const username = from?.username ? `@${from.username}` : 'Sin @username';
+      const chatUrl = from?.username
+        ? `https://t.me/${from.username}`
+        : `tg://user?id=${from?.id || chatId}`;
+
+      const reference = order.payment?.reference || (order as { paymentDetails?: { reference?: string } }).paymentDetails?.reference || 'N/A';
+      const paymentMethod = order.payment?.method || (order as { paymentDetails?: { method?: string } }).paymentDetails?.method || 'Pago Móvil';
+
+      const adminAlertText = [
+        `🚨 <b>NUEVA SOLICITUD DE ENTREGA MANUAL (Telegram)</b>`,
+        ``,
+        `👤 <b>Cliente:</b> ${escapeHtml(fromName)} (${escapeHtml(username)})`,
+        `🆔 <b>Telegram ID:</b> <code>${escapeHtml(String(from?.id || chatId))}</code>`,
+        `🔗 <b>Chat Directo:</b> <a href="${chatUrl}">${escapeHtml(chatUrl)}</a>`,
+        `📦 <b>Orden:</b> <code>${escapeHtml(orderCode)}</code> (Doc: <code>${escapeHtml(order.id)}</code>)`,
+        `🎮 <b>Juego:</b> ${escapeHtml(order.gameName || 'N/A')} · <b>Producto:</b> ${escapeHtml(order.productName || 'N/A')}`,
+        `👤 <b>Datos Cuenta:</b> <code>${escapeHtml(order.playerId || 'N/A')}</code>${order.playerId2 ? ` (Zona: <code>${escapeHtml(order.playerId2)}</code>)` : ''}`,
+        `💵 <b>Monto:</b> ${formattedBs} (${totalUsd.toFixed(2)})`,
+        `🧾 <b>Referencia:</b> <code>${escapeHtml(reference)}</code> (${escapeHtml(paymentMethod)})`,
+        `📌 <b>Estado:</b> ${escapeHtml(order.status)}`,
+      ].join('\n');
+
+      const adminButtons: TelegramInlineButton[][] = [
+        [{ text: '💬 Abrir Chat con Cliente', url: chatUrl }],
+        [{ text: '✅ Marcar Completada Manual', callback_data: `adm_comp_${order.id}` }],
+        [{ text: '🔍 Sincronizar Proveedor', callback_data: `adm_sync_${order.id}` }],
+      ];
+
+      await sendTelegramMessage(adminChatId, adminAlertText, {
+        reply_markup: { inline_keyboard: adminButtons },
+      });
+    }
+    return;
+  }
+
+  let currentOrder = order;
+  if (['dispatching', 'in_review'].includes(currentOrder.status)) {
+    try {
+      await checkOrderProviderStatus(currentOrder.id, isAdmin ? 'telegram_admin' : 'telegram_user');
+      const refreshed = await orders().doc(currentOrder.id).get();
+      if (refreshed.exists) {
+        currentOrder = { id: refreshed.id, ...refreshed.data() } as Order;
+      }
+    } catch (err) {
+      log.warn('Error al sincronizar con proveedor en consulta de Telegram', {
+        orderId: currentOrder.id,
+        error: String(err),
+      });
+    }
+  }
+
+  if (isAdmin) {
+    const view = renderAdminOrderView(currentOrder);
+    await sendTelegramMessage(chatId, view.text, { reply_markup: view.keyboard });
+  } else {
+    const view = renderCustomerOrderView(currentOrder);
+    await sendTelegramMessage(chatId, view.text, { reply_markup: view.keyboard });
+  }
+}
+
+async function initiateClientOrderLookup(
+  message: NonNullable<TelegramUpdate['message']>,
+  chatId: string,
+  session: TelegramSupportSession,
+  orderQuery: string,
+  isManualIntent: boolean
+): Promise<void> {
+  const nowMs = Date.now();
+  const limitRes = await consumeClientQueryRateLimit(chatId, session, nowMs);
+  if (!limitRes.allowed) {
+    await sendTelegramMessage(
+      chatId,
+      '⏳ Has realizado varias consultas seguidas. Espera unos minutos antes de intentar de nuevo.',
+      { reply_markup: buildMainMenuKeyboard() }
+    );
+    return;
+  }
+
+  // Si esta sesión ya verificó la orden en los últimos 30 min, mostrar directo
+  const activeVerified = pruneVerifiedOrderIds(session.verifiedOrderIds, nowMs);
+  if (Object.keys(activeVerified).length > 0) {
+    const maybeOrder = await findOrder(orderQuery);
+    if (maybeOrder && activeVerified[maybeOrder.id]) {
+      await updateSession(chatId, {
+        ...clearPendingVerificationPatch(),
+        lastOrderId: maybeOrder.id,
+        lastOrderCode: maybeOrder.code || (maybeOrder as { displayId?: string }).displayId || maybeOrder.id,
+        verifiedOrderIds: activeVerified,
+      });
+      await deliverVerifiedOrderResponse(message, chatId, maybeOrder, false, isManualIntent);
+      return;
+    }
+  }
+
+  // No confirmar si la orden existe hasta validar el segundo factor.
+  await updateSession(chatId, {
+    state: 'awaiting_order_verification',
+    pendingOrderQuery: orderQuery,
+    pendingOrderIsManual: isManualIntent,
+    pendingVerificationExpiresAt: nowMs + VERIFICATION_TTL_MS,
+    pendingVerificationAttempts: 0,
+    verifiedOrderIds: activeVerified,
+  });
+
+  await sendTelegramMessage(
+    chatId,
+    [
+      `🔐 <b>Verificación de identidad requerida</b>`,
+      ``,
+      `Por tu seguridad, para consultar <code>${escapeHtml(orderQuery)}</code> ingresa los <b>últimos 4 dígitos del teléfono</b> o el <b>correo electrónico</b> asociado a la orden:`,
+    ].join('\n'),
+    {
+      reply_markup: {
+        inline_keyboard: [[{ text: '⬅️ Cancelar y Volver', callback_data: 'main_menu' }]],
+      },
+    }
+  );
+}
+
 async function handleMessage(message: NonNullable<TelegramUpdate['message']>): Promise<void> {
   const chatId = String(message.chat.id);
   const rawText = message.text?.trim() || '';
   const session = await getSession(chatId);
   const isAdmin = await isTelegramAdmin(chatId);
 
-  // Comando /start o reinicio
   // Comando /start (con o sin deep linking) o reinicio
   if (rawText.startsWith('/start') || rawText === '/menu' || rawText.toLowerCase() === 'menu') {
     const startPayload = rawText.startsWith('/start') ? rawText.slice(6).trim() : '';
@@ -517,7 +836,7 @@ async function handleMessage(message: NonNullable<TelegramUpdate['message']>): P
       startPayload.toLowerCase() === 'support' ||
       startPayload.toLowerCase() === 'menu'
     ) {
-      await updateSession(chatId, { state: null });
+      await updateSession(chatId, clearPendingVerificationPatch());
       const config = await getConfig();
       const welcome = [
         `👋 <b>¡Bienvenido al Asistente de ${escapeHtml(config.storeName)}!</b>`,
@@ -537,9 +856,14 @@ async function handleMessage(message: NonNullable<TelegramUpdate['message']>): P
     const isManualIntent = startPayload.toLowerCase().startsWith('manual_');
     const orderQuery = startPayload.replace(/^(manual_|orden_)/i, '').trim();
 
+    if (!isAdmin) {
+      await initiateClientOrderLookup(message, chatId, session, orderQuery, isManualIntent);
+      return;
+    }
+
     await sendTelegramMessage(chatId, `🔍 Procesando tu orden <code>${escapeHtml(orderQuery)}</code>...`);
 
-    let order = await findOrder(orderQuery);
+    const order = await findOrder(orderQuery);
     if (!order) {
       await updateSession(chatId, { state: null });
       await sendTelegramMessage(
@@ -565,102 +889,82 @@ async function handleMessage(message: NonNullable<TelegramUpdate['message']>): P
       lastOrderCode: orderCode,
     });
 
-    const isManualOrder = isManualIntent || order.status === 'awaiting_manual';
+    await deliverVerifiedOrderResponse(message, chatId, order, true, isManualIntent);
+    return;
+  }
 
-    if (isManualOrder) {
-      // CASO A: Orden Manual (Roblox / operador)
-      const totalBs = order.pricing?.totalBs ?? (order as { totalBs?: number }).totalBs;
-      const totalUsd = order.pricing?.totalUsd ?? (order as { totalUsd?: number }).totalUsd ?? 0;
-      const formattedBs = totalBs ? `${totalBs.toLocaleString('es-VE')} Bs` : '';
+  // Verificación de segundo factor pendiente (clientes)
+  if (!isAdmin && session.state === 'awaiting_order_verification') {
+    const nowMs = Date.now();
+    const limitRes = await consumeClientQueryRateLimit(chatId, session, nowMs);
+    if (!limitRes.allowed) {
+      await sendTelegramMessage(
+        chatId,
+        '⏳ Has realizado varias consultas seguidas. Espera unos minutos antes de intentar de nuevo.',
+        { reply_markup: buildMainMenuKeyboard() }
+      );
+      return;
+    }
 
-      // 1. Mensaje de confirmación al cliente
-      const clientText = [
-        `🎮 <b>Recarga Manual en Proceso</b>`,
-        ``,
-        `<b>Código de Orden:</b> <code>${escapeHtml(orderCode)}</code>`,
-        `<b>Juego:</b> ${escapeHtml(order.gameName || 'Recarga Manual')}`,
-        `<b>Producto:</b> ${escapeHtml(order.productName || 'Paquete')}`,
-        `<b>Datos de Cuenta / Jugador:</b> <code>${escapeHtml(order.playerId || 'N/A')}</code>${order.playerId2 ? ` (Zona: <code>${escapeHtml(order.playerId2)}</code>)` : ''}`,
-        `<b>Monto Pagado:</b> ${formattedBs} (${totalUsd.toFixed(2)})`,
-        `<b>Estado:</b> 🕒 <b>Pago Verificado · En Espera de Entrega</b>`,
-        ``,
-        `✅ <i>¡Tu pago ya está confirmado! Hemos notificado automáticamente a nuestros asesores con los datos de tu orden para realizar la recarga manual. Te notificaremos por aquí apenas esté lista.</i>`,
-      ].join('\n');
+    const pendingQuery = session.pendingOrderQuery?.trim() || '';
+    const expiresAt = session.pendingVerificationExpiresAt ?? 0;
+    if (!pendingQuery || expiresAt <= nowMs) {
+      await updateSession(chatId, clearPendingVerificationPatch());
+      await sendTelegramMessage(
+        chatId,
+        '⏳ Tu solicitud de verificación expiró. Vuelve a enviar el código de la orden para intentarlo de nuevo.',
+        { reply_markup: buildMainMenuKeyboard() }
+      );
+      return;
+    }
 
-      await sendTelegramMessage(chatId, clientText, {
-        reply_markup: {
-          inline_keyboard: [
-            [{ text: '👨‍💻 Hablar con un Asesor Humano', callback_data: 'menu_support' }],
-            [{ text: '⬅️ Menú Principal', callback_data: 'main_menu' }],
-          ],
-        },
-      });
+    const order = await findOrder(pendingQuery);
+    const verified = order ? await verifyOrderSecondFactor(order, rawText) : false;
 
-      // 2. Notificación INMEDIATA al Telegram del Administrador
-      const config = await getConfig();
-      const adminChatId = config.alerts?.telegramChatId?.trim() || process.env.ADMIN_TELEGRAM_CHAT_ID?.trim();
-
-      if (adminChatId) {
-        const from = message.from;
-        const fromName = [from?.first_name, from?.last_name].filter(Boolean).join(' ') || 'Cliente Telegram';
-        const username = from?.username ? `@${from.username}` : 'Sin @username';
-        const chatUrl = from?.username
-          ? `https://t.me/${from.username}`
-          : `tg://user?id=${from?.id || chatId}`;
-
-        const reference = order.payment?.reference || (order as { paymentDetails?: { reference?: string } }).paymentDetails?.reference || 'N/A';
-        const paymentMethod = order.payment?.method || (order as { paymentDetails?: { method?: string } }).paymentDetails?.method || 'Pago Móvil';
-
-        const adminAlertText = [
-          `🚨 <b>NUEVA SOLICITUD DE ENTREGA MANUAL (Telegram)</b>`,
-          ``,
-          `👤 <b>Cliente:</b> ${escapeHtml(fromName)} (${escapeHtml(username)})`,
-          `🆔 <b>Telegram ID:</b> <code>${escapeHtml(String(from?.id || chatId))}</code>`,
-          `🔗 <b>Chat Directo:</b> <a href="${chatUrl}">${escapeHtml(chatUrl)}</a>`,
-          `📦 <b>Orden:</b> <code>${escapeHtml(orderCode)}</code> (Doc: <code>${escapeHtml(order.id)}</code>)`,
-          `🎮 <b>Juego:</b> ${escapeHtml(order.gameName || 'N/A')} · <b>Producto:</b> ${escapeHtml(order.productName || 'N/A')}`,
-          `👤 <b>Datos Cuenta:</b> <code>${escapeHtml(order.playerId || 'N/A')}</code>${order.playerId2 ? ` (Zona: <code>${escapeHtml(order.playerId2)}</code>)` : ''}`,
-          `💵 <b>Monto:</b> ${formattedBs} (${totalUsd.toFixed(2)})`,
-          `🧾 <b>Referencia:</b> <code>${escapeHtml(reference)}</code> (${escapeHtml(paymentMethod)})`,
-          `📌 <b>Estado:</b> ${escapeHtml(order.status)}`,
-        ].join('\n');
-
-        const adminButtons: TelegramInlineButton[][] = [
-          [{ text: '💬 Abrir Chat con Cliente', url: chatUrl }],
-          [{ text: '✅ Marcar Completada Manual', callback_data: `adm_comp_${order.id}` }],
-          [{ text: '🔍 Sincronizar Proveedor', callback_data: `adm_sync_${order.id}` }],
-        ];
-
-        await sendTelegramMessage(adminChatId, adminAlertText, {
-          reply_markup: { inline_keyboard: adminButtons },
-        });
+    if (!order || !verified) {
+      const attempts = (session.pendingVerificationAttempts ?? 0) + 1;
+      if (attempts >= MAX_VERIFICATION_ATTEMPTS) {
+        await updateSession(chatId, clearPendingVerificationPatch());
+        await sendTelegramMessage(
+          chatId,
+          '❌ No pudimos verificar la propiedad de la orden con los datos indicados. Intenta nuevamente más tarde o contacta a soporte humano.',
+          {
+            reply_markup: {
+              inline_keyboard: [
+                [{ text: '👨‍💻 Hablar con Soporte Humano', callback_data: 'menu_support' }],
+                [{ text: '⬅️ Menú Principal', callback_data: 'main_menu' }],
+              ],
+            },
+          }
+        );
+      } else {
+        await updateSession(chatId, { pendingVerificationAttempts: attempts });
+        await sendTelegramMessage(
+          chatId,
+          `❌ No pudimos verificar los datos ingresados (intento ${attempts}/${MAX_VERIFICATION_ATTEMPTS}). Ingresa los <b>últimos 4 dígitos del teléfono</b> o el <b>correo electrónico</b> asociado a la orden:`,
+          {
+            reply_markup: {
+              inline_keyboard: [[{ text: '⬅️ Cancelar y Volver', callback_data: 'main_menu' }]],
+            },
+          }
+        );
       }
       return;
     }
 
-    // CASO B: Consulta directa con deep link de orden automática o en proceso
-    if (['dispatching', 'in_review'].includes(order.status)) {
-      try {
-        await checkOrderProviderStatus(order.id, isAdmin ? 'telegram_admin' : 'telegram_user');
-        const refreshed = await orders().doc(order.id).get();
-        if (refreshed.exists) {
-          order = { id: refreshed.id, ...refreshed.data() } as Order;
-        }
-      } catch (err) {
-        log.warn('Error al sincronizar con proveedor en deep link de Telegram', {
-          orderId: order.id,
-          error: String(err),
-        });
-      }
-    }
+    const activeVerified = pruneVerifiedOrderIds(session.verifiedOrderIds, nowMs);
+    activeVerified[order.id] = nowMs + VERIFIED_ORDER_TTL_MS;
+    const isManualIntent = Boolean(session.pendingOrderIsManual);
+    const orderCode = order.code || (order as { displayId?: string }).displayId || order.id;
 
-    if (isAdmin) {
-      const view = renderAdminOrderView(order);
-      await sendTelegramMessage(chatId, view.text, { reply_markup: view.keyboard });
-    } else {
-      const view = renderCustomerOrderView(order);
-      await sendTelegramMessage(chatId, view.text, { reply_markup: view.keyboard });
-    }
+    await updateSession(chatId, {
+      ...clearPendingVerificationPatch(),
+      lastOrderId: order.id,
+      lastOrderCode: orderCode,
+      verifiedOrderIds: activeVerified,
+    });
+
+    await deliverVerifiedOrderResponse(message, chatId, order, false, isManualIntent);
     return;
   }
 
@@ -685,9 +989,14 @@ async function handleMessage(message: NonNullable<TelegramUpdate['message']>): P
       return;
     }
 
+    if (!isAdmin) {
+      await initiateClientOrderLookup(message, chatId, session, searchTerm, false);
+      return;
+    }
+
     await sendTelegramMessage(chatId, `🔍 Buscando información de <code>${escapeHtml(searchTerm)}</code>...`);
 
-    let order = await findOrder(searchTerm);
+    const order = await findOrder(searchTerm);
     if (!order) {
       await updateSession(chatId, { state: null });
       await sendTelegramMessage(
@@ -706,36 +1015,13 @@ async function handleMessage(message: NonNullable<TelegramUpdate['message']>): P
       return;
     }
 
-    // Si la orden está en proceso, consultar en vivo al proveedor
-    if (['dispatching', 'in_review'].includes(order.status)) {
-      try {
-        await checkOrderProviderStatus(order.id, isAdmin ? 'telegram_admin' : 'telegram_user');
-        const refreshed = await orders().doc(order.id).get();
-        if (refreshed.exists) {
-          order = { id: refreshed.id, ...refreshed.data() } as Order;
-        }
-      } catch (err) {
-        log.warn('Error al sincronizar con proveedor en consulta de Telegram', {
-          orderId: order.id,
-          error: String(err),
-        });
-      }
-    }
-
-    // Guardar en la sesión la última orden consultada
     await updateSession(chatId, {
       state: null,
       lastOrderId: order.id,
       lastOrderCode: order.code || (order as { displayId?: string }).displayId || order.id,
     });
 
-    if (isAdmin) {
-      const view = renderAdminOrderView(order);
-      await sendTelegramMessage(chatId, view.text, { reply_markup: view.keyboard });
-    } else {
-      const view = renderCustomerOrderView(order);
-      await sendTelegramMessage(chatId, view.text, { reply_markup: view.keyboard });
-    }
+    await deliverVerifiedOrderResponse(message, chatId, order, true, false);
     return;
   }
 
@@ -760,7 +1046,7 @@ async function handleCallbackQuery(
 
   // 1. Menú Principal
   if (data === 'main_menu') {
-    await updateSession(chatId, { state: null });
+    await updateSession(chatId, clearPendingVerificationPatch());
     await answerCallbackQuery(callbackId);
     const config = await getConfig();
     const welcome = [
@@ -928,13 +1214,22 @@ async function handleCallbackQuery(
     return;
   }
 
-  // 5. Reintento de Cliente (Rate-limited)
+  // 5. Reintento de Cliente (Verificado + Rate-limited)
   if (data.startsWith('cli_retry_')) {
     const orderId = data.replace('cli_retry_', '').trim();
     const session = await getSession(chatId);
+    const nowMs = Date.now();
+
+    if (!isAdmin && !isOrderVerifiedForSession(session, orderId, nowMs)) {
+      await answerCallbackQuery(
+        callbackId,
+        '🔐 Debes consultar y verificar esta orden primero antes de solicitar un reintento.',
+        true
+      );
+      return;
+    }
 
     // Rate-limit de 5 minutos entre reintentos por cliente
-    const nowMs = Date.now();
     const lastRetry = session.lastClientRetryAt || 0;
     if (nowMs - lastRetry < 5 * 60_000) {
       const waitMinutes = Math.ceil((5 * 60_000 - (nowMs - lastRetry)) / 60_000);

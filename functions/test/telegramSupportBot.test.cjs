@@ -400,7 +400,7 @@ test('4. Consulta de Orden: Privacidad Cliente vs Admin', async () => {
     dispatch: { calls: [{ packageId: 5, status: 'error' }], lastError: 'Provider error 404' },
   });
 
-  // A. Cliente consulta la orden
+  // A. Cliente consulta la orden -> exige segundo factor antes de mostrar datos
   sentMessages.length = 0;
   await handleTelegramSupportWebhook({
     update_id: 10,
@@ -412,11 +412,29 @@ test('4. Consulta de Orden: Privacidad Cliente vs Admin', async () => {
     },
   });
 
-  assert.equal(sentMessages.length, 2); // 1: Buscando..., 2: Ficha
-  const clientMsg = sentMessages[1];
+  assert.equal(sentMessages.length, 1);
+  assert.match(sentMessages[0].text, /Verificación de identidad requerida/i);
+  assert.doesNotMatch(sentMessages[0].text, /7674177243/);
+
+  // Cliente completa segundo factor con últimos 4 dígitos del teléfono
+  sentMessages.length = 0;
+  await handleTelegramSupportWebhook({
+    update_id: 10.1,
+    message: {
+      message_id: 20.1,
+      chat: { id: 111222333, type: 'private' },
+      date: 1700000001,
+      text: '9999',
+    },
+  });
+
+  assert.equal(sentMessages.length, 1);
+  const clientMsg = sentMessages[0];
   assert.match(clientMsg.text, /Detalle de tu Orden/i);
   assert.match(clientMsg.text, /RF-PRIV01/);
-  assert.match(clientMsg.text, /7674177243/);
+  // Player ID enmascarado para clientes (M-4)
+  assert.doesNotMatch(clientMsg.text, /7674177243/);
+  assert.match(clientMsg.text, /767\*\*\*\*243/);
   // Privacidad estricta: NO debe incluir email ni teléfono
   assert.doesNotMatch(clientMsg.text, /yohelvis@secret\.com/);
   assert.doesNotMatch(clientMsg.text, /\+584129999999/);
@@ -675,19 +693,20 @@ test('8. Escalamiento a Soporte Humano con alerta enriquecida al Admin', async (
 });
 
 
-test('9. Deep Linking: /start RF-XXXXXX consulta directamente el estado de la orden (Caso B)', async () => {
+test('9. Deep Linking: /start RF-XXXXXX exige 2FA al cliente y muestra Player ID enmascarado (Caso B)', async () => {
   store.set('orders/ord-dl-1', {
     code: 'RF-DL001',
     status: 'completed',
     gameName: 'Free Fire',
     productName: '310 Diamantes',
     playerId: '99887766',
+    contactPhone: '+584121234567',
     pricing: { totalBs: 1500, totalUsd: 1.8 },
   });
 
   sentMessages.length = 0;
 
-  // Cliente abre el bot con deep link directo de orden
+  // Cliente abre el bot con deep link directo de orden -> solicita 2FA
   await handleTelegramSupportWebhook({
     update_id: 70,
     message: {
@@ -699,31 +718,44 @@ test('9. Deep Linking: /start RF-XXXXXX consulta directamente el estado de la or
     },
   });
 
-  // Debe haber procesado la orden directamente
-  const procMsg = sentMessages.find((m) => m.text.includes('Procesando tu orden'));
-  assert.ok(procMsg, 'Debe enviar mensaje preliminar de búsqueda');
-  assert.match(procMsg.text, /RF-DL001/);
+  const challenge = sentMessages.find((m) => m.text.includes('Verificación de identidad'));
+  assert.ok(challenge, 'Debe exigir segundo factor antes de exponer datos');
+
+  // Completa verificación con últimos 4 dígitos
+  sentMessages.length = 0;
+  await handleTelegramSupportWebhook({
+    update_id: 70.1,
+    message: {
+      message_id: 90.1,
+      from: { id: 111222333, first_name: 'Alejandro', username: 'alejandro_ff' },
+      chat: { id: 111222333, type: 'private' },
+      date: 1700000001,
+      text: '4567',
+    },
+  });
 
   const orderCard = sentMessages.find((m) => m.text.includes('Detalle de tu Orden') && m.text.includes('RF-DL001'));
-  assert.ok(orderCard, 'Debe mostrar la ficha de la orden al cliente directamente');
+  assert.ok(orderCard, 'Debe mostrar la ficha de la orden tras verificar');
   assert.match(orderCard.text, /310 Diamantes/);
-  assert.match(orderCard.text, /99887766/);
+  assert.doesNotMatch(orderCard.text, /99887766/);
+  assert.match(orderCard.text, /998\*\*\*\*766/);
 });
 
-test('10. Deep Linking: /start manual_RF-XXXXXX procesa orden manual y envía alerta inmediata al Admin con botones de acción (Caso A)', async () => {
+test('10. Deep Linking: /start manual_RF-XXXXXX exige 2FA al cliente y luego envía alerta inmediata al Admin (Caso A)', async () => {
   store.set('orders/ord-man-1', {
     code: 'RF-MAN01',
     status: 'awaiting_manual',
     gameName: 'Roblox',
     productName: '1000 Robux',
     playerId: 'RobloxPro99',
+    contactPhone: '+584145558899',
     pricing: { totalBs: 4500, totalUsd: 5.0 },
     payment: { reference: '987654', method: 'Pago Móvil' },
   });
 
   sentMessages.length = 0;
 
-  // Cliente abre Telegram tras comprar producto manual
+  // Cliente abre Telegram tras comprar producto manual -> exige 2FA
   await handleTelegramSupportWebhook({
     update_id: 71,
     message: {
@@ -740,16 +772,37 @@ test('10. Deep Linking: /start manual_RF-XXXXXX procesa orden manual y envía al
     },
   });
 
-  // 1. Cliente debe recibir confirmación de recarga manual en proceso
+  assert.ok(sentMessages.some((m) => m.text.includes('Verificación de identidad')));
+
+  // Verifica con últimos 4 dígitos
+  sentMessages.length = 0;
+  await handleTelegramSupportWebhook({
+    update_id: 71.1,
+    message: {
+      message_id: 91.1,
+      from: {
+        id: 333444555,
+        first_name: 'Carlos',
+        last_name: 'Gamer',
+        username: 'carlos_gamer',
+      },
+      chat: { id: 333444555, type: 'private' },
+      date: 1700000001,
+      text: '8899',
+    },
+  });
+
+  // 1. Cliente debe recibir confirmación de recarga manual en proceso con Player ID enmascarado
   const clientMsg = sentMessages.find((m) => String(m.chat_id) === '333444555' && m.text.includes('Recarga Manual en Proceso'));
   assert.ok(clientMsg, 'Cliente debe recibir la confirmación de entrega manual');
   assert.match(clientMsg.text, /RF-MAN01/);
   assert.match(clientMsg.text, /Roblox/);
   assert.match(clientMsg.text, /1000 Robux/);
-  assert.match(clientMsg.text, /RobloxPro99/);
+  assert.doesNotMatch(clientMsg.text, /RobloxPro99/);
+  assert.match(clientMsg.text, /Rob\*\*\*\*o99/);
   assert.match(clientMsg.text, /Hemos notificado automáticamente a nuestros asesores/);
 
-  // 2. Admin (chat 999888777) debe recibir alerta inmediata con botón de completada manual
+  // 2. Admin (chat 999888777) debe recibir alerta inmediata con datos completos y botón de completada manual
   const adminAlert = sentMessages.find((m) => String(m.chat_id) === '999888777' && m.text.includes('NUEVA SOLICITUD DE ENTREGA MANUAL'));
   assert.ok(adminAlert, 'Admin debe recibir alerta de orden manual');
   assert.match(adminAlert.text, /Carlos Gamer/);

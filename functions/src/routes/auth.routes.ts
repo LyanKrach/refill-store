@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
+import { firebaseWebApiKey } from '../config/env';
 import { auth, users } from '../config/firebase';
-import { failedPrecondition, invalidArgument, providerError } from '../lib/errors';
+import { failedPrecondition, invalidArgument, providerError, unauthenticated } from '../lib/errors';
 import { asyncHandler, clientIp, ok, parseBody, userAgent } from '../lib/http';
 import { log } from '../lib/logger';
-import { maskEmail, normalizePhone } from '../lib/phone';
+import { getPhoneLookupVariants, maskEmail, normalizePhone, normalizeWhatsappPhoneE164 } from '../lib/phone';
 import { currentUser, requireAuth } from '../middleware/auth';
 import { rateLimit } from '../middleware/rateLimit';
 import { sendVerificationEmail } from '../services/emailVerification';
@@ -39,42 +40,146 @@ const resolvePhoneTarget = rateLimit({
   message: 'Demasiadas consultas para este número. Espera unos minutos.',
 });
 
+async function findUserByPhone(rawPhone: string): Promise<{ uid: string; data: FirebaseFirestore.DocumentData } | null> {
+  const normalized = normalizeWhatsappPhoneE164(rawPhone) ?? normalizePhone(rawPhone);
+  if (!normalized) return null;
+
+  let snap = await users().where('phoneNormalized', '==', normalized).limit(1).get();
+  if (snap.empty) {
+    const variants = getPhoneLookupVariants(normalized);
+    if (variants.length > 0) {
+      snap = await users().where('phone', 'in', variants.slice(0, 10)).limit(1).get();
+    } else {
+      snap = await users().where('phone', '==', normalized).limit(1).get();
+    }
+  }
+  if (snap.empty && normalized.startsWith('+58')) {
+    const local = '0' + normalized.slice(3);
+    snap = await users().where('phone', '==', local).limit(1).get();
+  }
+  if (snap.empty) return null;
+  return { uid: snap.docs[0].id, data: snap.docs[0].data() };
+}
+
+export async function verifyPasswordWithIdentityToolkit(
+  email: string,
+  password: string,
+  fetchFn: typeof fetch = fetch
+): Promise<{ localId: string } | null> {
+  const apiKey = firebaseWebApiKey();
+  if (!apiKey) {
+    throw providerError('Inicio de sesión por teléfono no disponible temporalmente.');
+  }
+
+  const endpoint = `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(apiKey)}`;
+  let response: Response;
+  try {
+    response = await fetchFn(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(10_000),
+      body: JSON.stringify({ email, password, returnSecureToken: true }),
+    });
+  } catch (error) {
+    log.warn('Fallo de red validando credenciales en Identity Toolkit', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    throw providerError('No pudimos validar tus credenciales en este momento. Intenta de nuevo.');
+  }
+
+  if (!response.ok) return null;
+  const payload = (await response.json().catch(() => null)) as { localId?: unknown } | null;
+  const localId = typeof payload?.localId === 'string' ? payload.localId.trim() : '';
+  return localId ? { localId } : null;
+}
+
 authRouter.post(
   '/resolve-phone',
   resolvePhoneIp,
   resolvePhoneTarget,
   asyncHandler(async (req, res) => {
     const { phone } = parseBody(req, resolvePhoneSchema);
-    const normalized = normalizePhone(phone);
-    if (!normalized) {
-      ok(res, { exists: false, email: null, maskedEmail: null });
+    const match = await findUserByPhone(phone);
+    if (!match) {
+      ok(res, { exists: false, maskedEmail: null });
       return;
     }
 
-    let snap = await users().where('phone', '==', normalized).limit(1).get();
-
-    if (snap.empty && normalized.startsWith('+58')) {
-      const local = '0' + normalized.slice(3);
-      snap = await users().where('phone', '==', local).limit(1).get();
-    }
-
-    if (snap.empty) {
-      ok(res, { exists: false, email: null, maskedEmail: null });
-      return;
-    }
-
-    const userData = snap.docs[0].data();
-    const email = userData.email || null;
+    const email = typeof match.data.email === 'string' ? match.data.email.trim() : '';
     if (!email) {
-      ok(res, { exists: false, email: null, maskedEmail: null });
+      ok(res, { exists: false, maskedEmail: null });
       return;
     }
 
+    // Seguridad A-2: jamás exponer el correo en texto plano sin autenticación.
     ok(res, {
       exists: true,
-      email,
       maskedEmail: maskEmail(email),
     });
+  })
+);
+
+const loginPhoneSchema = z.object({
+  phone: z.string().trim().min(5).max(30),
+  password: z.string().min(1).max(128),
+});
+
+const loginPhoneIp = rateLimit({
+  name: 'login_phone_ip',
+  max: 10,
+  windowSeconds: 900,
+  keyResolver: (req) => clientIp(req) ?? 'anon',
+  message: 'Demasiados intentos de inicio de sesión. Espera unos minutos.',
+});
+
+const loginPhoneTarget = rateLimit({
+  name: 'login_phone_target',
+  max: 5,
+  windowSeconds: 900,
+  keyResolver: (req) => {
+    const raw = typeof req.body?.phone === 'string' ? req.body.phone : '';
+    const normalized = normalizeWhatsappPhoneE164(raw) ?? normalizePhone(raw) ?? raw.trim();
+    return createHash('sha256').update(normalized).digest('hex').slice(0, 32);
+  },
+  message: 'Demasiados intentos para este número. Espera unos minutos.',
+});
+
+authRouter.post(
+  '/login-phone',
+  loginPhoneIp,
+  loginPhoneTarget,
+  asyncHandler(async (req, res) => {
+    const { phone, password } = parseBody(req, loginPhoneSchema);
+    const invalidCreds = () => unauthenticated('Credenciales inválidas.');
+
+    const match = await findUserByPhone(phone);
+    if (!match || match.data.banned === true) {
+      throw invalidCreds();
+    }
+
+    const docEmail = typeof match.data.email === 'string' ? match.data.email.trim() : '';
+    let authUser;
+    try {
+      authUser = await auth.getUser(match.uid);
+    } catch {
+      throw invalidCreds();
+    }
+    if (authUser.disabled === true) {
+      throw invalidCreds();
+    }
+
+    const email = (authUser.email ?? docEmail).trim();
+    if (!email) {
+      throw invalidCreds();
+    }
+
+    const verified = await verifyPasswordWithIdentityToolkit(email, password);
+    if (!verified || verified.localId !== match.uid) {
+      throw invalidCreds();
+    }
+
+    const customToken = await auth.createCustomToken(match.uid);
+    ok(res, { customToken });
   })
 );
 

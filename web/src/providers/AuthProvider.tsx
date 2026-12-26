@@ -24,6 +24,7 @@ import {
   signInWithRedirect,
   getRedirectResult,
   signInWithEmailAndPassword,
+  signInWithCustomToken,
   createUserWithEmailAndPassword,
   updateProfile,
   signOut as firebaseSignOut,
@@ -52,6 +53,7 @@ interface AuthContextValue {
   profileLoading: boolean;
   signInWithGoogle: () => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
+  signInWithPhone: (phone: string, password: string) => Promise<void>;
   registerWithEmail: (
     email: string,
     password: string,
@@ -204,6 +206,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const signInWithPhone = useCallback(async (phone: string, password: string) => {
+    setSigningIn(true);
+    try {
+      const res = await api.post<{ customToken: string }>(
+        '/auth/login-phone',
+        { phone: phone.trim(), password },
+        { anonymous: true }
+      );
+      await signInWithCustomToken(auth, res.customToken);
+    } finally {
+      setSigningIn(false);
+    }
+  }, []);
+
   const registerWithEmail = useCallback(
     async (
       email: string,
@@ -302,6 +318,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       profileLoading: profileQuery.isLoading,
       signInWithGoogle,
       signInWithEmail,
+      signInWithPhone,
       registerWithEmail,
       resetPassword,
       signOut,
@@ -319,6 +336,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signingIn,
       signInWithGoogle,
       signInWithEmail,
+      signInWithPhone,
       registerWithEmail,
       resetPassword,
       signOut,
