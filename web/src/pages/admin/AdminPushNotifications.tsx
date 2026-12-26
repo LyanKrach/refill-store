@@ -42,7 +42,13 @@ function isValidPushTarget(value: string): boolean {
   if (value.startsWith('/') && !value.startsWith('//')) return true;
 
   const lower = value.toLowerCase();
-  if (!lower.startsWith('https://') && !lower.startsWith('http://') && !lower.startsWith('market://')) {
+  if (
+    !lower.startsWith('https://') &&
+    !lower.startsWith('http://') &&
+    !lower.startsWith('market://') &&
+    !lower.startsWith('whatsapp://') &&
+    !lower.startsWith('tg://')
+  ) {
     return false;
   }
 
@@ -51,8 +57,9 @@ function isValidPushTarget(value: string): boolean {
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
       return Boolean(parsed.hostname);
     }
-    if (parsed.protocol === 'market:') {
-      return value.length > 'market://'.length && Boolean(parsed.hostname || parsed.pathname);
+    if (parsed.protocol === 'market:' || parsed.protocol === 'whatsapp:' || parsed.protocol === 'tg:') {
+      const prefix = `${parsed.protocol}//`;
+      return value.length > prefix.length && Boolean(parsed.hostname || parsed.pathname || parsed.search);
     }
     return false;
   } catch {
@@ -224,7 +231,7 @@ export function AdminPushNotifications() {
               onChange={(event) => { setLink(event.target.value); setResult(null); }}
               placeholder="/familia/topup o https://play.google.com/store/apps/details?id=com.refillstore.app"
               hint="Al tocar la notificación, abrirá esta ruta interna (ej. /familia/topup) o enlace externo (ej. Google Play, WhatsApp o web con https://)."
-              error={cleanLink && !isValidPushTarget(cleanLink) ? 'Usa una ruta interna (ej. /familia/topup) o un enlace válido con https://, http:// o market://.' : null}
+              error={cleanLink && !isValidPushTarget(cleanLink) ? 'Usa una ruta interna (ej. /familia/topup) o un enlace válido con https://, http://, market://, whatsapp:// o tg://.' : null}
             />
 
             <div className="flex flex-wrap gap-2">

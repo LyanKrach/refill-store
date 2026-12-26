@@ -741,6 +741,43 @@ test('admin POST /notifications/push exige requireAdmin y soporta broadcast y us
 
       assert.equal(auditEvents[0].action, 'push.broadcast.sent');
       assert.equal(auditEvents[1].action, 'push.user.sent');
+
+      // Enlace whatsapp:// y tg:// aceptados por validacion; esquema inseguro rechazado
+      const rWhatsapp = await fetch(`${base}/admin/notifications/push`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer admin-token' },
+        body: JSON.stringify({
+          mode: 'broadcast',
+          title: 'Soporte directo',
+          body: 'Escribenos por WhatsApp.',
+          route: 'whatsapp://send?phone=584121234567',
+        }),
+      });
+      assert.equal(rWhatsapp.status, 200);
+
+      const rTg = await fetch(`${base}/admin/notifications/push`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer admin-token' },
+        body: JSON.stringify({
+          mode: 'broadcast',
+          title: 'Canal oficial',
+          body: 'Siguenos en Telegram.',
+          route: 'tg://resolve?domain=refillstore',
+        }),
+      });
+      assert.equal(rTg.status, 200);
+
+      const rBad = await fetch(`${base}/admin/notifications/push`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer admin-token' },
+        body: JSON.stringify({
+          mode: 'broadcast',
+          title: 'Enlace invalido',
+          body: 'No debe permitirse javascript:.',
+          route: 'javascript:alert(1)',
+        }),
+      });
+      assert.equal(rBad.status, 400);
     });
   } finally {
     pushService.sendBroadcastPush = origBroadcast;

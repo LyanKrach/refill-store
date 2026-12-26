@@ -7,6 +7,17 @@ import { EmptyState, Skeleton } from '@/components/ui/Feedback';
 import { formatRelative } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
+function isExternalUrl(link: string): boolean {
+  const lower = link.trim().toLowerCase();
+  return (
+    lower.startsWith('https://') ||
+    lower.startsWith('http://') ||
+    lower.startsWith('market://') ||
+    lower.startsWith('whatsapp://') ||
+    lower.startsWith('tg://')
+  );
+}
+
 export function NotificationsPage() {
   useDocumentTitle('Notificaciones');
   const { data, isLoading } = useNotifications();
@@ -85,7 +96,13 @@ export function NotificationsPage() {
             return (
               <li key={notification.id}>
                 {notification.link ? (
-                  <Link to={notification.link}>{content}</Link>
+                  isExternalUrl(notification.link) ? (
+                    <a href={notification.link} target="_blank" rel="noopener noreferrer">
+                      {content}
+                    </a>
+                  ) : (
+                    <Link to={notification.link}>{content}</Link>
+                  )
                 ) : (
                   content
                 )}

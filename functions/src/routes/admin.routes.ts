@@ -87,7 +87,13 @@ function isValidPushTarget(value: string): boolean {
   if (value.startsWith('/') && !value.startsWith('//')) return true;
 
   const lower = value.toLowerCase();
-  if (!lower.startsWith('https://') && !lower.startsWith('http://') && !lower.startsWith('market://')) {
+  if (
+    !lower.startsWith('https://') &&
+    !lower.startsWith('http://') &&
+    !lower.startsWith('market://') &&
+    !lower.startsWith('whatsapp://') &&
+    !lower.startsWith('tg://')
+  ) {
     return false;
   }
 
@@ -96,8 +102,9 @@ function isValidPushTarget(value: string): boolean {
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
       return Boolean(parsed.hostname);
     }
-    if (parsed.protocol === 'market:') {
-      return value.length > 'market://'.length && Boolean(parsed.hostname || parsed.pathname);
+    if (parsed.protocol === 'market:' || parsed.protocol === 'whatsapp:' || parsed.protocol === 'tg:') {
+      const prefix = `${parsed.protocol}//`;
+      return value.length > prefix.length && Boolean(parsed.hostname || parsed.pathname || parsed.search);
     }
     return false;
   } catch {
@@ -110,7 +117,7 @@ const pushSchema = z.object({
   body: z.string().trim().min(3).max(220),
   link: z.string().trim().max(500).optional().nullable().refine(
     (value) => !value || isValidPushTarget(value),
-    'El enlace debe ser una ruta interna que empiece con / o una URL externa (https://, http://, market://).'
+    'El enlace debe ser una ruta interna que empiece con / o una URL externa (https://, http://, market://, whatsapp://, tg://).'
   ),
 });
 
@@ -150,11 +157,11 @@ const adminPushV2Schema = z.object({
   body: z.string().trim().min(3).max(220),
   route: z.string().trim().max(500).optional().nullable().refine(
     (value) => !value || isValidPushTarget(value),
-    'La ruta debe empezar con / o ser una URL externa válida (https://, http://, market://).'
+    'La ruta debe empezar con / o ser una URL externa válida (https://, http://, market://, whatsapp://, tg://).'
   ),
   link: z.string().trim().max(500).optional().nullable().refine(
     (value) => !value || isValidPushTarget(value),
-    'El enlace debe ser una ruta interna que empiece con / o una URL externa (https://, http://, market://).'
+    'El enlace debe ser una ruta interna que empiece con / o una URL externa (https://, http://, market://, whatsapp://, tg://).'
   ),
 });
 
