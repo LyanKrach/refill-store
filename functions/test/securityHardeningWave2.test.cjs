@@ -221,7 +221,7 @@ stubModule('../lib/services/orders.js', {
   markCompleted: async (_actor, orderId) => ({ id: orderId, code: 'RF-MOCK', status: 'completed' }),
 });
 
-process.env.FIREBASE_WEB_API_KEY = 'fake-web-api-key-for-tests';
+process.env.WEB_API_KEY = 'fake-web-api-key-for-tests';
 process.env.TELEGRAM_SUPPORT_BOT_TOKEN = '123456:FAKE_TOKEN_FOR_TESTS';
 
 const { authRouter } = require('../lib/routes/auth.routes.js');

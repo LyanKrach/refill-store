@@ -276,7 +276,7 @@ export const geminiModel = () => fromEnv('GEMINI_MODEL', 'gemini-3.5-flash-lite'
 export const geminiVisionModel = () => fromEnv('GEMINI_VISION_MODEL', 'gemini-3.5-flash-lite');
 
 /** Web API Key de Firebase (pública de proyecto) usada por `/auth/login-phone` con Identity Toolkit. */
-export const firebaseWebApiKey = () => fromEnv('FIREBASE_WEB_API_KEY', '');
+export const firebaseWebApiKey = () => fromEnv('WEB_API_KEY', '');
 
 const DEFAULT_ORIGINS = [
   // Dominio personalizado de producción.
