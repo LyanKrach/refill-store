@@ -928,7 +928,18 @@ export interface ChatbotProfile {
 }
 
 export type LoyaltyDiscountGroup = 'direct_game' | 'other';
-export type ProductPricingMode = 'markup_pct' | 'fixed_profit_usd';
+export type ProductPricingMode = 'markup_pct' | 'fixed_profit_usd' | 'non_direct_tiered_profit';
+
+export interface NonDirectPricingRule {
+  enabled: boolean;
+  underThresholdUsd: number;
+  underThresholdProfitUsd: number;
+  stepUsd: number;
+  midBaseProfitUsd: number;
+  midProfitPerStepUsd: number;
+  highThresholdUsd: number;
+  highProfitPerStepUsd: number;
+}
 
 /** Un escalón de la escalera de fidelidad, tal como lo publica el backend. */
 export interface TierDefinition {

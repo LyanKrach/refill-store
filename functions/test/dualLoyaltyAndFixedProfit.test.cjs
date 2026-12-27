@@ -582,3 +582,226 @@ test('5) pricingMode fixed_profit_usd: sync y reprice respetan costUsd + fixedPr
   assert.equal(store.get('products/steam-us-50').priceUsd, 56.59);
   assert.equal(store.get('products/ff-1000').priceUsd, 10.4);
 });
+
+test('6) resolveNonDirectProfitUsd calcula los 3 tramos (<$5, $5-$49.99, >=$50) con exactitud', () => {
+  const rule = moneyLib.DEFAULT_NON_DIRECT_PRICING;
+  const expected = [
+    [1, 0.25],
+    [3, 0.25],
+    [4.99, 0.25],
+    [5, 1.0],
+    [5.2522, 1.0],
+    [10, 1.5],
+    [10.302, 1.5],
+    [15, 2.0],
+    [20, 2.5],
+    [20.5939, 2.5],
+    [25, 3.0],
+    [30, 3.5],
+    [30.906, 3.5],
+    [31.3504, 3.5],
+    [40, 4.5],
+    [44.99, 4.5],
+    [49.99, 5.0],
+    [50, 5.0],
+    [51.5908, 5.0],
+    [75, 7.5],
+    [100, 10.0],
+  ];
+  for (const [cost, profit] of expected) {
+    assert.equal(
+      moneyLib.resolveNonDirectProfitUsd(cost, rule),
+      profit,
+      `costUsd=${cost} debería dar +${profit}`
+    );
+  }
+});
+
+test('7) centralOneCatalogSync aplica regla global a no-directos y deja intactos juegos directos y overrides bloqueados', () => {
+  const rule = moneyLib.DEFAULT_NON_DIRECT_PRICING;
+
+  // Gift Cards no-directos: PlayStation ($2.9761), Apple ($10.00), Razer Gold ($24.2274), Roblox GC ($20.00), Steam ($5.2522 / $51.5908)
+  const nonDirectCases = [
+    { label: 'PlayStation 3', cost: 2.9761, expected: 3.23 },
+    { label: 'Apple 10', cost: 10.0, expected: 11.5 },
+    { label: 'Razer Gold 25', cost: 24.2274, expected: 26.73 },
+    { label: 'Roblox GC 20', cost: 20.0, expected: 22.5 },
+    { label: 'Steam US 5', cost: 5.2522, expected: 6.25 },
+    { label: 'Steam US 50', cost: 51.5908, expected: 56.59 },
+  ];
+  for (const c of nonDirectCases) {
+    const res = centralOneSync.resolveCentralOnePrice({
+      costUsd: c.cost,
+      marginPercent: 30,
+      roundToUsd: 0.01,
+      profitFloorUsd: 0,
+      priceLocked: false,
+      isDirectGame: false,
+      nonDirectPricing: rule,
+    });
+    assert.equal(res.priceUsd, c.expected, c.label);
+    assert.equal(res.pricingModeUsed, 'non_direct_tiered_profit', c.label);
+  }
+
+  // Override manual bloqueado (fixed_profit_usd + priceLocked: true) gana prioridad
+  const locked = centralOneSync.resolveCentralOnePrice({
+    costUsd: 20,
+    marginPercent: 30,
+    roundToUsd: 0.01,
+    profitFloorUsd: 0,
+    pricingMode: 'fixed_profit_usd',
+    fixedProfitUsd: 4.0,
+    priceLocked: true,
+    isDirectGame: false,
+    nonDirectPricing: rule,
+  });
+  assert.equal(locked.priceUsd, 24.0);
+  assert.equal(locked.pricingModeUsed, 'fixed_profit_usd');
+
+  // Juego de recarga directa (Free Fire / Blood Strike): conserva markup 30% intacto
+  const direct = centralOneSync.resolveCentralOnePrice({
+    costUsd: 10.0,
+    marginPercent: 30,
+    roundToUsd: 0.01,
+    profitFloorUsd: 0,
+    priceLocked: false,
+    isDirectGame: true,
+    nonDirectPricing: rule,
+  });
+  assert.equal(direct.priceUsd, 13.0);
+});
+
+test('8) Endpoints admin non-direct-pricing validan, guardan y ejecutan reprice sin tocar juegos directos', async () => {
+  seedBaseCatalog();
+  // Quitar override fijo en steam-us-50 para que pase a la regla global
+  store.set('products/steam-us-50', {
+    ...store.get('products/steam-us-50'),
+    pricingMode: 'fixed_profit_usd',
+    fixedProfitUsd: 5.0,
+    priceLocked: false,
+    priceUsd: 67.07,
+  });
+  // Agregar producto con override manual bloqueado en Netflix
+  store.set('products/netflix-vip-locked', {
+    id: 'netflix-vip-locked',
+    gameId: 'netflix',
+    sku: 'NF-VIP',
+    name: 'Netflix VIP Locked',
+    fulfillment: 'manual',
+    manualFlow: 'notify',
+    kind: 'package',
+    amount: 1,
+    bonus: 0,
+    costUsd: 8.0,
+    priceUsd: 15.0,
+    pricingMode: 'fixed_profit_usd',
+    fixedProfitUsd: 7.0,
+    priceLocked: true,
+    active: true,
+    createdAt: Timestamp.now(),
+    updatedAt: Timestamp.now(),
+  });
+  // Guardar config inicial en fakeDb para updateConfig
+  store.set('config/app', defaultConfig);
+
+  const origAuth = firebaseModule.auth;
+  firebaseModule.auth = {
+    ...(origAuth || {}),
+    verifyIdToken: async () => ({
+      uid: 'admin-1',
+      email: 'admin@gmail.com',
+      role: 'admin',
+      admin: true,
+    }),
+  };
+  firebaseModule.rateLimits = () => fakeDb.collection('rateLimits');
+  const origUpdateConfig = settings.updateConfig;
+  let savedRule = null;
+  settings.updateConfig = async (patch) => {
+    if (patch.nonDirectPricing) {
+      savedRule = patch.nonDirectPricing;
+      defaultConfig.nonDirectPricing = patch.nonDirectPricing;
+    }
+    return defaultConfig;
+  };
+
+  const { createApp } = require(lib('app.js'));
+  const app = createApp();
+  const server = app.listen(0);
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}/api`;
+  const headers = {
+    'content-type': 'application/json',
+    authorization: 'Bearer fake-admin-token',
+    'user-agent': 'node-test-admin',
+  };
+
+  try {
+    // PUT inválido (highThreshold < underThreshold) -> 400
+    const badRes = await fetch(`${baseUrl}/admin/non-direct-pricing`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        enabled: true,
+        underThresholdUsd: 20,
+        underThresholdProfitUsd: 0.25,
+        stepUsd: 5,
+        midBaseProfitUsd: 0.5,
+        midProfitPerStepUsd: 0.5,
+        highThresholdUsd: 10,
+        highProfitPerStepUsd: 0.5,
+      }),
+    });
+    assert.equal(badRes.status, 400);
+
+    // PUT válido -> 200
+    const putRes = await fetch(`${baseUrl}/admin/non-direct-pricing`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify(moneyLib.DEFAULT_NON_DIRECT_PRICING),
+    });
+    assert.equal(putRes.status, 200);
+    assert.ok(savedRule && savedRule.enabled === true);
+
+    // GET /admin/tiers incluye nonDirectPricing
+    const tiersRes = await fetch(`${baseUrl}/admin/tiers`, { headers });
+    assert.equal(tiersRes.status, 200);
+    const tiersJson = await tiersRes.json();
+    assert.equal(tiersJson.data.nonDirectPricing.underThresholdProfitUsd, 0.25);
+
+    // POST /admin/non-direct-pricing/reprice (real)
+    const repriceRes = await fetch(`${baseUrl}/admin/non-direct-pricing/reprice`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ dryRun: false }),
+    });
+    assert.equal(repriceRes.status, 200);
+    const repriceJson = await repriceRes.json();
+    assert.equal(repriceJson.data.skippedLocked, 1);
+
+    // Steam US 50 migró a non_direct_tiered_profit con exacto $56.59 y priceBs=56590
+    const steam = store.get('products/steam-us-50');
+    assert.equal(steam.pricingMode, 'non_direct_tiered_profit');
+    assert.equal(steam.priceUsd, 56.59);
+    assert.equal(steam.priceBs, 56590);
+    assert.equal(store.get('games/steam-us').minPriceUsd, 56.59);
+
+    // Netflix 1M ($3 cost) -> +$0.25 = $3.25
+    const nf = store.get('products/netflix-1m');
+    assert.equal(nf.priceUsd, 3.25);
+    assert.equal(nf.pricingMode, 'non_direct_tiered_profit');
+
+    // Netflix VIP locked ($8 cost, fixed $7) se mantuvo en $15.00
+    const nfLocked = store.get('products/netflix-vip-locked');
+    assert.equal(nfLocked.priceUsd, 15.0);
+    assert.equal(nfLocked.pricingMode, 'fixed_profit_usd');
+
+    // Free Fire (juego directo) NO se tocó
+    assert.equal(store.get('products/ff-1000').priceUsd, 10.0);
+    assert.equal(store.get('products/ff-1000').pricingMode, undefined);
+  } finally {
+    server.close();
+    firebaseModule.auth = origAuth;
+    settings.updateConfig = origUpdateConfig;
+  }
+});

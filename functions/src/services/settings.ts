@@ -8,6 +8,7 @@
 import { FieldValue } from 'firebase-admin/firestore';
 import { configDoc, db, now, privateAppConfigDoc } from '../config/firebase';
 import { DEFAULT_TIERS } from '../lib/tiers';
+import { DEFAULT_NON_DIRECT_PRICING } from '../lib/money';
 import type { AppConfig, PublicConfig } from '../types/models';
 import {
   DEFAULT_CENTRAL_ONE_MAINTENANCE_STATE,
@@ -108,6 +109,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     roundToUsd: 0.01,
     roundToBs: 0.01,
   },
+  nonDirectPricing: { ...DEFAULT_NON_DIRECT_PRICING },
   contact: {
     email: 'soporte@recargasrefillstore.com',
     instagram: '',

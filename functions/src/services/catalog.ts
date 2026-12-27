@@ -2,7 +2,16 @@
 import { db, games, products, now } from '../config/firebase';
 import { FieldPath, FieldValue } from 'firebase-admin/firestore';
 import { notFound, failedPrecondition } from '../lib/errors';
-import { resolveProductPriceUsd, round, usdToBs } from '../lib/money';
+import {
+  normalizeNonDirectPricing,
+  resolveNonDirectProfitUsd,
+  resolveProductPriceWithRule,
+  round,
+  usdToBs,
+} from '../lib/money';
+import { isDirectRechargeGame } from '../lib/tiers';
+import { getConfig } from './settings';
+import type { NonDirectPricingRule } from '../types/models';
 import { DEFAULT_PLAYER_FIELD } from '../types/models';
 import { paginate, type Page } from '../lib/pagination';
 import { FAZER_FREE_FIRE_ID, INEFABLE_FREE_FIRE_ID } from '../lib/storefront';
@@ -1038,7 +1047,13 @@ export async function repriceProducts(options: {
   gameId?: string;
   onlyIds?: string[];
 }): Promise<{ updated: number; changes: Array<{ id: string; from: number; to: number }> }> {
-  const all = await listProducts({ gameId: options.gameId });
+  const [all, allGames, config] = await Promise.all([
+    listProducts({ gameId: options.gameId }),
+    listGames(),
+    getConfig(),
+  ]);
+  const gameMap = new Map(allGames.map((g) => [g.id, g]));
+  const nonDirectRule = normalizeNonDirectPricing(config.nonDirectPricing);
   const target = options.onlyIds?.length
     ? all.filter((product) => options.onlyIds!.includes(product.id))
     : all;
@@ -1049,22 +1064,35 @@ export async function repriceProducts(options: {
   let pending = 0;
 
   for (const product of target) {
-    const next = resolveProductPriceUsd({
+    const game = gameMap.get(product.gameId);
+    const resolved = resolveProductPriceWithRule({
       costUsd: product.costUsd,
       marginPercent: options.marginPercent,
       roundToUsd: options.roundToUsd,
       pricingMode: product.pricingMode,
       fixedProfitUsd: product.fixedProfitUsd,
+      priceLocked: product.priceLocked === true,
+      isDirectGame: isDirectRechargeGame(game, product),
+      nonDirectPricing: nonDirectRule,
     });
-    if (round(next, 4) === round(product.priceUsd, 4)) continue;
+    const next = resolved.priceUsd;
+    const modeChanged =
+      resolved.pricingModeUsed === 'non_direct_tiered_profit' &&
+      product.pricingMode !== 'non_direct_tiered_profit';
+    if (round(next, 4) === round(product.priceUsd, 4) && !modeChanged) continue;
 
     changes.push({ id: product.id, from: product.priceUsd, to: next });
     const syncedCentralOne = product.provider === 'centralone' && Boolean(product.providerSyncedAt);
-    batch.set(
-      products().doc(product.id),
-      { priceUsd: next, ...(syncedCentralOne ? { priceLocked: true } : {}), updatedAt: timestamp },
-      { merge: true }
-    );
+    const patch: Record<string, unknown> = {
+      priceUsd: next,
+      updatedAt: timestamp,
+    };
+    if (resolved.pricingModeUsed === 'non_direct_tiered_profit') {
+      patch.pricingMode = 'non_direct_tiered_profit';
+    } else if (syncedCentralOne && resolved.pricingModeUsed === 'markup_pct') {
+      patch.priceLocked = true;
+    }
+    batch.set(products().doc(product.id), patch, { merge: true });
     pending += 1;
     if (pending >= 400) {
       await batch.commit();
@@ -1074,7 +1102,211 @@ export async function repriceProducts(options: {
   }
 
   if (pending > 0) await batch.commit();
+  invalidateCatalogCache();
   return { updated: changes.length, changes };
+}
+
+export interface NonDirectRepriceResult {
+  dryRun: boolean;
+  rule: NonDirectPricingRule;
+  rate: number;
+  evaluated: number;
+  updated: number;
+  skippedLocked: number;
+  affectedGames: number;
+  byFamily: Record<string, { skus: number; updated: number }>;
+  byGame: Array<{ gameId: string; gameName: string; family: string; skus: number; updated: number; minPriceUsd: number | null }>;
+  changes: Array<{
+    id: string;
+    gameId: string;
+    gameName: string;
+    name: string;
+    costUsd: number;
+    profitUsd: number;
+    fromUsd: number;
+    toUsd: number;
+    toBs: number;
+  }>;
+}
+
+/**
+ * Recalcula en lote todos los productos activos no-directos (`!isDirectRechargeGame`)
+ * con `costUsd > 0`, actualizando `priceUsd`, `priceBs`, `pricingMode` y el
+ * `minPriceUsd` de cada juego afectado. Respeta overrides manuales bloqueados
+ * (`pricingMode === 'fixed_profit_usd' && fixedProfitUsd > 0 && priceLocked === true`).
+ */
+export async function repriceNonDirectProducts(options: {
+  dryRun?: boolean;
+  rule?: NonDirectPricingRule;
+} = {}): Promise<NonDirectRepriceResult> {
+  const dryRun = Boolean(options.dryRun);
+  const [config, gamesSnap, prodsSnap] = await Promise.all([
+    getConfig({ fresh: true }),
+    games().get(),
+    products().where('active', '==', true).get(),
+  ]);
+  const rule = normalizeNonDirectPricing(options.rule ?? config.nonDirectPricing);
+  const rate = config.rate.value;
+  const roundToBs = config.pricing.roundToBs;
+
+  const gameMap = new Map<string, Game>();
+  for (const doc of gamesSnap.docs) {
+    gameMap.set(doc.id, { id: doc.id, ...doc.data() } as Game);
+  }
+
+  const minPriceByGame = new Map<string, number>();
+  const gameStats = new Map<string, { gameName: string; family: string; skus: number; updated: number }>();
+  const byFamily: Record<string, { skus: number; updated: number }> = {};
+  const changes: NonDirectRepriceResult['changes'] = [];
+
+  let evaluated = 0;
+  let updated = 0;
+  let skippedLocked = 0;
+  const affectedGameIds = new Set<string>();
+  const timestamp = now();
+
+  let batch = products().firestore.batch();
+  let pending = 0;
+
+  const flushBatch = async () => {
+    if (dryRun || pending === 0) return;
+    await batch.commit();
+    batch = products().firestore.batch();
+    pending = 0;
+  };
+
+  for (const doc of prodsSnap.docs) {
+    const product = { id: doc.id, ...doc.data() } as Product & { priceBs?: number };
+    const game = gameMap.get(product.gameId);
+    if (!game) continue;
+    if (isDirectRechargeGame(game, product)) continue;
+    if (!(Number(product.costUsd) > 0)) continue;
+
+    evaluated += 1;
+    const family = game.providerFamily ?? 'other';
+    if (!byFamily[family]) byFamily[family] = { skus: 0, updated: 0 };
+    byFamily[family].skus += 1;
+
+    const gs = gameStats.get(game.id) ?? {
+      gameName: game.name,
+      family,
+      skus: 0,
+      updated: 0,
+    };
+    gs.skus += 1;
+    gameStats.set(game.id, gs);
+
+    const hasLockedFixedOverride =
+      product.pricingMode === 'fixed_profit_usd' &&
+      typeof product.fixedProfitUsd === 'number' &&
+      Number.isFinite(product.fixedProfitUsd) &&
+      product.fixedProfitUsd > 0 &&
+      product.priceLocked === true;
+
+    let nextUsd = product.priceUsd;
+    let profitUsd = round(product.priceUsd - product.costUsd, 2);
+    let nextMode: Product['pricingMode'] = product.pricingMode;
+
+    if (hasLockedFixedOverride) {
+      skippedLocked += 1;
+      profitUsd = round(product.fixedProfitUsd!, 2);
+      nextUsd = round(product.costUsd + profitUsd, 2);
+      nextMode = 'fixed_profit_usd';
+    } else if (rule.enabled) {
+      profitUsd = resolveNonDirectProfitUsd(product.costUsd, rule);
+      nextUsd = round(product.costUsd + profitUsd, 2);
+      nextMode = 'non_direct_tiered_profit';
+    } else {
+      const curMin = minPriceByGame.get(game.id);
+      if (curMin === undefined || product.priceUsd < curMin) minPriceByGame.set(game.id, product.priceUsd);
+      continue;
+    }
+
+    const nextBs = usdToBs(nextUsd, rate, roundToBs);
+    const curMin = minPriceByGame.get(game.id);
+    if (curMin === undefined || nextUsd < curMin) minPriceByGame.set(game.id, nextUsd);
+
+    const needsWrite =
+      round(nextUsd, 2) !== round(product.priceUsd, 2) ||
+      product.pricingMode !== nextMode ||
+      product.priceBs !== nextBs;
+
+    if (!needsWrite) continue;
+
+    updated += 1;
+    byFamily[family].updated += 1;
+    gs.updated += 1;
+    affectedGameIds.add(game.id);
+
+    changes.push({
+      id: product.id,
+      gameId: game.id,
+      gameName: game.name,
+      name: product.name,
+      costUsd: product.costUsd,
+      profitUsd,
+      fromUsd: product.priceUsd,
+      toUsd: nextUsd,
+      toBs: nextBs,
+    });
+
+    if (!dryRun) {
+      batch.set(
+        products().doc(product.id),
+        {
+          priceUsd: nextUsd,
+          priceBs: nextBs,
+          pricingMode: nextMode,
+          updatedAt: timestamp,
+        },
+        { merge: true }
+      );
+      pending += 1;
+      if (pending >= 400) await flushBatch();
+    }
+  }
+
+  // Actualiza `minPriceUsd` en cada juego afectado usando el mínimo de sus productos activos.
+  for (const gameId of affectedGameIds) {
+    const nextMin = minPriceByGame.get(gameId);
+    if (nextMin === undefined) continue;
+    const game = gameMap.get(gameId);
+    if (game && game.minPriceUsd === nextMin) continue;
+    if (!dryRun) {
+      batch.set(games().doc(gameId), { minPriceUsd: nextMin, updatedAt: timestamp }, { merge: true });
+      pending += 1;
+      if (pending >= 400) await flushBatch();
+    }
+  }
+
+  await flushBatch();
+  if (!dryRun && (updated > 0 || affectedGameIds.size > 0)) {
+    invalidateCatalogCache();
+  }
+
+  const byGame = [...gameStats.entries()]
+    .map(([gameId, s]) => ({
+      gameId,
+      gameName: s.gameName,
+      family: s.family,
+      skus: s.skus,
+      updated: s.updated,
+      minPriceUsd: minPriceByGame.get(gameId) ?? null,
+    }))
+    .sort((a, b) => b.skus - a.skus);
+
+  return {
+    dryRun,
+    rule,
+    rate,
+    evaluated,
+    updated,
+    skippedLocked,
+    affectedGames: affectedGameIds.size,
+    byFamily,
+    byGame,
+    changes: changes.slice(0, 200),
+  };
 }
 
 const OUT_OF_STOCK_CACHE_TTL_MS = 15_000;

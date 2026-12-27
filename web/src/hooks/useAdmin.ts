@@ -8,6 +8,7 @@ import type {
   CommissionEntry,
   Creator,
   StoreModal,
+  NonDirectPricingRule,
   TierDefinition,
   UserTier,
   AdminAlert,
@@ -992,8 +993,56 @@ export function useAdminUserWallet(uid: string | undefined) {
 export function useAdminTiers() {
   return useQuery({
     queryKey: QUERY_KEYS.adminTiers,
-    queryFn: () => api.get<{ tiers: TierDefinition[] }>('/admin/tiers'),
+    queryFn: () =>
+      api.get<{ tiers: TierDefinition[]; nonDirectPricing?: NonDirectPricingRule }>('/admin/tiers'),
     staleTime: 60_000,
+  });
+}
+
+export interface NonDirectRepriceResult {
+  dryRun: boolean;
+  rule: NonDirectPricingRule;
+  rate: number;
+  evaluated: number;
+  updated: number;
+  skippedLocked: number;
+  affectedGames: number;
+  byFamily: Record<string, { skus: number; updated: number }>;
+  byGame: Array<{
+    gameId: string;
+    gameName: string;
+    family: string;
+    skus: number;
+    updated: number;
+    minPriceUsd: number | null;
+  }>;
+}
+
+export function useSaveNonDirectPricing() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (rule: NonDirectPricingRule) =>
+      api.put<{ nonDirectPricing: NonDirectPricingRule }>('/admin/non-direct-pricing', rule),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.adminTiers });
+    },
+  });
+}
+
+export function useRepriceNonDirectProducts() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (input: { dryRun?: boolean; rule?: NonDirectPricingRule }) =>
+      api.post<NonDirectRepriceResult>('/admin/non-direct-pricing/reprice', input),
+    onSuccess: (_data, vars) => {
+      if (!vars.dryRun) {
+        void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.adminTiers });
+        void queryClient.invalidateQueries({ queryKey: ['admin', 'products'] });
+        void queryClient.invalidateQueries({ queryKey: ['catalog'] });
+      }
+    },
   });
 }
 

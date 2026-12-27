@@ -1,19 +1,24 @@
 /**
- * Niveles de fidelidad.
+ * Niveles de fidelidad y regla global de ganancia fija para productos no-directos.
  *
- * La escalera se edita entera y se guarda de una sola vez: los umbrales sólo
- * tienen sentido unos respecto a otros, y guardar un escalón suelto dejaría
- * pasar tramos solapados. Por eso hay un único botón de guardar y la validación
- * se muestra antes de habilitarlo.
- *
- * Los niveles no se crean ni se borran: sus claves están escritas en el perfil
- * de cada usuario y renombrarlas dejaría a la gente con un nivel inexistente.
- * Lo editable es el umbral, el descuento y los textos.
+ * - Selector segmentado `Recargas directas` | `Otros productos`: mantiene una tabla
+ *   limpia de 4 columnas (NIVEL | DESDE (USD) | DESCUENTO (%) | PERFIL) y conserva
+ *   los cambios pendientes al alternar entre pestañas.
+ * - Bajo `Otros productos`, incluye la tarjeta editable de ganancia fija por tramos
+ *   en USD con vista previa en vivo y botón para recalcular el catálogo en lote.
  */
 import { useEffect, useMemo, useState } from 'react';
-import { Info, RefreshCw, RotateCcw, Save, TrendingUp } from 'lucide-react';
+import { Calculator, Info, RefreshCw, RotateCcw, Save, TrendingUp } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { useAdminTiers, useSaveTiers, useRecalculateTiers, type TierRecalculation } from '@/hooks/useAdmin';
+import {
+  useAdminTiers,
+  useRecalculateTiers,
+  useRepriceNonDirectProducts,
+  useSaveNonDirectPricing,
+  useSaveTiers,
+  type NonDirectRepriceResult,
+  type TierRecalculation,
+} from '@/hooks/useAdmin';
 import { useDocumentTitle } from '@/hooks/useMisc';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -22,9 +27,23 @@ import { ConfirmDialog } from '@/components/ui/Modal';
 import { ErrorState, Skeleton } from '@/components/ui/Feedback';
 import { TIER_META, formatUsd } from '@/lib/format';
 import { cn, errorMessage } from '@/lib/utils';
-import type { TierDefinition } from '@/types/models';
+import type { NonDirectPricingRule, TierDefinition } from '@/types/models';
 
-/** Los campos numéricos se editan como texto: si no, borrar el 0 es imposible. */
+type TierTab = 'direct' | 'other';
+
+const DEFAULT_NON_DIRECT_RULE: NonDirectPricingRule = {
+  enabled: true,
+  underThresholdUsd: 5,
+  underThresholdProfitUsd: 0.25,
+  stepUsd: 5,
+  midBaseProfitUsd: 0.5,
+  midProfitPerStepUsd: 0.5,
+  highThresholdUsd: 50,
+  highProfitPerStepUsd: 0.5,
+};
+
+const PREVIEW_COSTS = [1, 3, 5, 10, 20, 30, 50, 100] as const;
+
 interface TierDraft {
   tier: TierDefinition['tier'];
   label: string;
@@ -32,6 +51,17 @@ interface TierDraft {
   discountPercent: string;
   otherProductsDiscountPercent: string;
   profile: string;
+}
+
+interface NonDirectRuleDraft {
+  enabled: boolean;
+  underThresholdUsd: string;
+  underThresholdProfitUsd: string;
+  stepUsd: string;
+  midBaseProfitUsd: string;
+  midProfitPerStepUsd: string;
+  highThresholdUsd: string;
+  highProfitPerStepUsd: string;
 }
 
 function toDraft(tiers: TierDefinition[]): TierDraft[] {
@@ -56,12 +86,50 @@ function toPayload(draft: TierDraft[]): TierDefinition[] {
   }));
 }
 
-/**
- * Reglas espejo de las que aplica el backend.
- *
- * Se repiten aquí para poder señalar la fila exacta mientras se escribe, en vez
- * de esperar a que el servidor rechace el guardado entero con un solo mensaje.
- */
+function toRuleDraft(rule?: NonDirectPricingRule): NonDirectRuleDraft {
+  const src = rule ?? DEFAULT_NON_DIRECT_RULE;
+  return {
+    enabled: src.enabled,
+    underThresholdUsd: String(src.underThresholdUsd),
+    underThresholdProfitUsd: String(src.underThresholdProfitUsd),
+    stepUsd: String(src.stepUsd),
+    midBaseProfitUsd: String(src.midBaseProfitUsd),
+    midProfitPerStepUsd: String(src.midProfitPerStepUsd),
+    highThresholdUsd: String(src.highThresholdUsd),
+    highProfitPerStepUsd: String(src.highProfitPerStepUsd),
+  };
+}
+
+function toRulePayload(draft: NonDirectRuleDraft): NonDirectPricingRule {
+  const num = (v: string) => {
+    const parsed = Number(v);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+  };
+  return {
+    enabled: draft.enabled,
+    underThresholdUsd: num(draft.underThresholdUsd),
+    underThresholdProfitUsd: num(draft.underThresholdProfitUsd),
+    stepUsd: num(draft.stepUsd),
+    midBaseProfitUsd: num(draft.midBaseProfitUsd),
+    midProfitPerStepUsd: num(draft.midProfitPerStepUsd),
+    highThresholdUsd: num(draft.highThresholdUsd),
+    highProfitPerStepUsd: num(draft.highProfitPerStepUsd),
+  };
+}
+
+function calcPreviewProfit(costUsd: number, rule: NonDirectPricingRule): number {
+  if (!rule.enabled || costUsd <= 0) return 0;
+  if (costUsd < rule.underThresholdUsd) {
+    return Math.round(rule.underThresholdProfitUsd * 100) / 100;
+  }
+  const step = rule.stepUsd > 0 ? rule.stepUsd : 5;
+  const steps = Math.floor(Math.round((costUsd / step) * 1e6) / 1e6);
+  if (costUsd < rule.highThresholdUsd) {
+    return Math.round((rule.midBaseProfitUsd + rule.midProfitPerStepUsd * steps) * 100) / 100;
+  }
+  return Math.round(rule.highProfitPerStepUsd * steps * 100) / 100;
+}
+
 function validate(draft: TierDraft[]): Map<number, string> {
   const errors = new Map<number, string>();
   const rows = toPayload(draft);
@@ -103,6 +171,14 @@ function validate(draft: TierDraft[]): Map<number, string> {
   });
 
   return errors;
+}
+
+function validateRule(rule: NonDirectPricingRule): string | null {
+  if (rule.stepUsd <= 0) return 'El paso (stepUsd) debe ser mayor a $0.';
+  if (rule.highThresholdUsd < rule.underThresholdUsd) {
+    return 'El umbral alto debe ser mayor o igual al umbral bajo.';
+  }
+  return null;
 }
 
 function RecalculationReport({ result, applied }: { result: TierRecalculation; applied: boolean }) {
@@ -164,19 +240,51 @@ export function AdminTiers() {
 
   const tiers = useAdminTiers();
   const saveTiers = useSaveTiers();
+  const saveRule = useSaveNonDirectPricing();
+  const repriceNonDirect = useRepriceNonDirectProducts();
   const recalculate = useRecalculateTiers();
 
+  const [activeTab, setActiveTab] = useState<TierTab>('direct');
   const [draft, setDraft] = useState<TierDraft[]>([]);
+  const [ruleDraft, setRuleDraft] = useState<NonDirectRuleDraft>(() => toRuleDraft());
+  const [repriceSummary, setRepriceSummary] = useState<NonDirectRepriceResult | null>(null);
   const [preview, setPreview] = useState<TierRecalculation | null>(null);
   const [confirmApply, setConfirmApply] = useState(false);
 
   const saved = tiers.data?.tiers;
+  const savedRule = tiers.data?.nonDirectPricing ?? DEFAULT_NON_DIRECT_RULE;
 
   useEffect(() => {
     if (saved) setDraft(toDraft(saved));
   }, [saved]);
 
+  useEffect(() => {
+    if (tiers.data?.nonDirectPricing) {
+      setRuleDraft(toRuleDraft(tiers.data.nonDirectPricing));
+    }
+  }, [tiers.data?.nonDirectPricing]);
+
   const errors = useMemo(() => validate(draft), [draft]);
+  const rulePayload = useMemo(() => toRulePayload(ruleDraft), [ruleDraft]);
+  const ruleError = useMemo(() => validateRule(rulePayload), [rulePayload]);
+
+  const directDirty = useMemo(() => {
+    if (!saved || draft.length === 0) return false;
+    return draft.some((row, i) => Number(row.discountPercent) !== saved[i]?.discountPercent);
+  }, [draft, saved]);
+
+  const otherTiersDirty = useMemo(() => {
+    if (!saved || draft.length === 0) return false;
+    return draft.some(
+      (row, i) =>
+        Number(row.otherProductsDiscountPercent) !== (saved[i]?.otherProductsDiscountPercent ?? 0)
+    );
+  }, [draft, saved]);
+
+  const ruleDirty = useMemo(() => {
+    return JSON.stringify(rulePayload) !== JSON.stringify(savedRule);
+  }, [rulePayload, savedRule]);
+
   const dirty = useMemo(() => {
     if (!saved || draft.length === 0) return false;
     return JSON.stringify(toPayload(draft)) !== JSON.stringify(saved);
@@ -186,13 +294,14 @@ export function AdminTiers() {
     setDraft((current) => current.map((row, i) => (i === index ? { ...row, ...patch } : row)));
   };
 
+  const updateRule = (patch: Partial<NonDirectRuleDraft>) => {
+    setRuleDraft((current) => ({ ...current, ...patch }));
+  };
+
   const save = () => {
     saveTiers.mutate(toPayload(draft), {
       onSuccess: () => {
         toast.success('Niveles guardados.');
-        // Cambiar un umbral no mueve a nadie por sí solo: el nivel guardado en
-        // cada perfil sólo se refresca al comprar. Se ofrece el recálculo aquí
-        // mismo para que no quede a medias.
         setPreview(null);
         recalculate.mutate(true, {
           onSuccess: (result) => {
@@ -202,6 +311,36 @@ export function AdminTiers() {
       },
       onError: (error) => toast.error(errorMessage(error)),
     });
+  };
+
+  const handleSaveRule = () => {
+    if (ruleError) {
+      toast.error(ruleError);
+      return;
+    }
+    saveRule.mutate(rulePayload, {
+      onSuccess: () => toast.success('Regla de ganancia fija guardada.'),
+      onError: (error) => toast.error(errorMessage(error)),
+    });
+  };
+
+  const handleSaveAndReprice = () => {
+    if (ruleError) {
+      toast.error(ruleError);
+      return;
+    }
+    repriceNonDirect.mutate(
+      { dryRun: false, rule: rulePayload },
+      {
+        onSuccess: (result) => {
+          setRepriceSummary(result);
+          toast.success(
+            `Regla guardada: ${result.updated} SKUs actualizados en ${result.affectedGames} juegos.`
+          );
+        },
+        onError: (error) => toast.error(errorMessage(error)),
+      }
+    );
   };
 
   if (tiers.isLoading) {
@@ -223,7 +362,7 @@ export function AdminTiers() {
         <div>
           <h1 className="text-2xl font-bold">Niveles</h1>
           <p className="text-sm text-slate-400">
-            Cuánto hay que comprar para cada nivel y qué descuento da
+            Descuentos por categoría y regla global de precios para productos no-directos
           </p>
         </div>
 
@@ -252,25 +391,90 @@ export function AdminTiers() {
       <Card className="flex items-start gap-2.5 border-sky-500/25 bg-sky-500/5">
         <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" aria-hidden />
         <div className="text-xs leading-relaxed text-slate-300">
-          <p>
-            El descuento se aplica solo a cada compra según el tipo de producto (juegos de recarga
-            directa vs. Gift Cards, pines, streaming y otros), y se suma al cupón si el cliente usa
-            uno.
-          </p>
-          <p className="mt-1">
-            Los nombres de nivel no se pueden agregar ni quitar porque están escritos en el perfil
-            de cada usuario, pero sí puedes renombrarlos y mover sus umbrales.
-          </p>
+          {activeTab === 'direct' ? (
+            <>
+              <p>
+                Estás editando los descuentos de <strong>juegos de recarga directa</strong> (Free
+                Fire, Blood Strike, COD Mobile, etc.). Se suman al cupón si el cliente usa uno.
+              </p>
+              <p className="mt-1">
+                Su cálculo de precio de venta (markup porcentual) se mantiene independiente y no se
+                ve afectado por la regla global de otros productos.
+              </p>
+            </>
+          ) : (
+            <>
+              <p>
+                Estás editando los descuentos de <strong>otros productos</strong> (Gift Cards,
+                pines, streaming, IA y suscripciones). Se suman al cupón si el cliente usa uno.
+              </p>
+              <p className="mt-1">
+                Debajo de la tabla puedes configurar y recalcular la ganancia fija por tramos en USD
+                que gobierna todos estos SKUs y los protege ante la sincronización del proveedor.
+              </p>
+            </>
+          )}
         </div>
       </Card>
 
       <Card className="p-0">
-        {/* Encabezado sólo en pantallas anchas: en móvil cada fila se lee sola. */}
-        <div className="hidden border-b border-base-600 px-4 py-2.5 text-[11px] font-bold uppercase tracking-wide text-slate-500 sm:grid sm:grid-cols-[minmax(0,1.3fr)_105px_125px_135px_minmax(0,1.5fr)] sm:gap-3">
+        {/* Selector segmentado de categoría */}
+        <div className="border-b border-base-600 px-4 py-3">
+          <div className="inline-flex w-full rounded-xl border border-base-600 bg-base-900 p-1 sm:w-auto">
+            <button
+              type="button"
+              onClick={() => setActiveTab('direct')}
+              className={cn(
+                'relative flex flex-1 items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition sm:flex-none',
+                activeTab === 'direct'
+                  ? 'bg-neon-red text-white shadow-sm'
+                  : 'text-slate-400 hover:text-white'
+              )}
+            >
+              <span>Recargas directas</span>
+              {directDirty && (
+                <span
+                  className={cn(
+                    'h-2 w-2 rounded-full',
+                    activeTab === 'direct' ? 'bg-white' : 'bg-neon-red'
+                  )}
+                  aria-label="Cambios sin guardar"
+                />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('other')}
+              className={cn(
+                'relative flex flex-1 items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition sm:flex-none',
+                activeTab === 'other'
+                  ? 'bg-neon-red text-white shadow-sm'
+                  : 'text-slate-400 hover:text-white'
+              )}
+            >
+              <span>Otros productos</span>
+              {(otherTiersDirty || ruleDirty) && (
+                <span
+                  className={cn(
+                    'h-2 w-2 rounded-full',
+                    activeTab === 'other' ? 'bg-white' : 'bg-neon-red'
+                  )}
+                  aria-label="Cambios sin guardar"
+                />
+              )}
+            </button>
+          </div>
+          <p className="mt-2 text-[11px] text-slate-400">
+            El nombre, el umbral y el perfil aplican al nivel completo; solo el porcentaje cambia
+            entre recargas directas y otros productos.
+          </p>
+        </div>
+
+        {/* Encabezado limpio de 4 columnas en pantallas anchas */}
+        <div className="hidden border-b border-base-600 px-4 py-2.5 text-[11px] font-bold uppercase tracking-wide text-slate-500 sm:grid sm:grid-cols-[minmax(0,1.4fr)_120px_130px_minmax(0,1.6fr)] sm:gap-3">
           <span>Nivel</span>
           <span>Desde (USD)</span>
-          <span>Desc. Juegos (%)</span>
-          <span>Desc. Otros (%)</span>
+          <span>Descuento (%)</span>
           <span>Perfil</span>
         </div>
 
@@ -278,6 +482,8 @@ export function AdminTiers() {
           {draft.map((row, index) => {
             const meta = TIER_META[row.tier];
             const error = errors.get(index);
+            const activePct =
+              activeTab === 'direct' ? row.discountPercent : row.otherProductsDiscountPercent;
 
             return (
               <li
@@ -287,7 +493,7 @@ export function AdminTiers() {
                   error && 'bg-red-500/5'
                 )}
               >
-                <div className="sm:grid sm:grid-cols-[minmax(0,1.3fr)_105px_125px_135px_minmax(0,1.5fr)] sm:items-center sm:gap-3">
+                <div className="sm:grid sm:grid-cols-[minmax(0,1.4fr)_120px_130px_minmax(0,1.6fr)] sm:items-center sm:gap-3">
                   <div className="flex items-center gap-2">
                     <span className="shrink-0 text-lg" aria-hidden>
                       {meta.icon}
@@ -309,8 +515,6 @@ export function AdminTiers() {
                       step="1"
                       inputMode="decimal"
                       value={row.minSpentUsd}
-                      // El primer escalón es el piso de todos: siempre arranca
-                      // en cero y no tiene sentido dejarlo mover.
                       disabled={index === 0}
                       onChange={(event) => update(index, { minSpentUsd: event.target.value })}
                       aria-label={`Gasto mínimo de ${meta.label}`}
@@ -319,7 +523,7 @@ export function AdminTiers() {
 
                   <div className="mt-2 sm:mt-0">
                     <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500 sm:hidden">
-                      Desc. Juegos (%)
+                      Descuento (%) · {activeTab === 'direct' ? 'Juegos' : 'Otros'}
                     </p>
                     <Input
                       type="number"
@@ -327,27 +531,16 @@ export function AdminTiers() {
                       max={100}
                       step="0.1"
                       inputMode="decimal"
-                      value={row.discountPercent}
-                      onChange={(event) => update(index, { discountPercent: event.target.value })}
-                      aria-label={`Descuento en juegos de ${meta.label}`}
-                    />
-                  </div>
-
-                  <div className="mt-2 sm:mt-0">
-                    <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500 sm:hidden">
-                      Desc. Otros (%)
-                    </p>
-                    <Input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step="0.1"
-                      inputMode="decimal"
-                      value={row.otherProductsDiscountPercent}
+                      value={activePct}
                       onChange={(event) =>
-                        update(index, { otherProductsDiscountPercent: event.target.value })
+                        update(
+                          index,
+                          activeTab === 'direct'
+                            ? { discountPercent: event.target.value }
+                            : { otherProductsDiscountPercent: event.target.value }
+                        )
                       }
-                      aria-label={`Descuento en gift cards y otros de ${meta.label}`}
+                      aria-label={`Descuento ${activeTab === 'direct' ? 'en juegos' : 'en otros productos'} de ${meta.label}`}
                     />
                   </div>
 
@@ -370,6 +563,203 @@ export function AdminTiers() {
           })}
         </ul>
       </Card>
+
+      {/* Tarjeta de ganancia fija por tramos: solo visible en "Otros productos" */}
+      {activeTab === 'other' && (
+        <Card className="space-y-4 border-neon-red/25">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h2 className="flex items-center gap-2 text-sm font-semibold text-white">
+                <Calculator className="h-4 w-4 text-neon-red" aria-hidden />
+                Ganancia fija por tramos (Otros productos)
+              </h2>
+              <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-400">
+                Aplica a todo producto con <code className="text-slate-300">costUsd &gt; 0</code>{' '}
+                que no sea juego de recarga directa (Gift Cards, pines, streaming, etc.). No afecta
+                recargas directas ni overrides manuales bloqueados.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={ruleDraft.enabled}
+              onClick={() => updateRule({ enabled: !ruleDraft.enabled })}
+              className="flex items-center gap-2.5 rounded-xl border border-base-600 bg-base-900 px-3 py-2 text-xs font-medium text-white transition hover:border-base-500"
+            >
+              <span>{ruleDraft.enabled ? 'Regla activa' : 'Regla inactiva'}</span>
+              <span
+                className={cn(
+                  'relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors',
+                  ruleDraft.enabled ? 'bg-emerald-500' : 'bg-base-600'
+                )}
+              >
+                <span
+                  className={cn(
+                    'absolute top-0.5 h-4 w-4 rounded-full bg-white transition-transform',
+                    ruleDraft.enabled ? 'translate-x-4' : 'translate-x-0.5'
+                  )}
+                />
+              </span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="rounded-xl border border-base-600 bg-base-900/60 p-3 space-y-2">
+              <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400">
+                Tramo bajo
+              </p>
+              <Input
+                label="Costo menor a (USD)"
+                type="number"
+                min={0}
+                step="0.5"
+                inputMode="decimal"
+                value={ruleDraft.underThresholdUsd}
+                onChange={(e) => updateRule({ underThresholdUsd: e.target.value })}
+              />
+              <Input
+                label="Ganancia fija (USD)"
+                type="number"
+                min={0}
+                step="0.05"
+                inputMode="decimal"
+                value={ruleDraft.underThresholdProfitUsd}
+                onChange={(e) => updateRule({ underThresholdProfitUsd: e.target.value })}
+              />
+            </div>
+
+            <div className="rounded-xl border border-base-600 bg-base-900/60 p-3 space-y-2">
+              <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400">
+                Tramo medio (${rulePayload.underThresholdUsd} a $
+                {Math.max(0, rulePayload.highThresholdUsd - 0.01).toFixed(2)})
+              </p>
+              <Input
+                label="Ganancia base (USD)"
+                type="number"
+                min={0}
+                step="0.05"
+                inputMode="decimal"
+                value={ruleDraft.midBaseProfitUsd}
+                onChange={(e) => updateRule({ midBaseProfitUsd: e.target.value })}
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <Input
+                  label="Paso (USD)"
+                  type="number"
+                  min={0.5}
+                  step="0.5"
+                  inputMode="decimal"
+                  value={ruleDraft.stepUsd}
+                  onChange={(e) => updateRule({ stepUsd: e.target.value })}
+                />
+                <Input
+                  label="Sumar / paso"
+                  type="number"
+                  min={0}
+                  step="0.05"
+                  inputMode="decimal"
+                  value={ruleDraft.midProfitPerStepUsd}
+                  onChange={(e) => updateRule({ midProfitPerStepUsd: e.target.value })}
+                />
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-base-600 bg-base-900/60 p-3 space-y-2">
+              <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400">
+                Tramo alto (≥ ${rulePayload.highThresholdUsd})
+              </p>
+              <Input
+                label="Umbral alto (USD)"
+                type="number"
+                min={0}
+                step="1"
+                inputMode="decimal"
+                value={ruleDraft.highThresholdUsd}
+                onChange={(e) => updateRule({ highThresholdUsd: e.target.value })}
+              />
+              <Input
+                label="Sumar por cada paso (USD)"
+                type="number"
+                min={0}
+                step="0.05"
+                inputMode="decimal"
+                value={ruleDraft.highProfitPerStepUsd}
+                onChange={(e) => updateRule({ highProfitPerStepUsd: e.target.value })}
+              />
+            </div>
+          </div>
+
+          {ruleError && <p className="text-xs font-medium text-red-300">{ruleError}</p>}
+
+          {/* Vista previa compacta en vivo */}
+          <div className="space-y-2">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+              Vista previa en vivo
+            </p>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8">
+              {PREVIEW_COSTS.map((cost) => {
+                const profit = calcPreviewProfit(cost, rulePayload);
+                const price = Math.round((cost + profit) * 100) / 100;
+                return (
+                  <div
+                    key={cost}
+                    className="rounded-lg border border-base-600 bg-base-900 px-2.5 py-2 text-center"
+                  >
+                    <p className="text-[10px] font-semibold text-slate-400">Costo ${cost}</p>
+                    <p className="text-xs font-bold tabular text-emerald-400">+${profit.toFixed(2)}</p>
+                    <p className="text-[11px] tabular text-white">${price.toFixed(2)}</p>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-base-600 pt-3">
+            <Button
+              variant="secondary"
+              size="sm"
+              leftIcon={<RotateCcw className="h-4 w-4" aria-hidden />}
+              disabled={!ruleDirty}
+              onClick={() => setRuleDraft(toRuleDraft(savedRule))}
+            >
+              Revertir
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              leftIcon={<Save className="h-4 w-4" aria-hidden />}
+              disabled={!ruleDirty || Boolean(ruleError)}
+              loading={saveRule.isPending}
+              onClick={handleSaveRule}
+            >
+              Guardar regla
+            </Button>
+            <Button
+              size="sm"
+              leftIcon={<RefreshCw className="h-4 w-4" aria-hidden />}
+              disabled={Boolean(ruleError)}
+              loading={repriceNonDirect.isPending}
+              onClick={handleSaveAndReprice}
+            >
+              Guardar y recalcular catálogo
+            </Button>
+          </div>
+
+          {repriceSummary && (
+            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3 text-xs text-slate-200">
+              <p className="font-semibold text-emerald-300">
+                Catálogo recalculado: {repriceSummary.updated} SKUs actualizados en{' '}
+                {repriceSummary.affectedGames} juegos (de {repriceSummary.evaluated} evaluados
+                {repriceSummary.skippedLocked > 0
+                  ? ` · ${repriceSummary.skippedLocked} con override bloqueado`
+                  : ''}
+                ).
+              </p>
+            </div>
+          )}
+        </Card>
+      )}
 
       <Card>
         <div className="flex flex-wrap items-start justify-between gap-3">

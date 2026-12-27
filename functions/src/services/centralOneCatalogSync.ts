@@ -36,7 +36,13 @@ import {
   products,
   providerSync,
 } from '../config/firebase';
-import { applyMarginWithProfitFloor, round } from '../lib/money';
+import {
+  applyMarginWithProfitFloor,
+  normalizeNonDirectPricing,
+  resolveNonDirectProfitUsd,
+  round,
+} from '../lib/money';
+import { isDirectRechargeGame } from '../lib/tiers';
 import { slugify } from '../lib/ids';
 import { log } from '../lib/logger';
 import { resolveRegionInfo, extractPackageRegionNotice, calculateGameSortOrder } from '../lib/regions';
@@ -53,9 +59,11 @@ import type {
   CentralOneSyncSummary,
   DispatchCall,
   Game,
+  NonDirectPricingRule,
   PlayerField,
   PlayerFieldOption,
   Product,
+  ProductPricingMode,
   ProductKind,
   ProviderSync,
   ProviderSyncTrigger,
@@ -2206,18 +2214,69 @@ export function resolveCentralOnePrice(input: {
   enforceFloorOnLocked?: boolean;
   currentPriceUsd?: number;
   priceLocked?: boolean;
-  pricingMode?: 'markup_pct' | 'fixed_profit_usd' | null;
+  pricingMode?: ProductPricingMode | null;
   fixedProfitUsd?: number | null;
-}): { priceUsd: number; freshPrice: number; floorOverride: boolean } {
-  const hasFixedProfit =
+  isDirectGame?: boolean;
+  nonDirectPricing?: NonDirectPricingRule | null;
+}): {
+  priceUsd: number;
+  freshPrice: number;
+  floorOverride: boolean;
+  pricingModeUsed?: ProductPricingMode;
+} {
+  // 1) Override manual bloqueado (`fixed_profit_usd` + `fixedProfitUsd > 0` + `priceLocked === true`)
+  const hasLockedFixedOverride =
     input.pricingMode === 'fixed_profit_usd' &&
     typeof input.fixedProfitUsd === 'number' &&
     Number.isFinite(input.fixedProfitUsd) &&
-    input.fixedProfitUsd > 0;
-  if (hasFixedProfit) {
+    input.fixedProfitUsd > 0 &&
+    input.priceLocked === true;
+  if (hasLockedFixedOverride && input.costUsd > 0) {
     const fixedPrice = round(input.costUsd + input.fixedProfitUsd!, 2);
-    return { priceUsd: fixedPrice, freshPrice: fixedPrice, floorOverride: false };
+    return {
+      priceUsd: fixedPrice,
+      freshPrice: fixedPrice,
+      floorOverride: false,
+      pricingModeUsed: 'fixed_profit_usd',
+    };
   }
+
+  // 2) Regla global de ganancia fija por tramos para productos no-directos
+  if (
+    input.isDirectGame === false &&
+    input.costUsd > 0 &&
+    input.nonDirectPricing &&
+    input.nonDirectPricing.enabled === true
+  ) {
+    const tieredPrice = round(
+      input.costUsd + resolveNonDirectProfitUsd(input.costUsd, input.nonDirectPricing),
+      2
+    );
+    return {
+      priceUsd: tieredPrice,
+      freshPrice: tieredPrice,
+      floorOverride: false,
+      pricingModeUsed: 'non_direct_tiered_profit',
+    };
+  }
+
+  // Compatibilidad con callers legacy sin `isDirectGame`/`nonDirectPricing`
+  if (
+    input.isDirectGame === undefined &&
+    input.pricingMode === 'fixed_profit_usd' &&
+    typeof input.fixedProfitUsd === 'number' &&
+    Number.isFinite(input.fixedProfitUsd) &&
+    input.fixedProfitUsd > 0
+  ) {
+    const fixedPrice = round(input.costUsd + input.fixedProfitUsd, 2);
+    return {
+      priceUsd: fixedPrice,
+      freshPrice: fixedPrice,
+      floorOverride: false,
+      pricingModeUsed: 'fixed_profit_usd',
+    };
+  }
+
   const floor = Number.isFinite(input.profitFloorUsd) && input.profitFloorUsd > 0 ? input.profitFloorUsd : 0;
   const freshPrice = applyMarginWithProfitFloor(input.costUsd, input.marginPercent, floor, input.roundToUsd);
   if (input.priceLocked === true && typeof input.currentPriceUsd === 'number') {
@@ -2743,6 +2802,7 @@ interface SyncContext {
   deadlineMs: number;
   marginPercent: number;
   roundToUsd: number;
+  nonDirectPricing: NonDirectPricingRule;
   writer: BatchWriter;
   summary: CentralOneSyncSummary;
   /**
@@ -2775,10 +2835,6 @@ function emptySummary(startedAt: Date): CentralOneSyncSummary {
     freeFireLatamGameId: null,
     errors: [],
   };
-}
-
-function priceFor(ctx: SyncContext, costUsd: number, profitFloorUsd = 0): number {
-  return applyMarginWithProfitFloor(costUsd, ctx.marginPercent, profitFloorUsd, ctx.roundToUsd);
 }
 
 // ---------------------------------------------------------------------------
@@ -2871,7 +2927,31 @@ function upsertGame(
       { packageId: offer.productId, quantity: 1, provider: 'centralone', targetFields: [...offer.targetFields] },
     ];
     const { profitFloorUsd, enforceFloorOnLocked } = centralOneOfferProfitPolicy(plan, offer);
-    const freshPrice = priceFor(ctx, offer.costUsd, profitFloorUsd);
+    const isDirectGame = isDirectRechargeGame(
+      {
+        providerFamily: plan.family,
+        requiresPlayerData: plan.family === 'topup',
+        loyaltyDiscountGroup:
+          (existingGame?.loyaltyDiscountGroup as 'direct_game' | 'other' | null | undefined) ?? null,
+      },
+      current
+        ? {
+            fulfillment: current.fulfillment as Product['fulfillment'],
+            requiresDeliveryEmail: current.requiresDeliveryEmail as boolean | undefined,
+            loyaltyDiscountGroup:
+              current.loyaltyDiscountGroup as 'direct_game' | 'other' | null | undefined,
+          }
+        : null
+    );
+    const newPriceResult = resolveCentralOnePrice({
+      costUsd: offer.costUsd,
+      marginPercent: ctx.marginPercent,
+      roundToUsd: ctx.roundToUsd,
+      profitFloorUsd,
+      isDirectGame,
+      nonDirectPricing: ctx.nonDirectPricing,
+    });
+    const freshPrice = newPriceResult.priceUsd;
     const productNotice =
       extractPackageRegionNotice(offer.label) ||
       (regionInfo.isRegionRestricted ? regionInfo.regionWarning : null);
@@ -2894,6 +2974,9 @@ function upsertGame(
           bonus: offer.bonus,
           costUsd: offer.costUsd,
           priceUsd: freshPrice,
+          ...(newPriceResult.pricingModeUsed === 'non_direct_tiered_profit'
+            ? { pricingMode: 'non_direct_tiered_profit' }
+            : {}),
           compareAtUsd: null,
           calls,
           targetFields: [...offer.targetFields],
@@ -2938,7 +3021,7 @@ function upsertGame(
 
     const adminDisabled = current.adminDisabled === true;
     const currentPrice = typeof current.priceUsd === 'number' ? current.priceUsd : 0;
-    const { priceUsd, floorOverride } = resolveCentralOnePrice({
+    const { priceUsd, floorOverride, pricingModeUsed } = resolveCentralOnePrice({
       costUsd: offer.costUsd,
       marginPercent: ctx.marginPercent,
       roundToUsd: ctx.roundToUsd,
@@ -2946,8 +3029,15 @@ function upsertGame(
       enforceFloorOnLocked,
       currentPriceUsd: currentPrice,
       priceLocked: current.priceLocked === true,
-      pricingMode: current.pricingMode === 'fixed_profit_usd' ? 'fixed_profit_usd' : undefined,
+      pricingMode:
+        current.pricingMode === 'fixed_profit_usd' ||
+        current.pricingMode === 'non_direct_tiered_profit' ||
+        current.pricingMode === 'markup_pct'
+          ? current.pricingMode
+          : undefined,
       fixedProfitUsd: typeof current.fixedProfitUsd === 'number' ? current.fixedProfitUsd : undefined,
+      isDirectGame,
+      nonDirectPricing: ctx.nonDirectPricing,
     });
     if (floorOverride) {
       log.warn(
@@ -2995,6 +3085,9 @@ function upsertGame(
       targetFields: [...offer.targetFields],
       costUsd: offer.costUsd,
       priceUsd,
+      ...(pricingModeUsed === 'non_direct_tiered_profit'
+        ? { pricingMode: 'non_direct_tiered_profit' }
+        : {}),
       stock: effectiveStock,
       inStock,
       availability,
@@ -3366,6 +3459,7 @@ export async function runCentralOneSync(opts: {
       deadlineMs,
       marginPercent: config.pricing.defaultMarginPercent,
       roundToUsd: config.pricing.roundToUsd,
+      nonDirectPricing: normalizeNonDirectPricing(config.nonDirectPricing),
       writer: new BatchWriter(),
       summary,
       coverageKnown: false,
