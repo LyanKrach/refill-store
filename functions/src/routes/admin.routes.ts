@@ -786,8 +786,29 @@ adminRouter.post(
   '/orders/:id/complete',
   asyncHandler(async (req, res) => {
     const { id } = parseParams(req, idParam);
+    const { note, itemId } = parseBody(
+      req,
+      z.object({
+        note: z.string().trim().max(300).optional(),
+        itemId: z.string().trim().min(1).max(40).optional(),
+      })
+    );
+    const order = itemId
+      ? await ordersService.completeCartItem(currentUser(req), id, itemId, note ?? null)
+      : await ordersService.markCompleted(currentUser(req), id, note ?? null);
+    ok(res, { order });
+  })
+);
+
+adminRouter.post(
+  '/orders/:id/items/:itemId/complete',
+  asyncHandler(async (req, res) => {
+    const { id, itemId } = parseParams(
+      req,
+      z.object({ id: z.string().min(1), itemId: z.string().trim().min(1).max(40) })
+    );
     const { note } = parseBody(req, z.object({ note: z.string().trim().max(300).optional() }));
-    const order = await ordersService.markCompleted(currentUser(req), id, note ?? null);
+    const order = await ordersService.completeCartItem(currentUser(req), id, itemId, note ?? null);
     ok(res, { order });
   })
 );

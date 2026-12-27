@@ -16,6 +16,14 @@ function sanitizeLockSegment(value: string): string {
   return value.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '_').slice(0, 80);
 }
 
+export interface CouponLineItem {
+  itemId: string;
+  gameId: string;
+  productId: string;
+  subtotalUsd: number;
+  playerId?: string | null;
+}
+
 function evaluateCouponRules(
   coupon: Coupon,
   options: {
@@ -23,8 +31,13 @@ function evaluateCouponRules(
     gameId: string;
     productId: string;
     clientPlatform?: 'web' | 'app';
+    items?: CouponLineItem[];
   }
-): number {
+): {
+  discountUsd: number;
+  eligibleItems: CouponLineItem[];
+  eligibleSubtotalUsd: number;
+} {
   if (!coupon.active) throw failedPrecondition('Ese cupón ya no está activo.');
   const audience = coupon.audience ?? 'both';
   if (audience !== 'both' && audience !== (options.clientPlatform ?? 'web')) {
@@ -41,37 +54,68 @@ function evaluateCouponRules(
   if (from !== null && nowMs < from) throw failedPrecondition('Ese cupón todavía no es válido.');
   if (until !== null && nowMs > until) throw failedPrecondition('Ese cupón ya venció.');
 
-  if (options.subtotalUsd < coupon.minOrderUsd) {
+  const restrictedGames = coupon.gameIds ?? [];
+  const restrictedProducts = coupon.productIds ?? [];
+  const lineItems = Array.isArray(options.items) && options.items.length > 0 ? options.items : null;
+
+  let eligibleItems: CouponLineItem[] = [];
+  let eligibleSubtotalUsd = options.subtotalUsd;
+
+  if (lineItems) {
+    eligibleItems = lineItems.filter((item) => {
+      const gameOk = restrictedGames.length === 0 || restrictedGames.includes(item.gameId);
+      const productOk = restrictedProducts.length === 0 || restrictedProducts.includes(item.productId);
+      return gameOk && productOk;
+    });
+    if (eligibleItems.length === 0) {
+      throw failedPrecondition(
+        restrictedGames.length > 0
+          ? 'Ese cupón no aplica para ninguno de los juegos de tu carrito.'
+          : 'Ese cupón no aplica para ninguno de los productos de tu carrito.'
+      );
+    }
+    eligibleSubtotalUsd = round(
+      eligibleItems.reduce((sum, item) => sum + Math.max(0, item.subtotalUsd), 0),
+      4
+    );
+  } else {
+    if (restrictedGames.length > 0 && !restrictedGames.includes(options.gameId)) {
+      throw failedPrecondition('Ese cupón no aplica para este juego.');
+    }
+    if (restrictedProducts.length > 0 && !restrictedProducts.includes(options.productId)) {
+      throw failedPrecondition('Ese cupón no aplica para este producto.');
+    }
+  }
+
+  if (eligibleSubtotalUsd < coupon.minOrderUsd) {
     throw failedPrecondition(
       `Ese cupón aplica en compras desde $${coupon.minOrderUsd.toFixed(2)}.`
     );
   }
 
-  if ((coupon.gameIds ?? []).length > 0 && !coupon.gameIds.includes(options.gameId)) {
-    throw failedPrecondition('Ese cupón no aplica para este juego.');
-  }
-
-  if ((coupon.productIds ?? []).length > 0 && !coupon.productIds.includes(options.productId)) {
-    throw failedPrecondition('Ese cupón no aplica para este producto.');
-  }
-
   let discountUsd =
     coupon.type === 'percent'
-      ? (options.subtotalUsd * coupon.value) / 100
+      ? (eligibleSubtotalUsd * coupon.value) / 100
       : coupon.value;
 
   if (coupon.maxDiscountUsd !== null && coupon.maxDiscountUsd !== undefined) {
     discountUsd = Math.min(discountUsd, coupon.maxDiscountUsd);
   }
 
-  // Nunca dejar el total en cero o negativo.
-  discountUsd = Math.min(discountUsd, round(options.subtotalUsd - 0.01, 2));
-  return round(Math.max(discountUsd, 0), 2);
+  // Nunca dejar el subtotal elegible en cero o negativo.
+  discountUsd = Math.min(discountUsd, round(Math.max(0, eligibleSubtotalUsd - 0.01), 2));
+  return {
+    discountUsd: round(Math.max(discountUsd, 0), 2),
+    eligibleItems,
+    eligibleSubtotalUsd,
+  };
 }
 
 export interface CouponReservationPlan {
   coupon: Coupon;
   discountUsd: number;
+  eligibleItemIds?: string[];
+  eligibleSubtotalUsd?: number;
   reservationKeys: string[];
   applyWrites: (tx: FirebaseFirestore.Transaction) => void;
 }
@@ -79,6 +123,8 @@ export interface CouponReservationPlan {
 export interface CouponEvaluation {
   coupon: Coupon;
   discountUsd: number;
+  eligibleItemIds?: string[];
+  eligibleSubtotalUsd?: number;
 }
 
 /**
@@ -154,6 +200,7 @@ export async function evaluate(options: {
    */
   playerId?: string | null;
   clientPlatform?: 'web' | 'app';
+  items?: CouponLineItem[];
 }): Promise<CouponEvaluation> {
   const code = options.code.trim().toUpperCase();
   const snap = await coupons().doc(code).get();
@@ -161,39 +208,11 @@ export async function evaluate(options: {
 
   const coupon = { code: snap.id, ...snap.data() } as Coupon;
 
-  if (!coupon.active) throw failedPrecondition('Ese cupón ya no está activo.');
-  const audience = coupon.audience ?? 'both';
-  if (audience !== 'both' && audience !== (options.clientPlatform ?? 'web')) {
-    throw failedPrecondition(
-      audience === 'app'
-        ? 'Ese cupón sólo se puede usar desde la app.'
-        : 'Ese cupón sólo se puede usar desde la web.'
-    );
-  }
-
-  const nowMs = Date.now();
-  const from = toMillis(coupon.validFrom);
-  const until = toMillis(coupon.validUntil);
-  if (from !== null && nowMs < from) throw failedPrecondition('Ese cupón todavía no es válido.');
-  if (until !== null && nowMs > until) throw failedPrecondition('Ese cupón ya venció.');
-
   if (coupon.usageLimit !== null && coupon.usageCount >= coupon.usageLimit) {
     throw failedPrecondition('Ese cupón alcanzó su límite de usos.');
   }
 
-  if (options.subtotalUsd < coupon.minOrderUsd) {
-    throw failedPrecondition(
-      `Ese cupón aplica en compras desde $${coupon.minOrderUsd.toFixed(2)}.`
-    );
-  }
-
-  if (coupon.gameIds.length > 0 && !coupon.gameIds.includes(options.gameId)) {
-    throw failedPrecondition('Ese cupón no aplica para este juego.');
-  }
-
-  if (coupon.productIds.length > 0 && !coupon.productIds.includes(options.productId)) {
-    throw failedPrecondition('Ese cupón no aplica para este producto.');
-  }
+  const ruleOutcome = evaluateCouponRules(coupon, options);
 
   // El límite se aplica por DOS caminos a la vez: la cuenta y el ID del juego.
   //
@@ -206,37 +225,49 @@ export async function evaluate(options: {
   // El conteo por ID va acotado al juego: un `123456789` de Free Fire y uno de
   // Blood Strike son personas distintas, y bloquear al segundo sería un error.
   if (coupon.perUserLimit > 0) {
-    const [porCuenta, porJugador] = await Promise.all([
+    const uniquePlayers =
+      ruleOutcome.eligibleItems.length > 0
+        ? Array.from(
+            new Map(
+              ruleOutcome.eligibleItems
+                .filter((i) => Boolean(i.playerId))
+                .map((i) => [`${i.gameId}::${i.playerId}`, { gameId: i.gameId, playerId: i.playerId! }])
+            ).values()
+          )
+        : options.playerId
+          ? [{ gameId: options.gameId, playerId: options.playerId }]
+          : [];
+
+    const [porCuenta, playerCounts] = await Promise.all([
       countUses(code, { uid: options.uid }),
-      options.playerId
-        ? countUses(code, { gameId: options.gameId, playerId: options.playerId })
-        : Promise.resolve(0),
+      Promise.all(
+        uniquePlayers.map((entry) =>
+          countUses(code, { gameId: entry.gameId, playerId: entry.playerId })
+        )
+      ),
     ]);
 
     if (porCuenta >= coupon.perUserLimit) {
       throw failedPrecondition('Ya usaste ese cupón el máximo de veces permitido.');
     }
 
-    if (porJugador >= coupon.perUserLimit) {
+    if (playerCounts.some((count) => count >= coupon.perUserLimit)) {
       throw failedPrecondition(
         'Ese cupón ya se usó para recargar esa cuenta del juego el máximo de veces permitido.'
       );
     }
   }
 
-  let discountUsd =
-    coupon.type === 'percent'
-      ? (options.subtotalUsd * coupon.value) / 100
-      : coupon.value;
-
-  if (coupon.maxDiscountUsd !== null) {
-    discountUsd = Math.min(discountUsd, coupon.maxDiscountUsd);
-  }
-
-  // Nunca dejar el total en cero o negativo.
-  discountUsd = Math.min(discountUsd, round(options.subtotalUsd - 0.01, 2));
-
-  return { coupon, discountUsd: round(Math.max(discountUsd, 0), 2) };
+  return {
+    coupon,
+    discountUsd: ruleOutcome.discountUsd,
+    ...(ruleOutcome.eligibleItems.length > 0
+      ? {
+          eligibleItemIds: ruleOutcome.eligibleItems.map((i) => i.itemId),
+          eligibleSubtotalUsd: ruleOutcome.eligibleSubtotalUsd,
+        }
+      : {}),
+  };
 }
 
 /**
@@ -254,6 +285,7 @@ export async function prepareCouponReservationInTx(
     playerId?: string | null;
     clientPlatform?: 'web' | 'app';
     orderId: string;
+    items?: CouponLineItem[];
   }
 ): Promise<CouponReservationPlan> {
   const code = options.code.trim().toUpperCase();
@@ -266,7 +298,8 @@ export async function prepareCouponReservationInTx(
   const usageCount = Number(rawCoupon.usageCount ?? 0);
   const activeReservations = Number(rawCoupon.activeReservations ?? 0);
 
-  const discountUsd = evaluateCouponRules(coupon, options);
+  const ruleOutcome = evaluateCouponRules(coupon, options);
+  const discountUsd = ruleOutcome.discountUsd;
 
   if (coupon.usageLimit !== null && coupon.usageLimit !== undefined) {
     if (usageCount + activeReservations >= coupon.usageLimit) {
@@ -278,20 +311,38 @@ export async function prepareCouponReservationInTx(
   const redemptionsCol = getRedemptionsCol();
   const reservationKeys: string[] = [];
   const cleanUid = sanitizeLockSegment(options.uid);
-  const cleanGame = sanitizeLockSegment(options.gameId);
-  const cleanPlayer = options.playerId ? sanitizeLockSegment(options.playerId) : '';
+
+  const uniquePlayerTargets =
+    ruleOutcome.eligibleItems.length > 0
+      ? Array.from(
+          new Map(
+            ruleOutcome.eligibleItems
+              .filter((i) => Boolean(i.playerId))
+              .map((i) => {
+                const cleanGame = sanitizeLockSegment(i.gameId);
+                const cleanPlayer = sanitizeLockSegment(i.playerId!);
+                return [`${cleanGame}::${cleanPlayer}`, { cleanGame, cleanPlayer }];
+              })
+          ).values()
+        )
+      : options.playerId
+        ? [
+            {
+              cleanGame: sanitizeLockSegment(options.gameId),
+              cleanPlayer: sanitizeLockSegment(options.playerId),
+            },
+          ]
+        : [];
 
   if (perUserLimit > 0 && perUserLimit <= COUPON_LOCK_SCAN_CAP) {
     const userKeys = Array.from({ length: perUserLimit }, (_, i) => `${code}__u__${cleanUid}__s${i}`);
-    const playerKeys = cleanPlayer
-      ? Array.from({ length: perUserLimit }, (_, i) => `${code}__p__${cleanGame}__${cleanPlayer}__s${i}`)
-      : [];
+    const playerKeyGroups = uniquePlayerTargets.map(({ cleanGame, cleanPlayer }) =>
+      Array.from({ length: perUserLimit }, (_, i) => `${code}__p__${cleanGame}__${cleanPlayer}__s${i}`)
+    );
 
-    const [userSnaps, playerSnaps] = await Promise.all([
+    const [userSnaps, playerSnapGroups] = await Promise.all([
       Promise.all(userKeys.map((k) => tx.get(redemptionsCol.doc(k)))),
-      playerKeys.length > 0
-        ? Promise.all(playerKeys.map((k) => tx.get(redemptionsCol.doc(k))))
-        : Promise.resolve([]),
+      Promise.all(playerKeyGroups.map((group) => Promise.all(group.map((k) => tx.get(redemptionsCol.doc(k)))))),
     ]);
 
     const freeUserIdx = userSnaps.findIndex(
@@ -302,8 +353,9 @@ export async function prepareCouponReservationInTx(
     }
     reservationKeys.push(userKeys[freeUserIdx]);
 
-    if (playerKeys.length > 0) {
-      const freePlayerIdx = playerSnaps.findIndex(
+    for (let g = 0; g < playerKeyGroups.length; g += 1) {
+      const snaps = playerSnapGroups[g];
+      const freePlayerIdx = snaps.findIndex(
         (s) => !s.exists || s.data()?.status === 'released'
       );
       if (freePlayerIdx === -1) {
@@ -311,13 +363,19 @@ export async function prepareCouponReservationInTx(
           'Ese cupón ya se usó para recargar esa cuenta del juego el máximo de veces permitido.'
         );
       }
-      reservationKeys.push(playerKeys[freePlayerIdx]);
+      reservationKeys.push(playerKeyGroups[g][freePlayerIdx]);
     }
   }
 
   return {
     coupon,
     discountUsd,
+    ...(ruleOutcome.eligibleItems.length > 0
+      ? {
+          eligibleItemIds: ruleOutcome.eligibleItems.map((i) => i.itemId),
+          eligibleSubtotalUsd: ruleOutcome.eligibleSubtotalUsd,
+        }
+      : {}),
     reservationKeys,
     applyWrites: (writeTx: FirebaseFirestore.Transaction) => {
       const ts = now();

@@ -385,11 +385,117 @@ function centralOneUncertainMessage(key: string): string {
  * `targetFields: []` es la marca que deja la sincronización en las gift cards.
  */
 function centralOneNeedsCodes(order: Order, call: DispatchCallResult): boolean {
+  const family = call.providerFamily ?? order.providerFamily;
   return (
-    order.providerFamily === 'gift_card' ||
-    order.providerFamily === 'game_key' ||
+    family === 'gift_card' ||
+    family === 'game_key' ||
     (Array.isArray(call.targetFields) && call.targetFields.length === 0)
   );
+}
+
+function isCartOrderDoc(order: Pick<Order, 'isCartOrder' | 'items'>): boolean {
+  return Boolean(order.isCartOrder && Array.isArray(order.items) && order.items.length > 0);
+}
+
+function hasAutoCartItems(order: Pick<Order, 'isCartOrder' | 'items' | 'fulfillment'>): boolean {
+  if (isCartOrderDoc(order)) {
+    return order.items!.some((item) => item.fulfillmentType === 'auto');
+  }
+  return order.fulfillment === 'auto';
+}
+
+function syncCartItemStatuses(
+  items: NonNullable<Order['items']>,
+  calls: DispatchCallResult[],
+  timestamp: TimestampLike
+): NonNullable<Order['items']> {
+  return items.map((item) => {
+    if (item.status === 'refunded') return item;
+    if (item.fulfillmentType === 'manual') {
+      return item.status === 'completed' ? item : { ...item, status: 'manual_pending' };
+    }
+    const itemCalls = calls.filter((c) => c.itemId === item.itemId);
+    if (itemCalls.length === 0) return item;
+    if (itemCalls.every((c) => c.status === 'success')) {
+      return { ...item, status: 'completed', completedAt: item.completedAt ?? timestamp };
+    }
+    if (itemCalls.some((c) => c.status === 'processing')) {
+      return { ...item, status: 'processing' };
+    }
+    if (itemCalls.some((c) => c.status === 'error')) {
+      return { ...item, status: 'failed' };
+    }
+    return { ...item, status: 'pending' };
+  });
+}
+
+function hasPendingManualCartItems(items: NonNullable<Order['items']>): boolean {
+  return items.some((item) => item.fulfillmentType === 'manual' && item.status === 'manual_pending');
+}
+
+function formatCartItemLine(item: NonNullable<Order['items']>[number]): string {
+  const qty = item.quantity > 1 ? `${item.quantity}× ` : '';
+  const target = item.deliveryEmail
+    ? `correo: ${item.deliveryEmail}`
+    : item.playerId
+      ? `ID: ${item.playerId}${item.serverId ? ` (${item.serverId})` : ''}`
+      : 'sin cuenta/ID';
+  const phone = item.contactPhone ? ` · Tel: ${item.contactPhone}` : '';
+  const extra =
+    item.manualData && Object.keys(item.manualData).length > 0
+      ? ` · Extra: ${Object.entries(item.manualData)
+          .map(([k, v]) => `${k}=${v}`)
+          .join(', ')}`
+      : '';
+  return `• ${qty}${item.productName} (${item.gameName}) — ${target}${phone}${extra}`;
+}
+
+function buildCartManualAlertBody(
+  order: Order,
+  items: NonNullable<Order['items']>
+): {
+  deliveredAuto: NonNullable<Order['items']>;
+  pendingManual: NonNullable<Order['items']>;
+  body: string;
+} {
+  const deliveredAuto = items.filter((i) => i.fulfillmentType === 'auto' && i.status === 'completed');
+  const pendingManual = items.filter((i) => i.fulfillmentType === 'manual' && i.status === 'manual_pending');
+  const lines: string[] = [`Orden carrito: ${order.code} (${items.length} ítem(s)).`];
+  if (deliveredAuto.length > 0) {
+    lines.push('✅ Entregados automáticamente:');
+    for (const item of deliveredAuto) lines.push(formatCartItemLine(item));
+  }
+  lines.push('⏳ Pendientes de entrega manual:');
+  for (const item of pendingManual) lines.push(formatCartItemLine(item));
+  lines.push(`Cobrado: ${order.pricing.totalBs.toFixed(2)} Bs ($${order.pricing.totalUsd.toFixed(2)} USD).`);
+  lines.push('Entrégalo y márcalo como completado desde el panel.');
+  return { deliveredAuto, pendingManual, body: lines.join('\n') };
+}
+
+function buildCartWhatsappUrl(
+  order: Order,
+  items: NonNullable<Order['items']>,
+  adminPhone: string
+): string {
+  const lines = [
+    '🛒 ORDEN CARRITO CON ENTREGA MANUAL - REFILL STORE',
+    '',
+    `🔖 Orden: ${order.code}`,
+  ];
+  const deliveredAuto = items.filter((i) => i.fulfillmentType === 'auto' && i.status === 'completed');
+  const pendingManual = items.filter((i) => i.fulfillmentType === 'manual' && i.status === 'manual_pending');
+  if (deliveredAuto.length > 0) {
+    lines.push('', '✅ YA ENTREGADO AUTOMÁTICAMENTE:');
+    for (const item of deliveredAuto) lines.push(formatCartItemLine(item));
+  }
+  lines.push('', '⏳ PENDIENTE DE ENTREGA MANUAL:');
+  for (const item of pendingManual) lines.push(formatCartItemLine(item));
+  lines.push(
+    '',
+    `💵 Pagado: ${order.pricing.totalBs.toFixed(2)} Bs ($${order.pricing.totalUsd.toFixed(2)} USD)`,
+    `🧾 Referencia: ${order.payment.reference ?? 'N/D'}`
+  );
+  return buildWhatsappUrl(adminPhone, lines.join('\n'));
 }
 
 function millisOf(value: TimestampLike | null | undefined): number | null {
@@ -520,6 +626,87 @@ export async function prepareManualOrder(orderId: string): Promise<DispatchOutco
   const order = await loadOrder(orderId);
   const config = await getConfig();
 
+  const adminPhone =
+    config.whatsapp?.adminNumber?.trim() ||
+    config.whatsapp?.supportNumber?.trim() ||
+    '584122686326';
+
+  if (isCartOrderDoc(order)) {
+    const items = order.items!;
+    const whatsappUrl = buildCartWhatsappUrl(order, items, adminPhone);
+    const summary = buildCartManualAlertBody(order, items);
+
+    await orders().doc(orderId).set(
+      {
+        status: 'awaiting_manual',
+        estado: 'REVISION_MANUAL',
+        whatsappUrl,
+        dispatch: {
+          ...order.dispatch,
+          startedAt: order.dispatch.startedAt ?? now(),
+          completedAt: null,
+          lastError: null,
+        },
+        updatedAt: now(),
+      },
+      { merge: true }
+    );
+
+    await addEvent({
+      orderId,
+      type: 'manual_ready',
+      message: `Pago verificado. ${summary.pendingManual.length} producto(s) manual(es) pendiente(s) de entrega.`,
+      status: 'awaiting_manual',
+    });
+
+    await Promise.all([
+      notifications.notify({
+        uid: order.uid,
+        title: 'Pago confirmado ✅',
+        body: `Tu pedido ${describeOrder(order)} está siendo procesado. Te avisamos apenas esté listo.`,
+        type: 'order',
+        link: `/orden/${orderId}`,
+      }),
+      pushNotifications.sendOrderPush(order, 'awaiting_manual', {
+        title: `✅ Pago verificado · ${order.code}`,
+        body: `Tu pedido ${describeOrder(order)} está en cola de entrega manual.`,
+        type: 'order_processing',
+        orderId,
+        orderCode: order.code,
+        route: `/orden/${orderId}`,
+      }),
+      adminAlerts.alert({
+        kind: 'manual_order',
+        severity: 'warning',
+        title: `Carrito manual pagado · ${order.code}`,
+        body: summary.body,
+        link: `/admin/ordenes/${orderId}`,
+        data: {
+          code: order.code,
+          isCartOrder: true,
+          pendingManualItems: summary.pendingManual.map((i) => ({
+            itemId: i.itemId,
+            gameId: i.gameId,
+            productId: i.productId,
+            productName: i.productName,
+            quantity: i.quantity,
+            playerId: i.playerId,
+            deliveryEmail: i.deliveryEmail ?? null,
+          })),
+          customer: order.user.email,
+          contactPhone: order.contactPhone ?? null,
+        },
+      }),
+    ]);
+
+    return {
+      status: 'awaiting_manual',
+      calls: order.dispatch.calls,
+      allSucceeded: true,
+      message: 'Productos manuales del carrito pendientes de entrega.',
+    };
+  }
+
   // El flujo lo decide el producto. Se lee del catálogo y no de la orden porque
   // es una preferencia de operación, no una condición de la venta: cambiarla
   // debe valer para las órdenes que ya están esperando gestión.
@@ -535,10 +722,6 @@ export async function prepareManualOrder(orderId: string): Promise<DispatchOutco
 
   // Toda orden manual que pasa a awaiting_manual genera siempre su whatsappUrl
   // usando adminNumber con fallback a supportNumber.
-  const adminPhone =
-    config.whatsapp?.adminNumber?.trim() ||
-    config.whatsapp?.supportNumber?.trim() ||
-    '584122686326';
   const isSteamGift = order.orderType === 'steam_gift';
   const steamUrl = isSteamGift && order.steamAppId ? `https://store.steampowered.com/app/${order.steamAppId}` : null;
   const whatsappUrl = isSteamGift
@@ -768,7 +951,7 @@ export async function dispatchOrder(
       order.pricing?.walletRefunded === true;
 
     if (isSingleCall) {
-      if (order.fulfillment !== 'auto') {
+      if (!hasAutoCartItems(order)) {
         throw failedPrecondition('Sólo las órdenes automáticas se pueden reintentar.');
       }
       if (
@@ -795,7 +978,7 @@ export async function dispatchOrder(
         throw failedPrecondition(blockCheck.reason!);
       }
 
-      const initialProvider = order.provider ?? 'centralone';
+      const initialProvider = targetCall.provider ?? order.provider ?? 'centralone';
       tx.set(
         orderRef,
         {
@@ -823,7 +1006,7 @@ export async function dispatchOrder(
       return { order, claimed: true as const };
     }
 
-    if (order.fulfillment !== 'auto') return { order, claimed: false as const };
+    if (!hasAutoCartItems(order)) return { order, claimed: false as const };
     if (isCancelledOrRefunded) {
       log.warn('Intento de despachar una orden ya cancelada o reembolsada (ignorado)', {
         orderId,
@@ -895,7 +1078,8 @@ export async function dispatchOrder(
   // juego pertenece el paquete y puede emparejarlo con otro.
   let providerGameId = order.providerGameId ?? null;
   const provider = order.provider ?? 'centralone';
-  if (provider === 'inefable') {
+  const isCart = isCartOrderDoc(order);
+  if (!isCart && provider === 'inefable') {
     const reason = 'Proveedor legado Inefable deshabilitado.';
     const finalStatus = await finalizeDispatch(order, order.dispatch.calls, false, {
       failure: reason,
@@ -905,7 +1089,7 @@ export async function dispatchOrder(
     finalized = true;
     return { status: finalStatus, calls: order.dispatch.calls, allSucceeded: false, message: reason };
   }
-  if (providerGameId === null || providerGameId === undefined) {
+  if (!isCart && (providerGameId === null || providerGameId === undefined)) {
     if (provider === 'centralone') {
       providerGameId = order.gameId ?? 'free-fire';
     } else {
@@ -914,7 +1098,7 @@ export async function dispatchOrder(
     }
   }
 
-  if (providerGameId === null) {
+  if (!isCart && providerGameId === null) {
     const reason = `No se pudo determinar el game_id del proveedor para ${order.gameId}.`;
     const finalStatus = await finalizeDispatch(order, order.dispatch.calls, false, {
       failure: reason,
@@ -927,11 +1111,9 @@ export async function dispatchOrder(
 
   const calls = order.dispatch.calls.map((call) => ({ ...call }));
 
-  // Auto-reparación para combos incompletos: si la orden define más `productIds` que llamadas registradas
-  // (por ejemplo, si un fallo anterior truncó el array o el combo provino de un bot externo),
-  // reconstruimos las llamadas pendientes faltantes antes de iterar para no dejar el combo a medias.
+  // Auto-reparación para combos incompletos (sólo órdenes legacy single-item).
   const expectedProductIds = Array.isArray(order.productIds) ? order.productIds : [];
-  if (expectedProductIds.length > calls.length) {
+  if (!isCart && expectedProductIds.length > calls.length) {
     for (let idx = calls.length; idx < expectedProductIds.length; idx++) {
       const rawPkgId = expectedProductIds[idx];
       // Los paquetes de Inefable son numéricos; los de Central One son UUID y
@@ -1097,11 +1279,26 @@ export async function dispatchOrder(
     call.attempts += 1;
 
     try {
+      const callProviderGameId = call.providerGameId ?? providerGameId ?? call.gameId ?? null;
+      const callFamily = call.providerFamily ?? order.providerFamily;
       const result =
         callProvider === 'centralone'
           ? await dispatchCentralOneCall(order, call, options)
           : callProvider === 'fazercards'
-            ? await dispatchFazerCall(order, call, providerGameId)
+            ? callProviderGameId === null
+              ? {
+                  success: false,
+                  processing: false,
+                  httpStatus: 400,
+                  providerOrderId: call.providerOrderId ?? null,
+                  providerStatus: 'failed',
+                  playerName: null,
+                  providerReference: null,
+                  remainingBalance: null,
+                  message: `No se pudo determinar el game_id del proveedor para ${call.gameId ?? order.gameId}.`,
+                  raw: { ok: false, error: 'Missing providerGameId' },
+                }
+              : await dispatchFazerCall(order, call, callProviderGameId)
             : {
                 success: false,
                 processing: false,
@@ -1118,8 +1315,8 @@ export async function dispatchOrder(
       // Una compra de saldo digital no se puede marcar entregada sin que el
       // proveedor haya devuelto el PIN/clave; se mantiene en seguimiento.
       if (
-        provider === 'fazercards' &&
-        (order.providerFamily === 'gift_card' || order.providerFamily === 'game_key') &&
+        callProvider === 'fazercards' &&
+        (callFamily === 'gift_card' || callFamily === 'game_key') &&
         result.success &&
         (!('codes' in result) || !Array.isArray(result.codes) || result.codes.length === 0)
       ) {
@@ -1180,7 +1377,7 @@ export async function dispatchOrder(
           const state = call as CentralOneCallState;
           state.errorCode = null;
           state.pendingReason = null;
-          await clearProductsDispatchPauseOnSuccess(order, call.packageId);
+          await clearProductsDispatchPauseOnSuccess(order, call.packageId, call);
         }
 
         await addEvent({
@@ -1229,7 +1426,7 @@ export async function dispatchOrder(
             code: outcome.failureCode,
             action: outcome.failureAction,
             message: result.message,
-          });
+          }, call);
         }
 
         await addEvent({
@@ -1315,15 +1512,21 @@ interface CentralOneCallOutcome {
   codes?: string[];
 }
 
-async function collectAffectedCentralOneProducts(order: Order, rawPackageId: string | number) {
+async function collectAffectedCentralOneProducts(
+  order: Order,
+  rawPackageId: string | number,
+  call?: Pick<DispatchCallResult, 'gameId' | 'productId'> | null
+) {
   const packageId = String(rawPackageId);
   const seen = new Map<string, Record<string, unknown>>();
   const queries: Array<Promise<void>> = [];
+  const targetProductId = call?.productId ?? (order.productId !== 'cart' ? order.productId : '');
+  const targetGameId = call?.gameId ?? (order.gameId !== 'multi' ? order.gameId : '');
 
-  if (order.productId) {
+  if (targetProductId) {
     queries.push(
       products()
-        .doc(order.productId)
+        .doc(targetProductId)
         .get()
         .then((snap) => {
           if (snap.exists) seen.set(snap.id, snap.data() as Record<string, unknown>);
@@ -1340,10 +1543,10 @@ async function collectAffectedCentralOneProducts(order: Order, rawPackageId: str
         })
     );
   }
-  if (order.gameId) {
+  if (targetGameId) {
     queries.push(
       products()
-        .where('gameId', '==', order.gameId)
+        .where('gameId', '==', targetGameId)
         .get()
         .then((snap) => {
           for (const doc of snap.docs) {
@@ -1367,12 +1570,13 @@ async function collectAffectedCentralOneProducts(order: Order, rawPackageId: str
 async function pauseProductsForCentralOneFailure(
   order: Order,
   rawPackageId: string | number,
-  failure: { code?: string | null; action?: string | null; message?: string | null }
+  failure: { code?: string | null; action?: string | null; message?: string | null },
+  call?: Pick<DispatchCallResult, 'gameId' | 'productId'> | null
 ): Promise<void> {
   const packageId = String(rawPackageId);
   if (!centralOne.isCentralOnePackageUnavailableFailure(failure)) return;
   try {
-    const affected = await collectAffectedCentralOneProducts(order, packageId);
+    const affected = await collectAffectedCentralOneProducts(order, packageId, call);
     if (affected.size === 0) return;
 
     const touchedGames = new Set<string>();
@@ -1416,10 +1620,14 @@ async function pauseProductsForCentralOneFailure(
   }
 }
 
-async function clearProductsDispatchPauseOnSuccess(order: Order, rawPackageId: string | number): Promise<void> {
+async function clearProductsDispatchPauseOnSuccess(
+  order: Order,
+  rawPackageId: string | number,
+  call?: Pick<DispatchCallResult, 'gameId' | 'productId'> | null
+): Promise<void> {
   const packageId = String(rawPackageId);
   try {
-    const affected = await collectAffectedCentralOneProducts(order, packageId);
+    const affected = await collectAffectedCentralOneProducts(order, packageId, call);
     for (const [docId, data] of affected) {
       const hasCounters =
         (typeof data.consecutiveDispatchFailures === 'number' && data.consecutiveDispatchFailures > 0) ||
@@ -1464,18 +1672,22 @@ export const MULTIPLE_PLAYER_IDS_ERROR_MESSAGE =
   'Faltan los IDs individuales por llamada para este combo multi-cuenta (playerId contiene múltiples IDs separados por coma). Corrige los IDs por llamada antes de despachar.';
 
 export function resolveCallTargetIds(
-  order: Pick<Order, 'playerId' | 'playerId2' | 'playerFields'> & { serverId?: string | null; zoneId?: string | null },
+  order: Pick<Order, 'playerId' | 'playerId2' | 'playerFields'> & {
+    serverId?: string | null;
+    zoneId?: string | null;
+    isCartOrder?: boolean;
+  },
   call?: Pick<DispatchCallResult, 'playerId' | 'serverId'> | null
 ): { playerId: string; serverId: string; fields: Record<string, string> } {
-  const orderFields: Record<string, string> = { ...(order.playerFields ?? {}) };
-  const playerId = String(call?.playerId || order.playerId || '').trim();
+  const orderFields: Record<string, string> = order.isCartOrder ? {} : { ...(order.playerFields ?? {}) };
+  const playerId = String(call?.playerId || (order.isCartOrder ? '' : order.playerId) || '').trim();
   const serverId = String(
     call?.serverId ||
-      order.playerId2 ||
+      (order.isCartOrder ? '' : order.playerId2) ||
       orderFields.server_id ||
       orderFields.zone_id ||
-      order.serverId ||
-      order.zoneId ||
+      (order.isCartOrder ? '' : order.serverId) ||
+      (order.isCartOrder ? '' : order.zoneId) ||
       ''
   ).trim();
   const fields: Record<string, string> = call?.playerId
@@ -1587,13 +1799,14 @@ async function dispatchCentralOneCall(
   state.keyClosed = false;
   state.keyAttempts = (state.keyAttempts ?? 0) + 1;
 
+  const targetGameId = call.gameId || order.gameId || '';
   const targetPayload = Array.isArray(call.targetFields)
     ? centralOne.buildTargetPayloadFromFields(call.targetFields, resolvedTarget.fields, {
         playerId: resolvedTarget.playerId,
-        playerId2: resolvedTarget.serverId || order.playerId2,
+        playerId2: resolvedTarget.serverId || (order.isCartOrder ? null : order.playerId2),
       })
     : centralOne.buildCentralOneTargetPayload(
-        order.gameId || '',
+        targetGameId,
         resolvedTarget.playerId,
         resolvedTarget.serverId || undefined,
         resolvedTarget.fields
@@ -1604,7 +1817,7 @@ async function dispatchCentralOneCall(
     quantity: 1,
     targetPayload,
     idempotencyKey,
-    note: `Orden ${order.code} - ${order.gameName}`,
+    note: `Orden ${order.code} - ${call.gameId || order.gameName}`,
   });
   const remainingBalance = centralOneBalanceAfter(createResult.raw);
 
@@ -1822,7 +2035,8 @@ async function dispatchFazerCall(
 ) {
   const categoryId = call.providerGameId ?? providerGameId;
   const idempotencyKey = `${order.code}-${call.index + 1}`;
-  const family = order.providerFamily ?? 'topup';
+  const family = call.providerFamily ?? order.providerFamily ?? 'topup';
+  const targetGameId = call.gameId || order.gameId;
   if (family === 'gift_card' || family === 'game_key') {
     return fazercards.createStockOrder({
       family,
@@ -1861,7 +2075,7 @@ async function dispatchFazerCall(
   // 2. Si la consulta al API falló o vino vacía, leemos las keys declaradas en el juego en Firestore
   if (expectedKeys.length === 0) {
     try {
-      const gameSnap = await games().doc(order.gameId).get();
+      const gameSnap = await games().doc(targetGameId).get();
       if (gameSnap.exists) {
         const g = gameSnap.data() as Game;
         if (Array.isArray(g.playerFields) && g.playerFields.length > 0) {
@@ -1876,13 +2090,13 @@ async function dispatchFazerCall(
         }
       }
     } catch (err) {
-      log.warn('No se pudieron leer los playerFields de Firestore en dispatchFazerCall', { gameId: order.gameId, error: err });
+      log.warn('No se pudieron leer los playerFields de Firestore en dispatchFazerCall', { gameId: targetGameId, error: err });
     }
   }
 
   // 3. Respaldo de seguridad según los datos que envió el comprador si no se obtuvieron keys:
   if (expectedKeys.length === 0) {
-    if (orderFields.server_id || orderFields.zone_id || orderFields.serverId || orderFields.zoneId || order.playerId2) {
+    if (orderFields.server_id || orderFields.zone_id || orderFields.serverId || orderFields.zoneId || resolvedFazerTarget.serverId) {
       expectedKeys = ['player_id', 'server_id'];
     } else {
       expectedKeys = ['player_id'];
@@ -1921,7 +2135,7 @@ async function dispatchFazerCall(
         orderFields.player_id ||
         orderFields.playerId ||
         orderFields.uid ||
-        order.playerId ||
+        resolvedFazerTarget.playerId ||
         '';
     } else if (key === 'server') {
       val =
@@ -1930,7 +2144,7 @@ async function dispatchFazerCall(
         orderFields.server_id ||
         orderFields.zone_id ||
         orderFields.zoneId ||
-        order.playerId2 ||
+        resolvedFazerTarget.serverId ||
         '';
     } else if (key === 'uid') {
       val =
@@ -1939,7 +2153,7 @@ async function dispatchFazerCall(
         orderFields.player_id ||
         orderFields.userId ||
         orderFields.user_id ||
-        order.playerId ||
+        resolvedFazerTarget.playerId ||
         '';
     } else if (key === 'grow_id') {
       val =
@@ -1947,7 +2161,7 @@ async function dispatchFazerCall(
         orderFields.growId ||
         orderFields.playerId ||
         orderFields.player_id ||
-        order.playerId ||
+        resolvedFazerTarget.playerId ||
         '';
     } else if (key === 'account_id') {
       val =
@@ -1955,7 +2169,7 @@ async function dispatchFazerCall(
         orderFields.accountId ||
         orderFields.playerId ||
         orderFields.player_id ||
-        order.playerId ||
+        resolvedFazerTarget.playerId ||
         '';
     } else if (key === 'bigo_id') {
       val =
@@ -1963,21 +2177,21 @@ async function dispatchFazerCall(
         orderFields.bigoId ||
         orderFields.playerId ||
         orderFields.player_id ||
-        order.playerId ||
+        resolvedFazerTarget.playerId ||
         '';
     } else if (key === 'sid') {
       val =
         orderFields.sid ||
         orderFields.playerId ||
         orderFields.player_id ||
-        order.playerId ||
+        resolvedFazerTarget.playerId ||
         '';
     } else if (key === 'email') {
       val = orderFields.email || orderFields.correo || '';
     } else if (key === 'password') {
       val = orderFields.password || orderFields.pass || orderFields.contrasena || '';
     } else if (key === 'account') {
-      val = orderFields.account || orderFields.character_name || order.playerId2 || '';
+      val = orderFields.account || orderFields.character_name || resolvedFazerTarget.serverId || '';
     } else if (key === 'character_name') {
       val = orderFields.character_name || orderFields.account || '';
     } else {
@@ -1987,9 +2201,9 @@ async function dispatchFazerCall(
     // Respaldo posicional si no coincidió por nombre:
     if (!val) {
       if (i === 0) {
-        val = order.playerId || Object.values(orderFields)[0] || '';
+        val = resolvedFazerTarget.playerId || Object.values(orderFields)[0] || '';
       } else if (i === 1) {
-        val = order.playerId2 || Object.values(orderFields)[1] || '';
+        val = resolvedFazerTarget.serverId || Object.values(orderFields)[1] || '';
       }
     }
 
@@ -2140,20 +2354,33 @@ export async function finalizeDispatch(
 
     const timestamp = now();
     const isWhatsappOrigin = current.origen === 'WHATSAPP' || current.canal === 'WHATSAPP';
+    const updatedItems = isCartOrderDoc(current)
+      ? syncCartItemStatuses(current.items!, calls, timestamp)
+      : undefined;
+    const pendingManualAfterAuto = Boolean(updatedItems && hasPendingManualCartItems(updatedItems));
+    const effectiveNextStatus: OrderStatus =
+      allSucceeded && pendingManualAfterAuto ? 'awaiting_manual' : nextStatus;
+    const effectiveNextEstado =
+      allSucceeded && pendingManualAfterAuto ? 'REVISION_MANUAL' : nextEstado;
+
     const updateData: Record<string, unknown> = {
-      status: nextStatus,
-      estado: nextEstado,
+      status: effectiveNextStatus,
+      estado: effectiveNextEstado,
       subOrdenes,
+      ...(updatedItems ? { items: updatedItems } : {}),
       deliveredCodes: allSucceeded ? allCodes : current.deliveredCodes ?? order.deliveredCodes ?? [],
       updatedAt: timestamp,
     };
 
-    if (nextStatus === 'in_review') {
+    if (effectiveNextStatus === 'in_review') {
       updateData.reviewDeadline = isWhatsappOrigin
         ? null
         : (current.reviewDeadline ?? minutesFromNow(60));
       updateData.providerError = failure ?? 'No se pudo completar el despacho automático.';
-    } else if (nextStatus === 'completed') {
+    } else if (effectiveNextStatus === 'awaiting_manual') {
+      updateData.reviewDeadline = null;
+      updateData.providerError = null;
+    } else if (effectiveNextStatus === 'completed') {
       updateData.reviewDeadline = null;
       updateData.providerError = null;
       updateData.metricsAccounted = true;
@@ -2173,12 +2400,18 @@ export async function finalizeDispatch(
       dispatch: {
         calls: cleanCalls,
         startedAt: current.dispatch?.startedAt ?? order.dispatch?.startedAt ?? timestamp,
-        completedAt: allSucceeded ? timestamp : null,
+        completedAt: effectiveNextStatus === 'completed' ? timestamp : null,
         lastError: allSucceeded ? null : failure,
         activeCallLock: null,
       },
     }));
-    return { kind: 'updated' as const, current, status: nextStatus };
+    return {
+      kind: 'updated' as const,
+      current,
+      status: effectiveNextStatus,
+      updatedItems,
+      pendingManualAfterAuto,
+    };
   });
 
   const { failure, anyProcessing, esEntregaParcial, nextStatus, nextEstado, subOrdenes } = derived;
@@ -2255,6 +2488,86 @@ export async function finalizeDispatch(
     return status;
   }
 
+  if (allSucceeded && txOutcome.pendingManualAfterAuto && txOutcome.updatedItems) {
+    const config = await getConfig();
+    const adminPhone =
+      config.whatsapp?.adminNumber?.trim() ||
+      config.whatsapp?.supportNumber?.trim() ||
+      '584122686326';
+    const orderWithItems: Order = { ...order, ...txOutcome.current, items: txOutcome.updatedItems, id: orderId };
+    const whatsappUrl = buildCartWhatsappUrl(orderWithItems, txOutcome.updatedItems, adminPhone);
+    const summary = buildCartManualAlertBody(orderWithItems, txOutcome.updatedItems);
+    await orders().doc(orderId).set({ whatsappUrl, updatedAt: now() }, { merge: true });
+
+    await addEvent({
+      orderId,
+      type: 'manual_ready',
+      message: `${summary.deliveredAuto.length} ítem(s) automático(s) entregado(s). ${summary.pendingManual.length} ítem(s) manual(es) pendiente(s) de entrega.`,
+      status: 'awaiting_manual',
+    });
+
+    await Promise.all([
+      !isWhatsappGuest
+        ? notifications.notify({
+            uid: order.uid,
+            title: 'Recarga automática entregada · Falta parte manual ⏳',
+            body: `Ya entregamos los ítems automáticos de ${order.code}. Estamos completando los ítems manuales restantes.`,
+            type: 'order',
+            link: `/orden/${orderId}`,
+          })
+        : Promise.resolve(),
+      !isWhatsappGuest
+        ? pushNotifications.sendOrderPush(order, 'awaiting_manual', {
+            title: `⏳ Orden ${order.code}: falta entrega manual`,
+            body: `Los ítems automáticos ya fueron entregados. Completaremos la parte manual en breve.`,
+            type: 'order_processing',
+            orderId,
+            orderCode: order.code,
+            route: `/orden/${orderId}`,
+          })
+        : Promise.resolve(),
+      adminAlerts.alert({
+        kind: 'manual_order',
+        severity: 'warning',
+        title: `Orden mixta (auto OK · manual pendiente) · ${order.code}`,
+        body: summary.body,
+        link: `/admin/ordenes/${orderId}`,
+        data: {
+          code: order.code,
+          isCartOrder: true,
+          deliveredAutoItems: summary.deliveredAuto.map((i) => ({
+            itemId: i.itemId,
+            gameId: i.gameId,
+            productId: i.productId,
+            productName: i.productName,
+            quantity: i.quantity,
+            playerId: i.playerId,
+          })),
+          pendingManualItems: summary.pendingManual.map((i) => ({
+            itemId: i.itemId,
+            gameId: i.gameId,
+            productId: i.productId,
+            productName: i.productName,
+            quantity: i.quantity,
+            playerId: i.playerId,
+            deliveryEmail: i.deliveryEmail ?? null,
+          })),
+          customer: order.user.email,
+        },
+      }),
+      audit.record({
+        action: audit.ACTIONS.ORDER_DISPATCHED,
+        actorUid: options.actorUid ?? null,
+        targetType: 'order',
+        targetId: orderId,
+        summary: `Orden mixta ${order.code}: parte automática entregada (${summary.deliveredAuto.length}); ${summary.pendingManual.length} ítem(s) manual(es) pendiente(s).`,
+        data: { calls: calls.length },
+      }),
+    ]);
+
+    return status;
+  }
+
   if (allSucceeded) {
     await sendOrderEmail('delivered', orderId);
 
@@ -2300,7 +2613,13 @@ export async function finalizeDispatch(
         ? usersService.registerCompletedPurchase(order.uid, order.pricing.totalUsd)
         : Promise.resolve(),
       !alreadyAccounted
-        ? incrementGameSales(order.gameId)
+        ? isCartOrderDoc(order)
+          ? Promise.all(
+              [...new Set(order.items!.map((i) => i.gameId).filter((g) => g && g !== 'multi' && g !== 'wallet'))].map(
+                (gid) => incrementGameSales(gid)
+              )
+            ).then(() => undefined)
+          : incrementGameSales(order.gameId)
         : Promise.resolve(),
       // No lanza: la recarga ya llegó al jugador y un fallo contable no puede
       // deshacerla. Deja rastro en el registro para conciliar.
@@ -2319,7 +2638,10 @@ export async function finalizeDispatch(
     ]);
 
     const levelUpInfo = resolveOrderLevelUpTiers(order, calls);
-    if (levelUpInfo.isLevelUp && order.playerId) {
+    const levelUpPlayerId = isCartOrderDoc(order)
+      ? (order.items!.find((i) => i.gameId === 'free-fire' || i.gameId === 'freefire-id')?.playerId ?? '')
+      : order.playerId;
+    if (levelUpInfo.isLevelUp && levelUpPlayerId) {
       const tiersToMark =
         levelUpInfo.succeededTiers.length > 0
           ? levelUpInfo.succeededTiers
@@ -2327,7 +2649,7 @@ export async function finalizeDispatch(
       if (tiersToMark.length > 0) {
         // Capa 4: aprendizaje automático en segundo plano (nunca rompe la orden si falla).
         void markFreeFireLevelUpOwned({
-          uid: order.playerId,
+          uid: levelUpPlayerId,
           tiers: tiersToMark,
           reason: 'order_completed',
           orderCode: order.code,
@@ -2393,14 +2715,17 @@ export async function finalizeDispatch(
   } else {
     const entregados = calls.filter((c) => c.status === 'success');
     const levelUpInfo = resolveOrderLevelUpTiers(order, calls);
+    const failLevelUpPlayerId = isCartOrderDoc(order)
+      ? (order.items!.find((i) => i.gameId === 'free-fire' || i.gameId === 'freefire-id')?.playerId ?? '')
+      : order.playerId;
 
-    if (levelUpInfo.isLevelUp && order.playerId) {
+    if (levelUpInfo.isLevelUp && failLevelUpPlayerId) {
       const tiersToMark = Array.from(
         new Set([...levelUpInfo.succeededTiers, ...levelUpInfo.notEligibleTiers])
       ).sort((a, b) => a - b);
       if (tiersToMark.length > 0) {
         void markFreeFireLevelUpOwned({
-          uid: order.playerId,
+          uid: failLevelUpPlayerId,
           tiers: tiersToMark,
           reason:
             levelUpInfo.notEligibleTiers.length > 0
@@ -3068,7 +3393,9 @@ async function resolveOne(order: Order): Promise<boolean> {
 
     const providerStatus = fazerResult?.providerStatus ?? inefableResult?.status ?? null;
     const normalizado = (providerStatus ?? '').toLowerCase();
-    const requiresCode = order.providerFamily === 'gift_card' || order.providerFamily === 'game_key';
+    const requiresCode =
+      (call.providerFamily ?? order.providerFamily) === 'gift_card' ||
+      (call.providerFamily ?? order.providerFamily) === 'game_key';
     const success = fazerResult
       ? fazerResult.success && (!requiresCode || Boolean(fazerResult.codes?.length))
       : inefable.isSuccessStatus(normalizado);
@@ -3568,7 +3895,9 @@ export async function checkOrderProviderStatus(
           message: '⚪ No registrada en el proveedor: La llamada nunca llegó a procesarse en FazerCards. Es 100% seguro usar el botón de Reintentar.',
         });
       } else {
-        const requiresCode = order.providerFamily === 'gift_card' || order.providerFamily === 'game_key';
+        const requiresCode =
+          (call.providerFamily ?? order.providerFamily) === 'gift_card' ||
+          (call.providerFamily ?? order.providerFamily) === 'game_key';
         const success = Boolean(fazerResult.success && (!requiresCode || Boolean(fazerResult.codes?.length)));
 
         if (success) {

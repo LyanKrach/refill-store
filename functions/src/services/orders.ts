@@ -69,12 +69,62 @@ import type {
   DispatchCallResult,
   ManualWhatsappHandoff,
   Order,
+  OrderBusinessEstado,
+  OrderCartItem,
   OrderCreatorRef,
   OrderPricing,
   OrderStatus,
   PaymentMethod,
   UserProfile,
 } from '../types/models';
+
+export const MAX_CART_ITEMS = 15;
+export const MAX_CART_LINE_QUANTITY = 10;
+
+export function isCartOrder(order: Pick<Order, 'isCartOrder' | 'items'>): boolean {
+  return Boolean(order.isCartOrder && Array.isArray(order.items) && order.items.length > 0);
+}
+
+export function hasAutoItems(order: Pick<Order, 'isCartOrder' | 'items' | 'fulfillment'>): boolean {
+  if (isCartOrder(order)) {
+    return order.items!.some((item) => item.fulfillmentType === 'auto');
+  }
+  return order.fulfillment === 'auto';
+}
+
+export function hasManualItems(order: Pick<Order, 'isCartOrder' | 'items' | 'fulfillment'>): boolean {
+  if (isCartOrder(order)) {
+    return order.items!.some((item) => item.fulfillmentType === 'manual');
+  }
+  return order.fulfillment === 'manual';
+}
+
+async function decrementOrderStock(order: Order): Promise<void> {
+  if (isCartOrder(order)) {
+    const qtyByProduct = new Map<string, number>();
+    for (const item of order.items!) {
+      qtyByProduct.set(item.productId, (qtyByProduct.get(item.productId) ?? 0) + item.quantity);
+    }
+    await Promise.all(
+      [...qtyByProduct.entries()].map(([productId, qty]) => catalog.decrementStock(productId, qty))
+    );
+    return;
+  }
+  if (order.gameId !== 'wallet') {
+    await catalog.decrementStock(order.productId, order.pricing.quantity);
+  }
+}
+
+async function incrementOrderGameSales(order: Order): Promise<void> {
+  if (isCartOrder(order)) {
+    const uniqueGames = [...new Set(order.items!.map((item) => item.gameId).filter((g) => g && g !== 'multi' && g !== 'wallet'))];
+    await Promise.all(uniqueGames.map((gameId) => catalog.incrementGameSales(gameId)));
+    return;
+  }
+  if (order.gameId && order.gameId !== 'multi' && order.gameId !== 'wallet') {
+    await catalog.incrementGameSales(order.gameId);
+  }
+}
 
 function assertStoreNotInMaintenance(config: AppConfig, user: AuthUser): void {
   if (isEffectiveMaintenanceActive(config) && !user.isStaff) {
@@ -203,6 +253,14 @@ export function toCustomerOrder(order: Order): CustomerOrder {
     : rest.dispatch;
   return {
     ...rest,
+    ...(Array.isArray(rest.items)
+      ? {
+          items: rest.items.map(
+            ({ unitCostUsd: _uCost, costUsd: _iCost, profitUsd: _iProfit, ...safeItem }) =>
+              safeItem as OrderCartItem
+          ),
+        }
+      : {}),
     dispatch,
     deliveredCodes: order.status === 'completed' ? order.deliveredCodes ?? [] : [],
     deliveredAccount: order.status === 'completed' ? order.deliveredAccount ?? null : null,
@@ -946,6 +1004,899 @@ export async function createOrder(
   }
 
   return { id: orderRef.id, ...order };
+}
+
+export interface CreateCartOrderItemInput {
+  gameId: string;
+  productId: string;
+  quantity: number;
+  playerFields?: Record<string, string>;
+  playerId?: string;
+  serverId?: string | null;
+  playerNickname?: string | null;
+  deliveryEmail?: string | null;
+  targetEmail?: string | null;
+  contactPhone?: string | null;
+  manualData?: Record<string, string> | null;
+}
+
+export interface CreateCartOrderInput {
+  items: CreateCartOrderItemInput[];
+  couponCode?: string | null;
+  clientPlatform?: 'web' | 'app';
+  creatorCode?: string | null;
+  paymentMethod?: PaymentMethod;
+  contactPhone?: string | null;
+  deliveryEmail?: string | null;
+  targetEmail?: string | null;
+  useWallet?: boolean;
+  walletAmountUsd?: number;
+  customerNote?: string | null;
+  ip: string | null;
+  userAgent: string | null;
+}
+
+/** Reparte un descuento entero en centavos de forma proporcional (largest-remainder). */
+function allocateDiscountCents(
+  poolCents: number,
+  eligibleIndices: number[],
+  remainingCents: number[]
+): number[] {
+  const allocated = new Array<number>(remainingCents.length).fill(0);
+  if (poolCents <= 0 || eligibleIndices.length === 0) return allocated;
+
+  const eligibleTotal = eligibleIndices.reduce((sum, idx) => sum + Math.max(0, remainingCents[idx]), 0);
+  if (eligibleTotal <= 0) return allocated;
+
+  const target = Math.min(poolCents, eligibleTotal);
+  const shares = eligibleIndices.map((idx) => {
+    const cap = Math.max(0, remainingCents[idx]);
+    const exact = (target * cap) / eligibleTotal;
+    const floor = Math.min(cap, Math.floor(exact));
+    return { idx, cap, floor, remainder: exact - Math.floor(exact) };
+  });
+
+  let assigned = shares.reduce((sum, s) => sum + s.floor, 0);
+  let leftover = target - assigned;
+  shares.sort((a, b) => b.remainder - a.remainder || a.idx - b.idx);
+  for (let i = 0; i < shares.length && leftover > 0; i += 1) {
+    if (shares[i].floor < shares[i].cap) {
+      shares[i].floor += 1;
+      leftover -= 1;
+      assigned += 1;
+    }
+  }
+  for (const s of shares) {
+    allocated[s.idx] = s.floor;
+  }
+  return allocated;
+}
+
+function summarizeCartItemsForRoot(items: OrderCartItem[]): {
+  gameId: string;
+  gameName: string;
+  productId: string;
+  productName: string;
+  productSku: string;
+  productAmount: number | null;
+  productBonus: number | null;
+  playerId: string;
+  playerId2: string | null;
+  playerNickname: string | null;
+  providerGameId: number | string | null;
+  provider: 'inefable' | 'fazercards' | 'centralone' | 'manual';
+  providerFamily: 'topup' | 'gift_card' | 'game_key' | 'streaming' | 'ia';
+  fulfillment: 'auto' | 'manual';
+} {
+  const uniqueGameIds = [...new Set(items.map((i) => i.gameId))];
+  const uniqueGameNames = [...new Set(items.map((i) => i.gameName))];
+  const sameGame = uniqueGameIds.length === 1;
+  const firstWithPlayer = items.find((i) => i.playerId) ?? items[0];
+
+  const labelItem = (item: OrderCartItem) =>
+    item.quantity > 1 ? `${item.quantity}× ${item.productName}` : item.productName;
+  const productName =
+    items.length === 1
+      ? items[0].productName
+      : items.length === 2
+        ? `${labelItem(items[0])} + ${labelItem(items[1])}`
+        : `${labelItem(items[0])} + ${labelItem(items[1])} (+${items.length - 2} más)`;
+
+  const gameName = sameGame
+    ? items[0].gameName
+    : uniqueGameNames.length <= 3
+      ? uniqueGameNames.join(' + ')
+      : `${uniqueGameNames.slice(0, 3).join(' + ')} (+${uniqueGameNames.length - 3})`;
+
+  // Nunca unido por comas para no confundir la guarda multi-ID en legacy readers.
+  const playerLabels = Array.from(
+    new Map(
+      items
+        .filter((i) => Boolean(i.playerId || i.deliveryEmail))
+        .map((i) => {
+          const val = i.playerId || i.deliveryEmail || '';
+          const key = `${i.gameId}::${val}`;
+          return [key, sameGame ? val : `${i.gameName}: ${val}`];
+        })
+    ).values()
+  );
+
+  const autoItems = items.filter((i) => i.fulfillmentType === 'auto');
+  const fulfillment: 'auto' | 'manual' = autoItems.length > 0 ? 'auto' : 'manual';
+  const uniqueAutoProviders = [...new Set(autoItems.map((i) => i.provider))];
+  const provider =
+    autoItems.length === 0
+      ? 'manual'
+      : uniqueAutoProviders.length === 1
+        ? uniqueAutoProviders[0]
+        : autoItems[0].provider;
+  const uniqueFamilies = [...new Set(items.map((i) => i.providerFamily ?? 'topup'))];
+  const providerFamily = uniqueFamilies.length === 1 ? uniqueFamilies[0] : 'topup';
+
+  return {
+    gameId: sameGame ? items[0].gameId : 'multi',
+    gameName,
+    productId: items.length === 1 ? items[0].productId : 'cart',
+    productName,
+    productSku: items.length === 1 ? (items[0].productSku ?? '') : 'CART',
+    productAmount: items.length === 1 ? (items[0].productAmount ?? null) : null,
+    productBonus: items.length === 1 ? (items[0].productBonus ?? null) : null,
+    playerId: sameGame ? (firstWithPlayer?.playerId ?? '') : playerLabels.join(' | ').slice(0, 120),
+    playerId2: sameGame ? (firstWithPlayer?.serverId ?? null) : null,
+    playerNickname: sameGame ? (firstWithPlayer?.playerNickname ?? null) : null,
+    providerGameId: sameGame ? (items[0].providerGameId ?? null) : null,
+    provider,
+    providerFamily,
+    fulfillment,
+  };
+}
+
+function applyDiscountsToCartItems(
+  baseItems: OrderCartItem[],
+  params: {
+    globalDiscountUsd: number;
+    couponDiscountUsd: number;
+    eligibleCouponItemIds?: string[] | null;
+  }
+): {
+  items: OrderCartItem[];
+  subtotalUsd: number;
+  discountUsd: number;
+  totalUsd: number;
+  costUsd: number;
+  profitUsd: number;
+} {
+  const subtotalCents = baseItems.map((i) => Math.max(0, Math.round(i.subtotalUsd * 100)));
+  const totalSubtotalCents = subtotalCents.reduce((s, c) => s + c, 0);
+  const maxOrderDiscountCents = Math.max(0, totalSubtotalCents - 1);
+
+  const allIndices = baseItems.map((_, idx) => idx);
+  const eligibleCouponSet =
+    Array.isArray(params.eligibleCouponItemIds) && params.eligibleCouponItemIds.length > 0
+      ? new Set(params.eligibleCouponItemIds)
+      : null;
+  const couponIndices = eligibleCouponSet
+    ? baseItems
+        .map((item, idx) => (eligibleCouponSet.has(item.itemId) ? idx : -1))
+        .filter((idx) => idx >= 0)
+    : allIndices;
+
+  const remaining = [...subtotalCents];
+  // Descuento de cupón primero (acotado estrictamente a los ítems elegibles).
+  const rawCouponCents = Math.min(Math.max(0, Math.round(params.couponDiscountUsd * 100)), maxOrderDiscountCents);
+  const couponAlloc = allocateDiscountCents(rawCouponCents, couponIndices, remaining);
+  let totalDiscountCents = 0;
+  for (let i = 0; i < remaining.length; i += 1) {
+    remaining[i] -= couponAlloc[i];
+    totalDiscountCents += couponAlloc[i];
+  }
+
+  // Descuentos globales (nivel de lealtad + creador) sobre el remanente de todos los ítems.
+  const headroom = Math.max(0, maxOrderDiscountCents - totalDiscountCents);
+  const rawGlobalCents = Math.min(Math.max(0, Math.round(params.globalDiscountUsd * 100)), headroom);
+  const globalAlloc = allocateDiscountCents(rawGlobalCents, allIndices, remaining);
+
+  let finalDiscountCents = 0;
+  let totalCostCents = 0;
+  const items = baseItems.map((item, idx) => {
+    const discCents = couponAlloc[idx] + globalAlloc[idx];
+    const itemTotalCents = Math.max(0, subtotalCents[idx] - discCents);
+    const itemCostCents = Math.max(0, Math.round(item.costUsd * 100));
+    const discountUsd = round(discCents / 100, 2);
+    const totalUsd = round(itemTotalCents / 100, 2);
+    const costUsd = round(itemCostCents / 100, 2);
+    const profitUsd = round(totalUsd - costUsd, 2);
+    finalDiscountCents += discCents;
+    totalCostCents += itemCostCents;
+    return { ...item, discountUsd, totalUsd, costUsd, profitUsd };
+  });
+
+  const subtotalUsd = round(totalSubtotalCents / 100, 2);
+  const discountUsd = round(finalDiscountCents / 100, 2);
+  const totalUsd = round((totalSubtotalCents - finalDiscountCents) / 100, 2);
+  const costUsd = round(totalCostCents / 100, 2);
+  const profitUsd = round(totalUsd - costUsd, 2);
+  return { items, subtotalUsd, discountUsd, totalUsd, costUsd, profitUsd };
+}
+
+function sanitizeManualData(raw: Record<string, string> | null | undefined): Record<string, string> | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const entries = Object.entries(raw)
+    .map(([k, v]) => [String(k).trim().slice(0, 40), String(v ?? '').trim().slice(0, 300)] as const)
+    .filter(([k, v]) => k.length > 0 && v.length > 0)
+    .slice(0, 10);
+  return entries.length > 0 ? Object.fromEntries(entries) : null;
+}
+
+export async function createCartOrder(
+  user: AuthUser,
+  profile: UserProfile,
+  input: CreateCartOrderInput
+): Promise<Order> {
+  if (isBlockedEmailDomain(user.email ?? profile.email)) {
+    throw invalidArgument('No se permiten correos de dominios de prueba o desechables.');
+  }
+  if (!Array.isArray(input.items) || input.items.length < 1) {
+    throw invalidArgument('El carrito debe contener al menos un producto.');
+  }
+  if (input.items.length > MAX_CART_ITEMS) {
+    throw invalidArgument(`Puedes agregar hasta ${MAX_CART_ITEMS} líneas por orden.`);
+  }
+
+  const config = await getConfig();
+  assertStoreNotInMaintenance(config, user);
+  usersService.assertNotBanned(profile);
+  await usersService.assertEmailVerified(user, profile);
+
+  // Cargar juegos y productos únicos en paralelo.
+  const uniqueGameIds = [...new Set(input.items.map((i) => i.gameId))];
+  const uniqueProductIds = [...new Set(input.items.map((i) => i.productId))];
+  const [gameList, productList] = await Promise.all([
+    Promise.all(uniqueGameIds.map((gid) => catalog.getGame(gid))),
+    Promise.all(uniqueProductIds.map((pid) => catalog.getProduct(pid))),
+  ]);
+  const gameMap = new Map(gameList.map((g) => [g.id, g]));
+  const productMap = new Map(productList.map((p) => [p.id, p]));
+
+  const anyUsesCentralOne = productList.some((p) => centralOne.productUsesCentralOne(p));
+  let stockMap = anyUsesCentralOne ? await centralOne.getLiveCatalogStockMap() : null;
+  const needsFreshStock =
+    anyUsesCentralOne &&
+    productList.some((p) => {
+      if (!centralOne.productUsesCentralOne(p)) return false;
+      const avail = centralOne.resolveProductLiveAvailability(p, stockMap);
+      return avail.available && avail.stock !== null && avail.stock > 0 && avail.stock <= 5;
+    });
+  if (needsFreshStock) {
+    const freshStockMap = await centralOne.getLiveCatalogStockMap({ forceRefresh: true });
+    if (freshStockMap) stockMap = freshStockMap;
+  }
+
+  // Acumular cantidades por productId para impedir saltarse stock o límite único dividiendo líneas.
+  const totalQtyByProduct = new Map<string, number>();
+  for (const rawItem of input.items) {
+    const lineQty = Math.trunc(rawItem.quantity ?? 1);
+    if (!Number.isInteger(lineQty) || lineQty < 1 || lineQty > MAX_CART_LINE_QUANTITY) {
+      throw invalidArgument(`La cantidad por línea debe estar entre 1 y ${MAX_CART_LINE_QUANTITY}.`);
+    }
+    totalQtyByProduct.set(rawItem.productId, (totalQtyByProduct.get(rawItem.productId) ?? 0) + lineQty);
+  }
+
+  const baseItems: OrderCartItem[] = [];
+  const plannedCalls: DispatchCallResult[] = [];
+  const accountByGame = new Map<string, { playerId: string; serverId: string }>();
+  const nicknameCache = new Map<string, string | null>();
+  const rootContactPhone = input.contactPhone?.trim() || null;
+  const rootDeliveryEmail = (input.deliveryEmail ?? input.targetEmail ?? '').trim();
+
+  for (let i = 0; i < input.items.length; i += 1) {
+    const rawItem = input.items[i];
+    const lineQty = Math.trunc(rawItem.quantity ?? 1);
+    const game = gameMap.get(rawItem.gameId)!;
+    const product = productMap.get(rawItem.productId)!;
+
+    if (product.gameId !== game.id) {
+      throw invalidArgument(`El producto «${product.name}» no pertenece al juego «${game.name}».`);
+    }
+
+    const usesCentralOne = centralOne.productUsesCentralOne(product);
+    const availability = usesCentralOne
+      ? centralOne.resolveProductLiveAvailability(product, stockMap)
+      : { checked: false, available: true, stock: product.stock };
+    const effectiveProduct = availability.checked
+      ? { ...product, active: availability.available, stock: availability.stock }
+      : product;
+    const effectiveGame =
+      availability.available && catalog.isTemporarilyOutOfStockCentralOneGame(game)
+        ? { ...game, active: true, hiddenReason: null }
+        : game;
+
+    catalog.assertPurchasable(effectiveProduct, effectiveGame);
+
+    const isManual = effectiveProduct.fulfillment === 'manual';
+    if (isManual && !config.features.manualProductsEnabled) {
+      throw failedPrecondition('Los productos manuales están desactivados temporalmente.');
+    }
+
+    const maxQty = catalog.maxOrderQuantity(effectiveProduct, effectiveGame);
+    const totalProductQty = totalQtyByProduct.get(effectiveProduct.id) ?? lineQty;
+    if (maxQty !== null && (lineQty > maxQty || totalProductQty > maxQty)) {
+      throw invalidArgument(
+        maxQty === 1
+          ? `El producto «${effectiveProduct.name}» es único/no acumulable y sólo permite 1 unidad por orden.`
+          : `Puedes comprar hasta ${maxQty} unidades de «${effectiveProduct.name}» por orden.`
+      );
+    }
+
+    if (effectiveProduct.stock !== null && effectiveProduct.stock < totalProductQty) {
+      throw failedPrecondition(
+        effectiveProduct.stock === 1
+          ? `Sólo queda 1 unidad de «${effectiveProduct.name}».`
+          : `Sólo quedan ${effectiveProduct.stock} unidades de «${effectiveProduct.name}».`
+      );
+    }
+
+    // Construir campos de jugador respetando `playerFields`, `playerId` y `serverId`.
+    const gameFields = catalog.resolvePlayerFields(effectiveGame);
+    const primaryFieldKey =
+      gameFields.find((f) => f.providerField === 'player_id')?.key ?? gameFields[0]?.key ?? 'playerId';
+    const secondaryFieldKey =
+      gameFields.find((f) => f.providerField === 'player_id2')?.key ?? null;
+    const itemEmailInput = (rawItem.deliveryEmail ?? rawItem.targetEmail ?? rootDeliveryEmail).trim();
+    const mergedFields: Record<string, string> = { ...(rawItem.playerFields ?? {}) };
+    if (rawItem.playerId && !mergedFields[primaryFieldKey]) {
+      mergedFields[primaryFieldKey] = rawItem.playerId.trim();
+    }
+    if (rawItem.serverId && secondaryFieldKey && !mergedFields[secondaryFieldKey]) {
+      mergedFields[secondaryFieldKey] = rawItem.serverId.trim();
+    }
+    if (itemEmailInput && !mergedFields.deliveryEmail) {
+      mergedFields.deliveryEmail = itemEmailInput;
+    }
+
+    const productRequiresDeliveryEmail = effectiveProduct.requiresDeliveryEmail === true;
+    const productSkipsPlayerData = effectiveProduct.requiresDeliveryEmail === false;
+    const playerData = productSkipsPlayerData
+      ? { playerId: '', playerId2: null, values: {} }
+      : catalog.resolvePlayerData(mergedFields, effectiveGame);
+
+    const deliveryEmail = productRequiresDeliveryEmail
+      ? (
+          mergedFields.deliveryEmail ??
+          mergedFields.targetEmail ??
+          playerData.values.deliveryEmail ??
+          playerData.values.targetEmail ??
+          itemEmailInput
+        ).trim() || null
+      : null;
+    if (
+      productRequiresDeliveryEmail &&
+      (!deliveryEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(deliveryEmail))
+    ) {
+      throw invalidArgument(`Ingresa un correo electrónico válido para «${effectiveProduct.name}».`);
+    }
+
+    const itemContactPhone =
+      isManual && effectiveProduct.manualFlow === 'phone'
+        ? (rawItem.contactPhone?.trim() || rootContactPhone)
+        : (rawItem.contactPhone?.trim() || null);
+    if (isManual && effectiveProduct.manualFlow === 'phone' && !itemContactPhone) {
+      throw invalidArgument(
+        `Necesitamos tu número de teléfono para entregar «${effectiveProduct.name}».`
+      );
+    }
+
+    // Regla estricta: todos los ítems del mismo juego que requieren cuenta/ID deben compartir playerId y serverId.
+    const requiresAccountId = !productSkipsPlayerData && !productRequiresDeliveryEmail && Boolean(playerData.playerId);
+    if (requiresAccountId) {
+      const normPlayer = playerData.playerId.trim();
+      const normServer = (playerData.playerId2 ?? '').trim();
+      const existingAccount = accountByGame.get(game.id);
+      if (existingAccount) {
+        if (existingAccount.playerId !== normPlayer || existingAccount.serverId !== normServer) {
+          throw invalidArgument(
+            `Todos los productos de «${game.name}» en el carrito deben compartir el mismo Player ID y Server/Zone ID.`
+          );
+        }
+      } else {
+        accountByGame.set(game.id, { playerId: normPlayer, serverId: normServer });
+      }
+    }
+
+    let playerNickname = rawItem.playerNickname?.trim() || null;
+    if (!playerNickname && playerData.playerId) {
+      const cacheKey = centralOne.buildCacheKey(game.id, playerData.playerId, playerData.playerId2);
+      if (nicknameCache.has(cacheKey)) {
+        playerNickname = nicknameCache.get(cacheKey) ?? null;
+      } else {
+        try {
+          const cachedDoc = await playerIdCache().doc(cacheKey).get();
+          playerNickname = cachedDoc.exists ? (cachedDoc.data()?.playerName || null) : null;
+        } catch {
+          playerNickname = null;
+        }
+        nicknameCache.set(cacheKey, playerNickname);
+      }
+    }
+
+    const itemId = `item-${i + 1}`;
+    const itemProvider =
+      effectiveProduct.provider ??
+      effectiveGame.provider ??
+      (isManual ? 'manual' : 'centralone');
+    const itemProviderFamily = effectiveGame.providerFamily ?? 'topup';
+    const rawUnitCost =
+      effectiveProduct.costUsd > 0
+        ? effectiveProduct.costUsd
+        : (effectiveProduct.calls ?? []).reduce(
+            (sum, c) =>
+              sum + Math.max(0, Number((c as { costUsd?: number }).costUsd ?? 0)) * Math.max(1, c.quantity),
+            0
+          );
+    const unitPriceUsd = round(effectiveProduct.priceUsd, 4);
+    const unitCostUsd = round(rawUnitCost, 4);
+    const subtotalUsd = round(unitPriceUsd * lineQty, 2);
+    const costUsd = round(unitCostUsd * lineQty, 2);
+
+    const callsToPlan = isManual
+      ? []
+      : (effectiveProduct.calls ?? []).map((call) => {
+          const callProvider = call.provider ?? effectiveProduct.provider ?? effectiveGame.provider ?? 'centralone';
+          const base = {
+            ...call,
+            provider: callProvider,
+            providerGameId: call.providerGameId ?? effectiveGame.apiGameId ?? null,
+          };
+          if (callProvider !== 'centralone' || Array.isArray(call.targetFields)) return base;
+          return Array.isArray(effectiveProduct.targetFields)
+            ? { ...base, targetFields: [...effectiveProduct.targetFields] }
+            : base;
+        });
+
+    const packageIds = isManual
+      ? []
+      : callsToPlan.flatMap((c) =>
+          Array.from({ length: Math.max(1, c.quantity) }, () => c.packageId)
+        );
+
+    baseItems.push({
+      itemId,
+      gameId: effectiveGame.id,
+      gameName: effectiveGame.name,
+      productId: effectiveProduct.id,
+      productName: effectiveProduct.name,
+      productSku: effectiveProduct.sku,
+      productAmount: effectiveProduct.amount,
+      productBonus: effectiveProduct.bonus,
+      packageId: packageIds[0] ?? null,
+      ...(packageIds.length > 0 ? { packageIds } : {}),
+      providerGameId: effectiveGame.apiGameId ?? null,
+      providerFamily: itemProviderFamily,
+      quantity: lineQty,
+      unitPriceUsd,
+      unitCostUsd,
+      subtotalUsd,
+      discountUsd: 0,
+      totalUsd: subtotalUsd,
+      costUsd,
+      profitUsd: round(subtotalUsd - costUsd, 2),
+      fulfillmentType: isManual ? 'manual' : 'auto',
+      provider: itemProvider,
+      manualFlow: isManual ? (effectiveProduct.manualFlow ?? 'notify') : null,
+      playerId: playerData.playerId,
+      serverId: playerData.playerId2,
+      playerNickname,
+      playerFields: playerData.values,
+      deliveryEmail,
+      contactPhone: itemContactPhone,
+      manualData: sanitizeManualData(rawItem.manualData),
+      status: isManual ? 'manual_pending' : 'pending',
+      completedAt: null,
+    });
+
+    if (!isManual) {
+      const expanded = Array.from({ length: lineQty }, () => buildCallPlan(callsToPlan)).flat();
+      const callCount = expanded.length;
+      const evenCallCost = callCount > 0 ? round(costUsd / callCount, 4) : 0;
+      for (const call of expanded) {
+        plannedCalls.push({
+          ...call,
+          index: plannedCalls.length,
+          itemId,
+          gameId: effectiveGame.id,
+          productId: effectiveProduct.id,
+          provider: call.provider ?? itemProvider,
+          providerGameId: call.providerGameId ?? effectiveGame.apiGameId ?? null,
+          providerFamily: itemProviderFamily,
+          playerId: playerData.playerId || null,
+          serverId: playerData.playerId2 ?? null,
+          playerNickname,
+          costUsd: evenCallCost,
+        });
+      }
+    }
+  }
+
+  // Verificar cupo de órdenes abiertas y cooldown.
+  await expireOwnStaleOrders(user.uid);
+  const openOrders = await orders()
+    .where('uid', '==', user.uid)
+    .where('status', 'in', ['awaiting_payment', 'verifying', 'payment_rejected'])
+    .count()
+    .get();
+  if (openOrders.data().count >= config.checkout.maxOpenOrdersPerUser) {
+    throw failedPrecondition(
+      `Tienes ${openOrders.data().count} órdenes sin pagar. Complétalas o cancélalas antes de crear otra.`,
+      { code: 'too_many_open_orders', openOrders: openOrders.data().count }
+    );
+  }
+  await assertNotInUnpaidCancelCooldown(user);
+
+  const wantsTransfer = input.paymentMethod === 'transfer' && config.transfer.enabled;
+  const wantsBinancePay = input.paymentMethod === 'binance_pay' && config.binancePay.enabled;
+  if (input.paymentMethod === 'transfer' && !config.transfer.enabled) {
+    throw failedPrecondition('La transferencia bancaria no está disponible ahora mismo.');
+  }
+  if (input.paymentMethod === 'binance_pay' && !config.binancePay.enabled) {
+    throw failedPrecondition('Binance Pay no está disponible ahora mismo.');
+  }
+
+  const rawSubtotalUsd = round(baseItems.reduce((s, item) => s + item.subtotalUsd, 0), 2);
+  let baseDiscountUsd = 0;
+  const tierPercent = await usersService.tierDiscountPercent(profile.tier);
+  if (tierPercent > 0) {
+    baseDiscountUsd = round((rawSubtotalUsd * tierPercent) / 100, 2);
+  }
+
+  let creatorRef: OrderCreatorRef | null = null;
+  if (input.creatorCode && config.features.creatorsEnabled) {
+    const resolved = await creatorsService.resolveForPurchase(input.creatorCode, user.uid);
+    creatorRef = resolved.ref;
+    if (resolved.creator.discountPercent > 0) {
+      baseDiscountUsd = round(
+        baseDiscountUsd + (rawSubtotalUsd * resolved.creator.discountPercent) / 100,
+        2
+      );
+    }
+  }
+
+  const couponLineItems = baseItems.map((item) => ({
+    itemId: item.itemId,
+    gameId: item.gameId,
+    productId: item.productId,
+    subtotalUsd: item.subtotalUsd,
+    playerId: item.playerId || null,
+  }));
+
+  let couponCode: string | null = null;
+  let couponDiscountUsd = 0;
+  let eligibleCouponItemIds: string[] | null = null;
+  let couponReservationKeys: string[] = [];
+  const wantsCoupon = Boolean(input.couponCode && config.features.couponsEnabled);
+  const canReserveCouponInTx =
+    wantsCoupon && typeof couponsService.prepareCouponReservationInTx === 'function';
+
+  if (wantsCoupon && !canReserveCouponInTx && input.couponCode) {
+    const evaluation = await couponsService.evaluate({
+      code: input.couponCode,
+      uid: user.uid,
+      subtotalUsd: rawSubtotalUsd,
+      gameId: baseItems[0].gameId,
+      productId: baseItems[0].productId,
+      playerId: baseItems[0].playerId || null,
+      clientPlatform: input.clientPlatform ?? 'web',
+      items: couponLineItems,
+    });
+    couponCode = evaluation.coupon.code;
+    couponDiscountUsd = evaluation.discountUsd;
+    eligibleCouponItemIds = evaluation.eligibleItemIds ?? null;
+  }
+
+  const rate = config.rate.value;
+  const orderRef = orders().doc();
+  const orderCode = generateOrderCode();
+  const timestamp = now();
+  const expiresAt = minutesFromNow(config.checkout.orderExpiryMinutes);
+  const totalUnits = baseItems.reduce((sum, item) => sum + item.quantity, 0);
+  const productIds = plannedCalls.map((c) => c.packageId);
+  const firstPhone = baseItems.find((i) => i.contactPhone)?.contactPhone ?? rootContactPhone;
+  const firstEmail = baseItems.find((i) => i.deliveryEmail)?.deliveryEmail ?? (rootDeliveryEmail || null);
+
+  const buildCartOrderPayload = (
+    pricingData: ReturnType<typeof applyDiscountsToCartItems>,
+    split: { walletAppliedUsd: number; amountDueUsd: number; paidWithWallet: boolean },
+    metaCoupon: { code: string | null; reservationKeys: string[] }
+  ): { order: Omit<Order, 'id'>; totalBs: number } => {
+    const rootSummary = summarizeCartItemsForRoot(pricingData.items);
+    const paymentMethod: PaymentMethod = split.paidWithWallet
+      ? 'wallet'
+      : wantsTransfer
+        ? 'transfer'
+        : wantsBinancePay
+          ? 'binance_pay'
+          : 'pagomovil_bdv';
+    const bankSnapshot =
+      paymentMethod === 'transfer'
+        ? {
+            code: config.transfer.code,
+            name: config.transfer.name,
+            idNumber: config.transfer.idNumber,
+            phone: '',
+            accountNumber: config.transfer.accountNumber,
+            accountType: config.transfer.accountType,
+          }
+        : paymentMethod === 'binance_pay'
+          ? { code: '', name: 'Binance Pay', idNumber: '', phone: '', binancePayId: config.binancePay.payId }
+          : {
+              code: config.bank.code,
+              name: config.bank.name,
+              idNumber: config.bank.idNumber,
+              phone: config.bank.phone,
+            };
+    const totalBs = usdToBs(split.amountDueUsd, rate, config.pricing.roundToBs);
+    const hasAuto = rootSummary.fulfillment === 'auto';
+
+    const order: Omit<Order, 'id'> = {
+      isCartOrder: true,
+      items: pricingData.items,
+      code: orderCode,
+      uid: user.uid,
+      userId: user.uid,
+      canal: 'WEB',
+      origen: 'WEB',
+      clienteContacto: firstPhone ?? firstEmail ?? user.email ?? '',
+      juego: rootSummary.gameName,
+      paqueteNombre: rootSummary.productName,
+      productIds,
+      montoBs: totalBs,
+      tasaBcv: rate,
+      montoUsd: pricingData.totalUsd,
+      costoProveedorUsd: pricingData.costUsd,
+      gananciaNetaUsd: pricingData.profitUsd,
+      tipoDespacho: hasAuto ? 'AUTOMATICO' : 'MANUAL',
+      ...(split.paidWithWallet
+        ? { estado: hasAuto ? 'PAGO_VALIDADO' : 'REVISION_MANUAL' }
+        : {}),
+      subOrdenes: [],
+      user: {
+        email: user.email,
+        displayName: profile.displayName ?? user.displayName,
+        photoURL: profile.photoURL ?? user.photoURL,
+      },
+      gameId: rootSummary.gameId,
+      gameName: rootSummary.gameName,
+      providerGameId: rootSummary.providerGameId,
+      provider: rootSummary.provider,
+      providerFamily: rootSummary.providerFamily,
+      productId: rootSummary.productId,
+      productName: rootSummary.productName,
+      productSku: rootSummary.productSku,
+      productAmount: rootSummary.productAmount,
+      productBonus: rootSummary.productBonus,
+      fulfillment: rootSummary.fulfillment,
+      playerId: rootSummary.playerId,
+      playerId2: rootSummary.playerId2,
+      playerNickname: rootSummary.playerNickname,
+      playerFields:
+        rootSummary.gameId !== 'multi' ? (pricingData.items[0].playerFields ?? {}) : {},
+      pricing: {
+        unitUsd: pricingData.subtotalUsd,
+        quantity: totalUnits,
+        subtotalUsd: pricingData.subtotalUsd,
+        discountUsd: pricingData.discountUsd,
+        totalUsd: pricingData.totalUsd,
+        walletAppliedUsd: split.walletAppliedUsd,
+        amountDueUsd: split.amountDueUsd,
+        rate,
+        totalBs,
+        couponCode: metaCoupon.code,
+        ...(metaCoupon.reservationKeys.length > 0
+          ? { couponReservationKeys: metaCoupon.reservationKeys }
+          : {}),
+        creatorCode: creatorRef?.code ?? null,
+        costUsd: pricingData.costUsd,
+        profitUsd: pricingData.profitUsd,
+      },
+      creator: creatorRef,
+      contactPhone: firstPhone,
+      deliveryEmail: firstEmail,
+      emailsSent: [],
+      payment: {
+        method: paymentMethod,
+        reference: null,
+        reportedAmountBs: null,
+        partials: [],
+        paidBs: 0,
+        verifiedAt: split.paidWithWallet ? timestamp : null,
+        attempts: 0,
+        providerResponse: null,
+        bankSnapshot,
+      },
+      dispatch: {
+        calls: plannedCalls,
+        startedAt: null,
+        completedAt: null,
+        lastError: null,
+      },
+      whatsappUrl: null,
+      status: split.paidWithWallet ? 'paid' : 'awaiting_payment',
+      customerNote: input.customerNote?.slice(0, 300) ?? null,
+      adminNote: null,
+      meta: { ip: input.ip, userAgent: input.userAgent },
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      expiresAt,
+    };
+
+    return { order, totalBs };
+  };
+
+  const walletEnabled = config.checkout.walletEnabled !== false;
+  let order: Omit<Order, 'id'>;
+  let walletAppliedUsd = 0;
+  let paidWithWallet = false;
+  let totalBs = 0;
+  let finalTotalUsd = 0;
+
+  if ((input.useWallet && walletEnabled) || canReserveCouponInTx) {
+    const movementId = `order_${orderRef.id}`;
+    const txOutcome = await db.runTransaction(async (tx) => {
+      const [walletState, couponPlan] = await Promise.all([
+        input.useWallet && walletEnabled
+          ? usersService.readWalletInTx(tx, user.uid, movementId)
+          : Promise.resolve(null),
+        canReserveCouponInTx && input.couponCode
+          ? couponsService.prepareCouponReservationInTx(tx, {
+              code: input.couponCode,
+              uid: user.uid,
+              subtotalUsd: rawSubtotalUsd,
+              gameId: baseItems[0].gameId,
+              productId: baseItems[0].productId,
+              playerId: baseItems[0].playerId || null,
+              clientPlatform: input.clientPlatform ?? 'web',
+              orderId: orderRef.id,
+              items: couponLineItems,
+            })
+          : Promise.resolve(null),
+      ]);
+
+      const pricingData = applyDiscountsToCartItems(baseItems, {
+        globalDiscountUsd: baseDiscountUsd,
+        couponDiscountUsd: couponPlan?.discountUsd ?? couponDiscountUsd,
+        eligibleCouponItemIds: couponPlan?.eligibleItemIds ?? eligibleCouponItemIds,
+      });
+
+      const liveBalance = walletState
+        ? walletState.userSnap.exists
+          ? ((walletState.userSnap.data()?.walletBalanceUsd as number | undefined) ?? 0)
+          : (profile.walletBalanceUsd ?? 0)
+        : (profile.walletBalanceUsd ?? 0);
+
+      const split = computeWalletSplit({
+        useWallet: Boolean(input.useWallet && walletEnabled),
+        walletEnabled,
+        walletBalanceUsd: liveBalance,
+        totalUsd: pricingData.totalUsd,
+        walletAmountUsd: input.walletAmountUsd,
+      });
+
+      const nextCouponCode = couponPlan?.coupon.code ?? couponCode;
+      const nextReservationKeys = couponPlan?.reservationKeys ?? [];
+      const built = buildCartOrderPayload(pricingData, split, {
+        code: nextCouponCode,
+        reservationKeys: nextReservationKeys,
+      });
+
+      if (walletState && split.walletAppliedUsd > 0) {
+        usersService.writeWalletInTx(tx, walletState, {
+          uid: user.uid,
+          deltaUsd: -split.walletAppliedUsd,
+          reason: `Pago de la orden ${built.order.productName}`,
+          orderId: orderRef.id,
+          orderCode,
+          movementId,
+        });
+      }
+
+      if (couponPlan) {
+        couponPlan.applyWrites(tx);
+      }
+
+      tx.set(orderRef, built.order);
+
+      return {
+        order: built.order,
+        totalBs: built.totalBs,
+        walletAppliedUsd: split.walletAppliedUsd,
+        paidWithWallet: split.paidWithWallet,
+        totalUsd: pricingData.totalUsd,
+        couponCode: nextCouponCode,
+        couponReservationKeys: nextReservationKeys,
+      };
+    });
+
+    order = txOutcome.order;
+    totalBs = txOutcome.totalBs;
+    walletAppliedUsd = txOutcome.walletAppliedUsd;
+    paidWithWallet = txOutcome.paidWithWallet;
+    finalTotalUsd = txOutcome.totalUsd;
+    couponCode = txOutcome.couponCode;
+    couponReservationKeys = txOutcome.couponReservationKeys;
+  } else {
+    const pricingData = applyDiscountsToCartItems(baseItems, {
+      globalDiscountUsd: baseDiscountUsd,
+      couponDiscountUsd,
+      eligibleCouponItemIds,
+    });
+    const split = computeWalletSplit({
+      useWallet: false,
+      walletEnabled,
+      walletBalanceUsd: profile.walletBalanceUsd ?? 0,
+      totalUsd: pricingData.totalUsd,
+      walletAmountUsd: input.walletAmountUsd,
+    });
+    const built = buildCartOrderPayload(pricingData, split, {
+      code: couponCode,
+      reservationKeys: couponReservationKeys,
+    });
+    order = built.order;
+    totalBs = built.totalBs;
+    walletAppliedUsd = split.walletAppliedUsd;
+    paidWithWallet = split.paidWithWallet;
+    finalTotalUsd = pricingData.totalUsd;
+    await orderRef.set(order);
+  }
+
+  const fullOrder: Order = { id: orderRef.id, ...order };
+  await Promise.all([
+    addEvent({
+      orderId: orderRef.id,
+      type: 'created',
+      message: paidWithWallet
+        ? `Orden de carrito creada (${order.items!.length} ítem(s)) y pagada con saldo a favor ($${walletAppliedUsd.toFixed(2)}).`
+        : walletAppliedUsd > 0
+          ? `Orden de carrito creada por ${order.pricing.totalBs.toFixed(2)} Bs (se aplicaron $${walletAppliedUsd.toFixed(2)} de saldo).`
+          : `Orden de carrito creada (${order.items!.length} ítem(s)) por ${order.pricing.totalBs.toFixed(2)} Bs.`,
+      status: order.status,
+      actor: 'customer',
+      actorUid: user.uid,
+    }),
+    usersService.registerCreatedOrder(user.uid),
+    stats.trackEvent({ type: 'order_created', order: fullOrder }),
+    audit.record({
+      action: audit.ACTIONS.ORDER_CREATED,
+      actorUid: user.uid,
+      actorEmail: user.email,
+      targetType: 'order',
+      targetId: orderRef.id,
+      summary: `Orden carrito ${order.code}: ${describeOrder(fullOrder)} (${order.items!.length} ítem(s)).`,
+      data: { totalUsd: finalTotalUsd, totalBs, rate, walletAppliedUsd, itemCount: order.items!.length },
+      ip: input.ip,
+    }),
+  ]);
+
+  if (paidWithWallet) {
+    await Promise.all([
+      decrementOrderStock(fullOrder),
+      couponCode
+        ? couponsService.consume(couponCode, {
+            orderId: orderRef.id,
+            reservationKeys: couponReservationKeys,
+          })
+        : Promise.resolve(),
+      sendOrderEmail('payment_verified', orderRef.id),
+    ]);
+
+    if (hasAutoItems(fullOrder)) {
+      await dispatchService.dispatchOrder(orderRef.id);
+    } else {
+      await dispatchService.prepareManualOrder(orderRef.id);
+    }
+
+    return getOrder(orderRef.id);
+  }
+
+  return fullOrder;
 }
 
 export async function createWalletTopupOrder(
@@ -1960,7 +2911,7 @@ export async function verifyPayment(
       config.whatsapp?.supportNumber?.trim() ||
       '584122686326';
     const handoff =
-      order.fulfillment === 'manual' && !(order.status === 'completed' && order.deliveredAccount)
+      hasManualItems(order) && !(order.status === 'completed' && order.deliveredAccount)
         ? buildManualHandoff(order, adminPhone, [], { paymentVerified: true })
         : null;
     return {
@@ -2632,7 +3583,7 @@ export async function verifyPayment(
         ip,
       }),
       order.gameId !== 'wallet'
-        ? catalog.decrementStock(order.productId, order.pricing.quantity)
+        ? decrementOrderStock(order)
         : Promise.resolve(),
       order.pricing.couponCode
         ? couponsService.consume(order.pricing.couponCode, {
@@ -2696,7 +3647,7 @@ export async function verifyPayment(
         route: `/orden/${orderId}`,
       });
     }
-  } else if (order.fulfillment === 'auto') {
+  } else if (hasAutoItems(order)) {
     await dispatchService.dispatchOrder(orderId);
   } else {
     await dispatchService.prepareManualOrder(orderId);
@@ -2708,7 +3659,7 @@ export async function verifyPayment(
     config.whatsapp?.supportNumber?.trim() ||
     '584122686326';
   const handoff =
-    updated.fulfillment === 'manual' && !updated.deliveredAccount
+    hasManualItems(updated) && !updated.deliveredAccount
       ? buildManualHandoff(updated, adminPhone, [], { paymentVerified: true })
       : null;
   return {
@@ -3128,7 +4079,7 @@ export async function payWithWallet(user: AuthUser, orderId: string): Promise<Or
       summary: `Orden ${order.code} pagada con RefillCoins ($${dueUsd.toFixed(2)}).`,
       data: { dueUsd },
     }),
-    catalog.decrementStock(order.productId, order.pricing.quantity),
+    decrementOrderStock(order),
     order.pricing.couponCode
       ? couponsService.consume(order.pricing.couponCode, {
           orderId,
@@ -3138,7 +4089,7 @@ export async function payWithWallet(user: AuthUser, orderId: string): Promise<Or
     sendOrderEmail('payment_verified', orderId),
   ]);
 
-  if (order.fulfillment === 'auto') {
+  if (hasAutoItems(order)) {
     await dispatchService.dispatchOrder(orderId);
   } else {
     await dispatchService.prepareManualOrder(orderId);
@@ -3193,7 +4144,7 @@ export async function cancelOrder(user: AuthUser, orderId: string): Promise<Orde
 export async function retryDispatch(actor: AuthUser, orderId: string): Promise<Order> {
   const order = await getOrder(orderId);
 
-  if (order.fulfillment !== 'auto') {
+  if (!hasAutoItems(order)) {
     throw failedPrecondition('Sólo las órdenes automáticas se pueden reintentar.');
   }
   if (!['in_review', 'failed', 'paid', 'dispatching'].includes(order.status)) {
@@ -3237,7 +4188,7 @@ export async function retryDispatchCall(
 
   const order = await getOrder(orderId);
 
-  if (order.fulfillment !== 'auto') {
+  if (!hasAutoItems(order)) {
     throw failedPrecondition('Sólo las órdenes automáticas se pueden reintentar.');
   }
   if (
@@ -3309,11 +4260,19 @@ export async function markCompleted(
 
     const alreadyAccounted = current.metricsAccounted === true;
     const timestamp = now();
+    const updatedItems = isCartOrder(current)
+      ? current.items!.map((item) =>
+          item.status === 'refunded'
+            ? item
+            : { ...item, status: 'completed' as const, completedAt: item.completedAt ?? timestamp }
+        )
+      : undefined;
     tx.set(
       orderRef,
       {
         status: 'completed',
         estado: 'COMPLETADO',
+        ...(updatedItems ? { items: updatedItems } : {}),
         metricsAccounted: true,
         reviewDeadline: null,
         providerError: null,
@@ -3327,6 +4286,7 @@ export async function markCompleted(
     return {
       order: {
         ...current,
+        ...(updatedItems ? { items: updatedItems } : {}),
         status: 'completed' as OrderStatus,
         estado: 'COMPLETADO' as const,
         metricsAccounted: true,
@@ -3387,7 +4347,7 @@ export async function markCompleted(
       ? usersService.registerCompletedPurchase(order.uid, order.pricing.totalUsd)
       : Promise.resolve(),
     !txResult.alreadyAccounted
-      ? catalog.incrementGameSales(order.gameId)
+      ? incrementOrderGameSales(order)
       : Promise.resolve(),
     // Idempotente: si el despacho automático ya la devengó, ésta no hace nada.
     creatorsService.accrueCommission(order),
@@ -3402,6 +4362,173 @@ export async function markCompleted(
       targetId: orderId,
       summary: `Orden ${order.code} completada manualmente.`,
       data: { note },
+    }),
+  ]);
+
+  return getOrder(orderId);
+}
+
+/** Completa una línea individual de una orden de carrito y cierra la orden si no quedan pendientes. */
+export async function completeCartItem(
+  actor: AuthUser,
+  orderId: string,
+  itemId: string,
+  note: string | null
+): Promise<Order> {
+  const orderRef = orders().doc(orderId);
+
+  const txResult = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(orderRef);
+    if (!snap.exists) throw notFound('Orden no encontrada.');
+
+    const current = { id: snap.id, ...snap.data() } as Order;
+    if (!isCartOrder(current)) {
+      throw failedPrecondition('Esta orden no es un carrito con múltiples líneas.');
+    }
+    if (!['awaiting_manual', 'in_review', 'failed', 'dispatching', 'paid'].includes(current.status)) {
+      throw failedPrecondition(
+        'Sólo se pueden completar ítems en órdenes pagadas pendientes de entrega o revisión.'
+      );
+    }
+
+    const idx = current.items!.findIndex((item) => item.itemId === itemId);
+    if (idx === -1) {
+      throw notFound(`No existe la línea «${itemId}» en esta orden.`);
+    }
+    const targetItem = current.items![idx];
+    if (targetItem.status === 'refunded') {
+      throw failedPrecondition('Esta línea ya fue reembolsada.');
+    }
+    if (targetItem.status === 'completed') {
+      return { order: current, changed: false, closedOrder: false, alreadyAccounted: current.metricsAccounted === true, itemName: targetItem.productName };
+    }
+
+    const timestamp = now();
+    const updatedItems = current.items!.map((item) =>
+      item.itemId === itemId
+        ? { ...item, status: 'completed' as const, completedAt: timestamp }
+        : item
+    );
+
+    const hasPendingManual = updatedItems.some(
+      (i) => i.fulfillmentType === 'manual' && i.status === 'manual_pending'
+    );
+    const hasFailedCalls = (current.dispatch?.calls ?? []).some((c) => c.status === 'error');
+    const hasProcessingCalls = (current.dispatch?.calls ?? []).some((c) => c.status === 'processing');
+    const hasUnfinishedAuto = updatedItems.some(
+      (i) => i.fulfillmentType === 'auto' && i.status !== 'completed' && i.status !== 'refunded'
+    );
+
+    const closedOrder =
+      !hasPendingManual && !hasFailedCalls && !hasProcessingCalls && !hasUnfinishedAuto;
+    const nextStatus: OrderStatus = closedOrder
+      ? 'completed'
+      : hasFailedCalls
+        ? 'in_review'
+        : hasProcessingCalls
+          ? 'dispatching'
+          : 'awaiting_manual';
+    const nextEstado: OrderBusinessEstado = closedOrder ? 'COMPLETADO' : 'REVISION_MANUAL';
+    const alreadyAccounted = current.metricsAccounted === true;
+
+    const patch: Record<string, unknown> = {
+      items: updatedItems,
+      status: nextStatus,
+      estado: nextEstado,
+      adminNote: note ?? current.adminNote,
+      updatedAt: timestamp,
+    };
+    if (closedOrder) {
+      patch.metricsAccounted = true;
+      patch.reviewDeadline = null;
+      patch.providerError = null;
+      patch.dispatch = { ...current.dispatch, completedAt: timestamp, lastError: null };
+    }
+    tx.set(orderRef, patch, { merge: true });
+
+    return {
+      order: {
+        ...current,
+        items: updatedItems,
+        status: nextStatus,
+        estado: nextEstado,
+        ...(closedOrder
+          ? {
+              metricsAccounted: true,
+              reviewDeadline: null,
+              providerError: null,
+              dispatch: { ...current.dispatch, completedAt: timestamp, lastError: null },
+            }
+          : {}),
+        adminNote: note ?? current.adminNote,
+        updatedAt: timestamp,
+      },
+      changed: true,
+      closedOrder,
+      alreadyAccounted,
+      itemName: targetItem.productName,
+    };
+  });
+
+  if (!txResult.changed) return txResult.order;
+
+  const order = txResult.order;
+  const isWhatsappGuest = isGuestWhatsappOrder(order);
+
+  if (txResult.closedOrder) {
+    await sendOrderEmail('delivered', orderId);
+  }
+
+  await Promise.all([
+    addEvent({
+      orderId,
+      type: 'completed_manually',
+      message: note
+        ? `Línea «${txResult.itemName}» entregada manualmente: ${note}`
+        : `Línea «${txResult.itemName}» entregada manualmente por el equipo.`,
+      status: order.status,
+      actor: 'admin',
+      actorUid: actor.uid,
+    }),
+    txResult.closedOrder && !isWhatsappGuest
+      ? notifications.notify({
+          uid: order.uid,
+          title: '¡Tu orden fue completada! 🎮',
+          body: `${describeOrder(order)} ya fue entregada por completo.`,
+          type: 'order',
+          link: `/orden/${orderId}`,
+        })
+      : Promise.resolve(),
+    txResult.closedOrder && !isWhatsappGuest
+      ? pushNotifications.sendOrderPush(order, 'completed', {
+          title: '✅ ¡Orden completada!',
+          body: `Tu orden ${order.code} (${describeOrder(order)}) ya fue entregada.`,
+          type: 'order_completed',
+          orderId,
+          orderCode: order.code,
+          route: `/orden/${orderId}`,
+        })
+      : Promise.resolve(),
+    txResult.closedOrder && !txResult.alreadyAccounted && !isWhatsappGuest
+      ? usersService.registerCompletedPurchase(order.uid, order.pricing.totalUsd)
+      : Promise.resolve(),
+    txResult.closedOrder && !txResult.alreadyAccounted
+      ? incrementOrderGameSales(order)
+      : Promise.resolve(),
+    txResult.closedOrder ? creatorsService.accrueCommission(order) : Promise.resolve(),
+    txResult.closedOrder && !txResult.alreadyAccounted
+      ? stats.trackEvent({ type: 'order_completed', order: { ...order, status: 'completed' } })
+      : Promise.resolve(),
+    audit.record({
+      action: audit.ACTIONS.ORDER_COMPLETED_MANUALLY,
+      actorUid: actor.uid,
+      actorEmail: actor.email,
+      targetType: 'order',
+      targetId: orderId,
+      summary: `Ítem ${itemId} de la orden ${order.code} completado manualmente${
+        txResult.closedOrder ? ' (orden cerrada).' : '.'
+      }`,
+      data: { itemId, closedOrder: txResult.closedOrder, note },
     }),
   ]);
 

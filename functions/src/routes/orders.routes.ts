@@ -103,6 +103,47 @@ const orderCreateIpLimit = rateLimit({
   message: 'Demasiadas órdenes desde esta conexión. Espera unos minutos.',
 });
 
+const cartOrderItemSchema = z.object({
+  gameId: z.string().min(1).max(80),
+  productId: z.string().min(1).max(120),
+  quantity: z.coerce.number().int().min(1).max(10).default(1),
+  playerFields: z.record(z.string().min(1).max(40), z.string().trim().max(120)).optional(),
+  playerId: z.string().trim().max(120).optional(),
+  serverId: z.string().trim().max(120).optional().nullable(),
+  playerNickname: z.string().trim().max(100).optional().nullable(),
+  deliveryEmail: z.string().trim().max(120).optional().nullable(),
+  targetEmail: z.string().trim().max(120).optional().nullable(),
+  contactPhone: z
+    .string()
+    .trim()
+    .regex(/^[\d+\s()-]{7,20}$/, 'Teléfono inválido.')
+    .optional()
+    .nullable(),
+  manualData: z.record(z.string().min(1).max(40), z.string().trim().max(300)).optional().nullable(),
+});
+
+const createCartOrderSchema = z.object({
+  items: z
+    .array(cartOrderItemSchema)
+    .min(1, 'El carrito debe contener al menos un producto.')
+    .max(15, 'Máximo 15 líneas por orden.'),
+  couponCode: z.string().trim().max(32).optional().nullable(),
+  clientPlatform: z.enum(['web', 'app']).default('web'),
+  creatorCode: z.string().trim().max(32).optional().nullable(),
+  paymentMethod: z.enum(['pagomovil_bdv', 'transfer', 'binance_pay']).optional(),
+  contactPhone: z
+    .string()
+    .trim()
+    .regex(/^[\d+\s()-]{7,20}$/, 'Teléfono inválido.')
+    .optional()
+    .nullable(),
+  deliveryEmail: z.string().trim().max(120).optional().nullable(),
+  targetEmail: z.string().trim().max(120).optional().nullable(),
+  useWallet: z.boolean().default(false),
+  walletAmountUsd: z.number().min(0).finite().optional(),
+  customerNote: z.string().trim().max(300).optional().nullable(),
+});
+
 ordersRouter.post(
   '/',
   orderCreateUidLimit,
@@ -113,6 +154,65 @@ ordersRouter.post(
     if (isEffectiveMaintenanceActive(currentConfig) && !user.isStaff) {
       throw maintenance(currentConfig.features.maintenanceMessage);
     }
+
+    const isCartPayload =
+      Boolean(req.body) &&
+      typeof req.body === 'object' &&
+      Object.prototype.hasOwnProperty.call(req.body, 'items') &&
+      req.body.items !== undefined;
+
+    if (isCartPayload) {
+      const body = parseBody(req, createCartOrderSchema);
+      const profile = await usersService.ensureProfile(user, {
+        ip: clientIp(req),
+        userAgent: userAgent(req),
+      });
+      const uniqueGameIds = [...new Set(body.items.map((item) => item.gameId))];
+      const gamesList = await Promise.all(uniqueGameIds.map((gid) => catalog.getGame(gid)));
+      for (const game of gamesList) {
+        assertStorefrontGame(req, game);
+      }
+
+      const order = await ordersService.createCartOrder(user, profile, {
+        items: body.items.map((item) => ({
+          gameId: item.gameId,
+          productId: item.productId,
+          quantity: item.quantity,
+          playerFields: item.playerFields,
+          playerId: item.playerId,
+          serverId: item.serverId ?? null,
+          playerNickname: item.playerNickname ?? null,
+          deliveryEmail: item.deliveryEmail ?? null,
+          targetEmail: item.targetEmail ?? null,
+          contactPhone: item.contactPhone ?? null,
+          manualData: item.manualData ?? null,
+        })),
+        couponCode: body.couponCode ?? null,
+        clientPlatform: body.clientPlatform,
+        creatorCode: body.creatorCode ?? null,
+        paymentMethod: body.paymentMethod,
+        contactPhone: body.contactPhone ?? null,
+        deliveryEmail: body.deliveryEmail ?? null,
+        targetEmail: body.targetEmail ?? null,
+        useWallet: body.useWallet,
+        walletAmountUsd: body.walletAmountUsd,
+        customerNote: body.customerNote ?? null,
+        ip: clientIp(req),
+        userAgent: userAgent(req),
+      });
+
+      const config = await getConfig();
+      ok(
+        res,
+        {
+          order: ordersService.toCustomerOrder(order),
+          payment: ordersService.toPaymentInstructions(order, config),
+        },
+        201
+      );
+      return;
+    }
+
     const body = parseBody(req, createOrderSchema);
     const profile = await usersService.ensureProfile(user, {
       ip: clientIp(req),

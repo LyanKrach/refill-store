@@ -518,7 +518,13 @@ export function isNonRepeatablePass(product: {
   id: string;
   name?: string;
   kind?: string;
+  isUnique?: boolean;
+  stackable?: boolean;
+  maxOrderQuantity?: number | null;
 }): boolean {
+  if (product.isUnique === true || product.stackable === false || product.maxOrderQuantity === 1) {
+    return true;
+  }
   if (product.kind === 'level_up' || (product.kind as string) === 'pass') {
     return true;
   }
@@ -534,7 +540,7 @@ export function isNonRepeatablePass(product: {
     return false;
   }
 
-  // Pases únicos por temporada (Pase Booyah, Pase Elite, Pase Premium, Battle Pass, etc.)
+  // Pases únicos por temporada, paquetes de nivel y membresías/suscripciones no acumulables
   if (id.includes('booyah') || name.includes('booyah')) {
     return true;
   }
@@ -544,11 +550,34 @@ export function isNonRepeatablePass(product: {
   if (id.includes('battle-pass') || name.includes('battle pass') || id.includes('battle_pass')) {
     return true;
   }
+  if (
+    id.includes('membresia') ||
+    id.includes('membresía') ||
+    name.includes('membresia') ||
+    name.includes('membresía') ||
+    id.includes('suscripcion') ||
+    id.includes('suscripción') ||
+    name.includes('suscripcion') ||
+    name.includes('suscripción') ||
+    name.includes('subida de nivel') ||
+    name.includes('paquete de nivel') ||
+    name.includes('level up') ||
+    id.includes('level_up') ||
+    id.includes('level-up')
+  ) {
+    return true;
+  }
 
   return false;
 }
 
 export function maxOrderQuantity(product: Product, game: Game): number | null {
+  if (typeof product.maxOrderQuantity === 'number' && Number.isInteger(product.maxOrderQuantity) && product.maxOrderQuantity >= 1) {
+    return product.maxOrderQuantity;
+  }
+  if (product.isUnique === true || product.stackable === false) {
+    return 1;
+  }
   const family = game.providerFamily ?? 'topup';
   if (family === 'gift_card' || family === 'game_key') return null;
   if (isNonRepeatablePass(product)) return 1;

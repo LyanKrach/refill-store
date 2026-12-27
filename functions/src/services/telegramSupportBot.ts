@@ -525,6 +525,48 @@ function buildFaqsMenuKeyboard(): { inline_keyboard: TelegramInlineButton[][] } 
   };
 }
 
+function itemStatusEmoji(status: string): string {
+  switch (status) {
+    case 'completed':
+      return '✅';
+    case 'manual_pending':
+      return '⏳';
+    case 'processing':
+      return '🔄';
+    case 'failed':
+      return '❌';
+    case 'refunded':
+      return '↩️';
+    default:
+      return '🕒';
+  }
+}
+
+function formatCartItemsSummary(order: Order, opts: { mask: boolean }): string {
+  if (!order.isCartOrder || !Array.isArray(order.items) || order.items.length === 0) return '';
+  return order.items
+    .map((item) => {
+      const qtyPrefix = item.quantity > 1 ? `${item.quantity}× ` : '';
+      const rawAccount = item.playerId || item.deliveryEmail || '';
+      const account = rawAccount
+        ? opts.mask
+          ? maskPlayerId(rawAccount)
+          : rawAccount
+        : '';
+      const server = item.serverId
+        ? opts.mask
+          ? maskPlayerId(item.serverId)
+          : item.serverId
+        : '';
+      const acctTxt = account
+        ? ` · ${opts.mask ? 'ID' : 'Cuenta'}: <code>${escapeHtml(account)}</code>${server ? ` (${escapeHtml(server)})` : ''}`
+        : '';
+      const typeTag = item.fulfillmentType === 'manual' ? ' [Manual]' : '';
+      return `  ${itemStatusEmoji(item.status)} ${qtyPrefix}${escapeHtml(item.productName)} (${escapeHtml(item.gameName)})${typeTag}${acctTxt} — <i>${escapeHtml(item.status)}</i>`;
+    })
+    .join('\n');
+}
+
 /** Ficha pública para Clientes: privacidad estricta. */
 function renderCustomerOrderView(order: Order): {
   text: string;
@@ -535,20 +577,31 @@ function renderCustomerOrderView(order: Order): {
   const totalBs = order.pricing?.totalBs ?? (order as { totalBs?: number }).totalBs;
   const totalUsd = order.pricing?.totalUsd ?? (order as { totalUsd?: number }).totalUsd ?? 0;
 
+  const isCart = Boolean(order.isCartOrder && Array.isArray(order.items) && order.items.length > 0);
   const maskedId = maskPlayerId(order.playerId);
   const maskedZone = order.playerId2 ? maskPlayerId(order.playerId2) : '';
   const maskedNick = maskPlayerNickname(order.playerNickname);
+  const cartSummary = isCart ? formatCartItemsSummary(order, { mask: true }) : '';
 
-  const text = [
-    `📦 <b>Detalle de tu Orden</b>`,
-    ``,
-    `<b>Código:</b> <code>${escapeHtml(orderCode)}</code>`,
-    `<b>Juego:</b> ${escapeHtml(order.gameName || 'Recarga de Juego')}`,
-    `<b>Producto:</b> ${escapeHtml(order.productName || 'Diamantes / Paquete')}`,
-    `<b>ID de Jugador:</b> <code>${escapeHtml(maskedId)}</code>${maskedZone ? ` (Zona: <code>${escapeHtml(maskedZone)}</code>)` : ''}${maskedNick ? `\n<b>Nombre / Nickname:</b> <code>${escapeHtml(maskedNick)}</code>` : ''}`,
-    `<b>Monto:</b> ${totalBs ? `${totalBs.toLocaleString('es-VE')} Bs` : ''} ($${totalUsd.toFixed(2)})`,
-    `<b>Estado:</b> ${statusInfo.emoji} <b>${escapeHtml(statusInfo.label)}</b>`,
-  ].join('\n');
+  const text = isCart
+    ? [
+        `📦 <b>Detalle de tu Orden (Carrito)</b>`,
+        ``,
+        `<b>Código:</b> <code>${escapeHtml(orderCode)}</code>`,
+        `<b>Ítems (${order.items!.length}):</b>\n${cartSummary}`,
+        `<b>Monto:</b> ${totalBs ? `${totalBs.toLocaleString('es-VE')} Bs` : ''} ($${totalUsd.toFixed(2)})`,
+        `<b>Estado:</b> ${statusInfo.emoji} <b>${escapeHtml(statusInfo.label)}</b>`,
+      ].join('\n')
+    : [
+        `📦 <b>Detalle de tu Orden</b>`,
+        ``,
+        `<b>Código:</b> <code>${escapeHtml(orderCode)}</code>`,
+        `<b>Juego:</b> ${escapeHtml(order.gameName || 'Recarga de Juego')}`,
+        `<b>Producto:</b> ${escapeHtml(order.productName || 'Diamantes / Paquete')}`,
+        `<b>ID de Jugador:</b> <code>${escapeHtml(maskedId)}</code>${maskedZone ? ` (Zona: <code>${escapeHtml(maskedZone)}</code>)` : ''}${maskedNick ? `\n<b>Nombre / Nickname:</b> <code>${escapeHtml(maskedNick)}</code>` : ''}`,
+        `<b>Monto:</b> ${totalBs ? `${totalBs.toLocaleString('es-VE')} Bs` : ''} ($${totalUsd.toFixed(2)})`,
+        `<b>Estado:</b> ${statusInfo.emoji} <b>${escapeHtml(statusInfo.label)}</b>`,
+      ].join('\n');
 
   const buttons: TelegramInlineButton[][] = [];
 
@@ -584,10 +637,16 @@ function renderAdminOrderView(order: Order): {
   // Resumen de llamadas al proveedor
   const calls = order.dispatch?.calls || (order as { dispatchCalls?: Array<{ packageId?: string | number; status?: string; providerOrderId?: string | number }> }).dispatchCalls || [];
   const callsText = calls.length > 0
-    ? calls.map((c: any, i: number) => `  #${i + 1} pkg ${c.packageId || 'N/A'}: ${c.status || 'desconocido'} (ID: ${c.providerOrderId || 'N/A'})`).join('\n')
+    ? calls
+        .map((c: any, i: number) => {
+          const meta = [c.gameId, c.provider, c.playerId ? `ID ${c.playerId}` : null].filter(Boolean).join(' · ');
+          return `  #${i + 1} pkg ${c.packageId || 'N/A'}${meta ? ` [${escapeHtml(meta)}]` : ''}: ${c.status || 'desconocido'} (ID: ${c.providerOrderId || 'N/A'})`;
+        })
+        .join('\n')
     : '  Sin registros de llamada.';
 
   const lastError = order.dispatch?.lastError || (order as { dispatchError?: string }).dispatchError;
+  const cartSummary = formatCartItemsSummary(order, { mask: false });
 
   const text = [
     `🛡️ <b>Ficha de Orden (Panel Admin)</b>`,
@@ -596,6 +655,7 @@ function renderAdminOrderView(order: Order): {
     `<b>Cliente:</b> ${escapeHtml(customerName)}`,
     `<b>Contacto:</b> ${escapeHtml(customerContact)}`,
     `<b>Juego:</b> ${escapeHtml(order.gameName || 'N/A')} · <b>Producto:</b> ${escapeHtml(order.productName || 'N/A')}`,
+    cartSummary ? `<b>Ítems del carrito (${order.items!.length}):</b>\n${cartSummary}` : '',
     `<b>ID Jugador:</b> <code>${escapeHtml(order.playerId || 'N/A')}</code>${order.playerId2 ? ` (Zona: <code>${escapeHtml(order.playerId2)}</code>)` : ''}${order.playerNickname ? `\n<b>Nickname:</b> <code>${escapeHtml(order.playerNickname)}</code>` : ''}`,
     `<b>Monto:</b> ${totalBs ? `${totalBs.toLocaleString('es-VE')} Bs` : ''} ($${totalUsd.toFixed(2)})`,
     `<b>Pago:</b> Ref <code>${escapeHtml(reference)}</code> (${escapeHtml(paymentMethod)})`,
@@ -667,22 +727,36 @@ async function deliverVerifiedOrderResponse(
     const formattedBs = totalBs ? `${totalBs.toLocaleString('es-VE')} Bs` : '';
 
     // 1. Mensaje de confirmación al cliente (con Player ID enmascarado para no-admin)
+    const clientCartSummary = formatCartItemsSummary(order, { mask: !isAdmin });
+    const adminCartSummary = formatCartItemsSummary(order, { mask: false });
     const clientPlayerId = isAdmin ? (order.playerId || 'N/A') : maskPlayerId(order.playerId);
     const clientPlayerZone = order.playerId2
       ? (isAdmin ? order.playerId2 : maskPlayerId(order.playerId2))
       : '';
-    const clientText = [
-      `🎮 <b>Recarga Manual en Proceso</b>`,
-      ``,
-      `<b>Código de Orden:</b> <code>${escapeHtml(orderCode)}</code>`,
-      `<b>Juego:</b> ${escapeHtml(order.gameName || 'Recarga Manual')}`,
-      `<b>Producto:</b> ${escapeHtml(order.productName || 'Paquete')}`,
-      `<b>Datos de Cuenta / Jugador:</b> <code>${escapeHtml(clientPlayerId)}</code>${clientPlayerZone ? ` (Zona: <code>${escapeHtml(clientPlayerZone)}</code>)` : ''}`,
-      `<b>Monto Pagado:</b> ${formattedBs} (${totalUsd.toFixed(2)})`,
-      `<b>Estado:</b> 🕒 <b>Pago Verificado · En Espera de Entrega</b>`,
-      ``,
-      `✅ <i>¡Tu pago ya está confirmado! Hemos notificado automáticamente a nuestros asesores con los datos de tu orden para realizar la recarga manual. Te notificaremos por aquí apenas esté lista.</i>`,
-    ].join('\n');
+    const clientText = (clientCartSummary
+      ? [
+          `🎮 <b>Recarga Manual en Proceso (Carrito)</b>`,
+          ``,
+          `<b>Código de Orden:</b> <code>${escapeHtml(orderCode)}</code>`,
+          `<b>Ítems (${order.items!.length}):</b>\n${clientCartSummary}`,
+          `<b>Monto Pagado:</b> ${formattedBs} (${totalUsd.toFixed(2)})`,
+          `<b>Estado:</b> 🕒 <b>Pago Verificado · En Espera de Entrega</b>`,
+          ``,
+          `✅ <i>¡Tu pago ya está confirmado! Hemos notificado automáticamente a nuestros asesores con los datos de tus ítems pendientes. Te notificaremos por aquí apenas estén listos.</i>`,
+        ]
+      : [
+          `🎮 <b>Recarga Manual en Proceso</b>`,
+          ``,
+          `<b>Código de Orden:</b> <code>${escapeHtml(orderCode)}</code>`,
+          `<b>Juego:</b> ${escapeHtml(order.gameName || 'Recarga Manual')}`,
+          `<b>Producto:</b> ${escapeHtml(order.productName || 'Paquete')}`,
+          `<b>Datos de Cuenta / Jugador:</b> <code>${escapeHtml(clientPlayerId)}</code>${clientPlayerZone ? ` (Zona: <code>${escapeHtml(clientPlayerZone)}</code>)` : ''}`,
+          `<b>Monto Pagado:</b> ${formattedBs} (${totalUsd.toFixed(2)})`,
+          `<b>Estado:</b> 🕒 <b>Pago Verificado · En Espera de Entrega</b>`,
+          ``,
+          `✅ <i>¡Tu pago ya está confirmado! Hemos notificado automáticamente a nuestros asesores con los datos de tu orden para realizar la recarga manual. Te notificaremos por aquí apenas esté lista.</i>`,
+        ]
+    ).join('\n');
 
     await sendTelegramMessage(chatId, clientText, {
       reply_markup: {
@@ -716,11 +790,12 @@ async function deliverVerifiedOrderResponse(
         `🔗 <b>Chat Directo:</b> <a href="${chatUrl}">${escapeHtml(chatUrl)}</a>`,
         `📦 <b>Orden:</b> <code>${escapeHtml(orderCode)}</code> (Doc: <code>${escapeHtml(order.id)}</code>)`,
         `🎮 <b>Juego:</b> ${escapeHtml(order.gameName || 'N/A')} · <b>Producto:</b> ${escapeHtml(order.productName || 'N/A')}`,
+        adminCartSummary ? `<b>Ítems del carrito:</b>\n${adminCartSummary}` : '',
         `👤 <b>Datos Cuenta:</b> <code>${escapeHtml(order.playerId || 'N/A')}</code>${order.playerId2 ? ` (Zona: <code>${escapeHtml(order.playerId2)}</code>)` : ''}`,
         `💵 <b>Monto:</b> ${formattedBs} (${totalUsd.toFixed(2)})`,
         `🧾 <b>Referencia:</b> <code>${escapeHtml(reference)}</code> (${escapeHtml(paymentMethod)})`,
         `📌 <b>Estado:</b> ${escapeHtml(order.status)}`,
-      ].join('\n');
+      ].filter(Boolean).join('\n');
 
       const adminButtons: TelegramInlineButton[][] = [
         [{ text: '💬 Abrir Chat con Cliente', url: chatUrl }],

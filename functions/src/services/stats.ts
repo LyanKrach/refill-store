@@ -48,6 +48,74 @@ type StatEvent =
   | { type: 'order_refunded'; order: Order }
   | { type: 'user_created' };
 
+function buildBreakdownPatch(order: Order, sign: 1 | -1): {
+  byGame: Record<string, Record<string, unknown>>;
+  byProduct: Record<string, Record<string, unknown>>;
+} {
+  if (order.isCartOrder && Array.isArray(order.items) && order.items.length > 0) {
+    const gameAgg = new Map<string, { orders: number; revenueUsd: number; costUsd: number; profitUsd: number }>();
+    const prodAgg = new Map<string, { orders: number; revenueUsd: number; costUsd: number; profitUsd: number }>();
+
+    for (const item of order.items) {
+      if (item.status === 'refunded') continue;
+      const units = Math.max(1, Number(item.quantity ?? 1));
+      const rev = round(Number(item.totalUsd ?? 0), 2);
+      const cost = round(Number(item.costUsd ?? 0), 2);
+      const profit = round(Number(item.profitUsd ?? rev - cost), 2);
+
+      const gPrev = gameAgg.get(item.gameId) ?? { orders: 0, revenueUsd: 0, costUsd: 0, profitUsd: 0 };
+      gameAgg.set(item.gameId, {
+        orders: gPrev.orders + units,
+        revenueUsd: round(gPrev.revenueUsd + rev, 2),
+        costUsd: round(gPrev.costUsd + cost, 2),
+        profitUsd: round(gPrev.profitUsd + profit, 2),
+      });
+
+      const pPrev = prodAgg.get(item.productId) ?? { orders: 0, revenueUsd: 0, costUsd: 0, profitUsd: 0 };
+      prodAgg.set(item.productId, {
+        orders: pPrev.orders + units,
+        revenueUsd: round(pPrev.revenueUsd + rev, 2),
+        costUsd: round(pPrev.costUsd + cost, 2),
+        profitUsd: round(pPrev.profitUsd + profit, 2),
+      });
+    }
+
+    const byGame: Record<string, Record<string, unknown>> = {};
+    for (const [gid, agg] of gameAgg.entries()) {
+      byGame[gid] = {
+        orders: FieldValue.increment(sign * agg.orders),
+        revenueUsd: FieldValue.increment(sign * round(agg.revenueUsd, 2)),
+        costUsd: FieldValue.increment(sign * round(agg.costUsd, 2)),
+        profitUsd: FieldValue.increment(sign * round(agg.profitUsd, 2)),
+      };
+    }
+
+    const byProduct: Record<string, Record<string, unknown>> = {};
+    for (const [pid, agg] of prodAgg.entries()) {
+      byProduct[pid] = {
+        orders: FieldValue.increment(sign * agg.orders),
+        revenueUsd: FieldValue.increment(sign * round(agg.revenueUsd, 2)),
+        costUsd: FieldValue.increment(sign * round(agg.costUsd, 2)),
+        profitUsd: FieldValue.increment(sign * round(agg.profitUsd, 2)),
+      };
+    }
+
+    return { byGame, byProduct };
+  }
+
+  const { pricing, gameId, productId } = order;
+  const desglose = {
+    orders: FieldValue.increment(sign * 1),
+    revenueUsd: FieldValue.increment(sign * round(pricing.totalUsd, 2)),
+    costUsd: FieldValue.increment(sign * round(pricing.costUsd, 2)),
+    profitUsd: FieldValue.increment(sign * round(pricing.profitUsd, 2)),
+  };
+  return {
+    byGame: { [gameId]: desglose },
+    byProduct: { [productId]: desglose },
+  };
+}
+
 /** Aplica un evento al agregado del día. Nunca lanza. */
 export async function trackEvent(event: StatEvent): Promise<void> {
   const key = dayKey();
@@ -62,31 +130,18 @@ export async function trackEvent(event: StatEvent): Promise<void> {
         break;
 
       case 'order_completed': {
-        const { pricing, gameId, productId } = event.order;
+        const { pricing } = event.order;
         patch.completedOrders = FieldValue.increment(1);
         patch.revenueUsd = FieldValue.increment(round(pricing.totalUsd, 2));
         patch.revenueBs = FieldValue.increment(round(pricing.totalBs, 2));
         patch.costUsd = FieldValue.increment(round(pricing.costUsd, 2));
         patch.profitUsd = FieldValue.increment(round(pricing.profitUsd, 2));
 
-        // Los desgloses van como objetos ANIDADOS, no con la clave
-        // `byGame.free-fire.orders`. En `set()` una clave con puntos es un
-        // nombre de campo literal —sólo `update()` la interpreta como ruta—,
-        // así que la notación de puntos creaba campos sueltos y los mapas
-        // `byGame` y `byProduct` quedaban vacíos: de ahí que los gráficos de
-        // ingresos por juego y de productos más vendidos salieran sin datos.
-        // Con `merge: true` los mapas se fusionan clave a clave, así que esto
-        // no pisa lo acumulado por otros juegos ni productos del mismo día.
-        // Con el costo dentro, el panel puede mostrar la ganancia real de cada
-        // juego y de cada producto, no sólo cuánto facturó.
-        const desglose = {
-          orders: FieldValue.increment(1),
-          revenueUsd: FieldValue.increment(round(pricing.totalUsd, 2)),
-          costUsd: FieldValue.increment(round(pricing.costUsd, 2)),
-          profitUsd: FieldValue.increment(round(pricing.profitUsd, 2)),
-        };
-        patch.byGame = { [gameId]: desglose };
-        patch.byProduct = { [productId]: desglose };
+        // Los desgloses van como objetos ANIDADOS con `merge: true` para que
+        // los mapas `byGame` y `byProduct` se fusionen clave a clave.
+        const breakdown = buildBreakdownPatch(event.order, 1);
+        patch.byGame = breakdown.byGame;
+        patch.byProduct = breakdown.byProduct;
         break;
       }
 
@@ -99,20 +154,15 @@ export async function trackEvent(event: StatEvent): Promise<void> {
         break;
 
       case 'order_refunded': {
-        const { pricing, gameId, productId } = event.order;
+        const { pricing } = event.order;
         patch.revenueUsd = FieldValue.increment(-round(pricing.totalUsd, 2));
         patch.profitUsd = FieldValue.increment(-round(pricing.profitUsd, 2));
 
         // El desglose también tiene que descontar, o acaba sumando más que el
         // total del periodo y los porcentajes por juego salen inflados.
-        const desglose = {
-          orders: FieldValue.increment(-1),
-          revenueUsd: FieldValue.increment(-round(pricing.totalUsd, 2)),
-          costUsd: FieldValue.increment(-round(pricing.costUsd, 2)),
-          profitUsd: FieldValue.increment(-round(pricing.profitUsd, 2)),
-        };
-        patch.byGame = { [gameId]: desglose };
-        patch.byProduct = { [productId]: desglose };
+        const breakdown = buildBreakdownPatch(event.order, -1);
+        patch.byGame = breakdown.byGame;
+        patch.byProduct = breakdown.byProduct;
         break;
       }
 
