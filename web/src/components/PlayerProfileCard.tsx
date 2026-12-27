@@ -47,6 +47,28 @@ interface PlayerProfileCardProps {
   compact?: boolean;
 }
 
+function toRawGithubUrl(url: string): string | null {
+  const match = url.match(/^https:\/\/cdn\.jsdelivr\.net\/gh\/([^/]+)\/([^@/]+)@([^/]+)\/(.+)$/);
+  if (!match) return null;
+  const [, owner, repo, ref, filePath] = match;
+  return `https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${filePath}`;
+}
+
+function buildIconCandidates(primaryUrl?: string | null, fallbackUrl?: string | null): string[] {
+  const out: string[] = [];
+  const push = (val: string | null | undefined) => {
+    if (!val || typeof val !== 'string') return;
+    if (!out.includes(val)) out.push(val);
+  };
+  // `cdn.jsdelivr.net` puede responder 403/CORP same-origin por reto de Cloudflare;
+  // `raw.githubusercontent.com` sirve los mismos activos con `CORP: cross-origin`.
+  if (primaryUrl) push(toRawGithubUrl(primaryUrl));
+  push(primaryUrl);
+  if (fallbackUrl) push(toRawGithubUrl(fallbackUrl));
+  push(fallbackUrl);
+  return out;
+}
+
 function SafeIcon({
   primaryUrl,
   fallbackUrl,
@@ -60,11 +82,15 @@ function SafeIcon({
   className: string;
   fallbackText: string;
 }) {
-  const [src, setSrc] = useState<string | null>(primaryUrl || fallbackUrl || null);
+  const candidates = buildIconCandidates(primaryUrl, fallbackUrl);
+  const candidatesKey = candidates.join('|');
+  const [index, setIndex] = useState(0);
 
   useEffect(() => {
-    setSrc(primaryUrl || fallbackUrl || null);
-  }, [primaryUrl, fallbackUrl]);
+    setIndex(0);
+  }, [candidatesKey]);
+
+  const src = candidates[index] ?? null;
 
   if (!src) {
     return (
@@ -81,13 +107,10 @@ function SafeIcon({
       src={src}
       alt={alt}
       loading="lazy"
+      referrerPolicy="no-referrer"
       className={`${className} object-cover`}
       onError={() => {
-        if (src === primaryUrl && fallbackUrl) {
-          setSrc(fallbackUrl);
-        } else {
-          setSrc(null);
-        }
+        setIndex((prev) => prev + 1);
       }}
     />
   );
@@ -162,17 +185,17 @@ export const PlayerProfileCard: React.FC<PlayerProfileCardProps> = ({
 
   return (
     <div
-      className={`rounded-2xl border border-neon-red/35 bg-gradient-to-b from-base-800 via-base-900 to-base-900 ${compact ? 'p-2.5 sm:p-3.5' : 'p-3.5'} text-white shadow-[0_10px_28px_-14px_rgba(240,48,48,0.35)] ${className}`}
+      className={`rounded-2xl border border-neon-red/35 bg-gradient-to-b from-base-800 via-base-900 to-base-900 ${compact ? 'p-2.5 lg:p-3.5' : 'p-3.5'} text-white shadow-[0_10px_28px_-14px_rgba(240,48,48,0.35)] ${className}`}
     >
       {/* Cabecera: Avatar + Nombre + Nivel + Región + Editar */}
-      <div className={`flex items-center ${compact ? 'gap-2.5 sm:gap-3' : 'gap-3'}`}>
+      <div className={`flex items-center ${compact ? 'gap-2.5 lg:gap-3' : 'gap-3'}`}>
         <div className="relative shrink-0">
           <SafeIcon
             primaryUrl={profile.avatarUrl}
             fallbackUrl={profile.avatarFallbackUrl}
             alt={displayName}
             fallbackText={displayName.slice(0, 2).toUpperCase()}
-            className={`${compact ? 'h-10 w-10 sm:h-12 sm:w-12' : 'h-12 w-12'} rounded-xl border border-neon-red/40 bg-base-700`}
+            className={`${compact ? 'h-10 w-10 lg:h-12 lg:w-12' : 'h-12 w-12'} rounded-xl border border-neon-red/40 bg-base-700`}
           />
           <span
             title="Jugador verificado"
@@ -186,7 +209,7 @@ export const PlayerProfileCard: React.FC<PlayerProfileCardProps> = ({
           <p className="text-[10px] font-bold uppercase tracking-wider text-neon-crimson">
             Jugador verificado
           </p>
-          <p className={`truncate ${compact ? 'text-sm sm:text-base' : 'text-base'} font-extrabold leading-tight text-white`}>
+          <p className={`truncate ${compact ? 'text-sm lg:text-[1rem] lg:leading-tight' : 'text-[1rem]'} font-extrabold leading-tight text-white`}>
             {displayName}
           </p>
           <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-300">
@@ -217,7 +240,7 @@ export const PlayerProfileCard: React.FC<PlayerProfileCardProps> = ({
       </div>
 
       {/* Separador + Antigüedad */}
-      <div className={`${compact ? 'mt-2 pt-1.5 sm:mt-2.5 sm:pt-2' : 'mt-2.5 pt-2'} flex flex-wrap items-center justify-between gap-2 border-t border-base-600/80 text-[11px] text-slate-400`}>
+      <div className={`${compact ? 'mt-2 pt-1.5 lg:mt-2.5 lg:pt-2' : 'mt-2.5 pt-2'} flex flex-wrap items-center justify-between gap-2 border-t border-base-600/80 text-[11px] text-slate-400`}>
         <span>Verifica que sea tu cuenta</span>
         {profile.accountAgeLabel && (
           <span>
@@ -227,7 +250,7 @@ export const PlayerProfileCard: React.FC<PlayerProfileCardProps> = ({
       </div>
 
       {/* Chips (Clan, Prime, Rango, Likes) + Mascota */}
-      <div className={`${compact ? 'mt-2 gap-2 sm:mt-2.5 sm:gap-2.5' : 'mt-2.5 gap-2.5'} flex items-end justify-between`}>
+      <div className={`${compact ? 'mt-2 gap-2 lg:mt-2.5 lg:gap-2.5' : 'mt-2.5 gap-2.5'} flex items-end justify-between`}>
         <div className="min-w-0 flex-1 space-y-1.5">
           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
             {profile.clan?.name && (
@@ -283,7 +306,7 @@ export const PlayerProfileCard: React.FC<PlayerProfileCardProps> = ({
               fallbackUrl={profile.pet.fallbackUrl}
               alt="Mascota"
               fallbackText="PET"
-              className={`${compact ? 'h-10 w-10 sm:h-11 sm:w-11' : 'h-11 w-11'} rounded-lg border border-base-500 bg-base-800`}
+              className={`${compact ? 'h-10 w-10 lg:h-11 lg:w-11' : 'h-11 w-11'} rounded-lg border border-base-500 bg-base-800`}
             />
             {profile.pet.level != null && profile.pet.level > 0 && (
               <span className="mt-0.5 block rounded bg-neon-red/90 px-1 text-[9px] font-bold text-white">

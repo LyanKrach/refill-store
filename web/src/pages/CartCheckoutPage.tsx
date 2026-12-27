@@ -244,9 +244,9 @@ function CartGameCard({
   const primaryField = fields[0];
 
   return (
-    <section className="card space-y-2.5 p-3 sm:space-y-4 sm:p-4">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
+    <section className="card space-y-2.5 p-3 sm:space-y-4 sm:p-4 lg:p-5">
+      <div className="flex items-center justify-between gap-2 lg:border-b lg:border-base-600/80 lg:pb-3">
+        <div className="flex min-w-0 items-center gap-2 lg:gap-2.5">
           {group.gameImage && (
             <img
               src={group.gameImage}
@@ -255,12 +255,20 @@ function CartGameCard({
             />
           )}
           <div className="min-w-0">
-            <h2 className="truncate text-sm font-bold text-white sm:text-base">{group.gameName}</h2>
-            {group.items.length > 1 && (
-              <p className="text-[11px] text-slate-400">
-                {group.items.length} productos · 1 cuenta
-              </p>
-            )}
+            {/* Evitar `sm:text-base`: colisiona con `colors.base` (#07070c) en modo oscuro. */}
+            <h2 className="truncate text-sm font-bold text-white lg:text-[1rem] lg:leading-6">
+              {group.gameName}
+            </h2>
+            <p
+              className={cn(
+                'text-[11px] text-slate-400 lg:text-xs',
+                group.items.length <= 1 && 'hidden lg:block'
+              )}
+            >
+              {group.items.length} {group.items.length === 1 ? 'producto' : 'productos'} ·{' '}
+              <span className="lg:hidden">1 cuenta</span>
+              <span className="hidden lg:inline">1 cuenta compartida</span>
+            </p>
           </div>
         </div>
         <Link
@@ -398,55 +406,63 @@ function CartGameCard({
         />
       )}
 
-      {/* Paquetes del juego (máximo 2 líneas por ítem, sin borde anidado) */}
-      <ul className="divide-y divide-white/5 border-t border-white/5">
+      {/* Paquetes del juego (móvil: máx. 2 líneas sin borde anidado; escritorio: tarjeta limpia espaciosa) */}
+      <ul className="divide-y divide-white/5 border-t border-white/5 lg:divide-base-600/70 lg:rounded-xl lg:border lg:border-base-600 lg:bg-base-900/40">
         {group.items.map((item) => {
           const isUnique = item.maxQuantity === 1;
           const lineUsd = item.unitPriceUsd * item.quantity;
           return (
-            <li key={item.productId} className="space-y-1.5 pt-2.5 first:pt-2.5 sm:pt-3">
-              {/* Línea 1: Nombre + badge compacto */}
-              <div className="flex items-center gap-1.5">
-                <p className="min-w-0 flex-1 truncate text-sm font-semibold text-white">
-                  {item.productName}
-                </p>
-                <span
-                  className={cn(
-                    'shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold',
-                    item.fulfillmentType === 'manual'
-                      ? 'border-amber-500/30 bg-amber-500/15 text-amber-300'
-                      : 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
-                  )}
-                >
-                  {item.fulfillmentType === 'manual' ? 'Manual' : 'Auto'}
-                </span>
-                {isUnique && (
-                  <span className="shrink-0 rounded-full border border-base-500 bg-base-700 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300">
-                    Máx. 1
+            <li
+              key={item.productId}
+              className="space-y-1.5 pt-2.5 first:pt-2.5 sm:pt-3 lg:flex lg:flex-wrap lg:items-center lg:justify-between lg:gap-3 lg:space-y-0 lg:p-3.5 lg:first:pt-3.5"
+            >
+              {/* Línea 1 (móvil) / columna izquierda (escritorio): Nombre + badges */}
+              <div className="min-w-0 lg:flex-1">
+                <div className="flex items-center gap-1.5">
+                  <p className="min-w-0 flex-1 truncate text-sm font-semibold text-white lg:flex-none">
+                    {item.productName}
+                  </p>
+                  <span
+                    className={cn(
+                      'shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold',
+                      item.fulfillmentType === 'manual'
+                        ? 'border-amber-500/30 bg-amber-500/15 text-amber-300'
+                        : 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
+                    )}
+                  >
+                    {item.fulfillmentType === 'manual' ? 'Manual' : 'Auto'}
                   </span>
-                )}
+                  {isUnique && (
+                    <span className="shrink-0 rounded-full border border-base-500 bg-base-700 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300">
+                      Máx. 1
+                    </span>
+                  )}
+                </div>
+                <p className="mt-0.5 hidden text-xs tabular text-slate-400 lg:block">
+                  {formatUsd(item.unitPriceUsd)} c/u · {formatBs(toBs(lineUsd))}
+                </p>
               </div>
 
-              {/* Línea 2: Precio USD · Bs + selector cantidad + eliminar */}
-              <div className="flex items-center justify-between gap-2">
-                <p className="min-w-0 truncate whitespace-nowrap text-xs tabular text-slate-300">
+              {/* Línea 2 (móvil) / columna derecha (escritorio): precio + cantidad + eliminar */}
+              <div className="flex items-center justify-between gap-2 lg:justify-end">
+                <p className="min-w-0 truncate whitespace-nowrap text-xs tabular text-slate-300 lg:hidden">
                   <span className="font-bold text-white">{formatUsd(lineUsd)}</span>
                   <span className="mx-1 text-slate-500">·</span>
                   <span className="text-slate-400">{formatBs(toBs(lineUsd))}</span>
                 </p>
 
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <div className="flex items-center gap-0.5 rounded-xl border border-base-600 bg-base-900 p-0.5">
+                <div className="flex shrink-0 items-center gap-1.5 lg:gap-2">
+                  <div className="flex items-center gap-0.5 rounded-xl border border-base-600 bg-base-900 p-0.5 lg:gap-1 lg:bg-base-800">
                     <button
                       type="button"
                       onClick={() => onUpdateQty(item.productId, item.quantity - 1)}
                       disabled={item.quantity <= 1}
-                      className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-base-700 disabled:opacity-30"
+                      className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-base-700 disabled:opacity-30 lg:h-7 lg:w-7"
                       aria-label={`Quitar una unidad de ${item.productName}`}
                     >
                       <Minus className="h-3.5 w-3.5" aria-hidden />
                     </button>
-                    <span className="w-5 text-center text-xs font-bold tabular text-white">
+                    <span className="w-5 text-center text-xs font-bold tabular text-white lg:w-6">
                       {item.quantity}
                     </span>
                     <button
@@ -454,17 +470,21 @@ function CartGameCard({
                       onClick={() => onUpdateQty(item.productId, item.quantity + 1)}
                       disabled={item.quantity >= item.maxQuantity}
                       title={isUnique ? 'Máx. 1 unidad por orden' : undefined}
-                      className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-base-700 disabled:opacity-30"
+                      className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-base-700 disabled:opacity-30 lg:h-7 lg:w-7"
                       aria-label={`Añadir una unidad de ${item.productName}`}
                     >
                       <Plus className="h-3.5 w-3.5" aria-hidden />
                     </button>
                   </div>
 
+                  <span className="hidden min-w-[60px] text-right text-sm font-bold tabular text-white lg:inline">
+                    {formatUsd(lineUsd)}
+                  </span>
+
                   <button
                     type="button"
                     onClick={() => onRemove(item.productId)}
-                    className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 transition hover:bg-red-500/10 hover:text-red-300"
+                    className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 transition hover:bg-red-500/10 hover:text-red-300 lg:h-8 lg:w-8"
                     aria-label={`Eliminar ${item.productName}`}
                   >
                     <Trash2 className="h-4 w-4" aria-hidden />
@@ -849,20 +869,24 @@ export function CartCheckoutPage() {
         : formatBs(effectiveBs);
 
   return (
-    <div className="mx-auto max-w-5xl px-3 py-3 pb-24 sm:px-4 sm:py-5 lg:pb-12">
+    <div className="mx-auto max-w-5xl px-3 py-3 pb-24 sm:px-4 sm:py-5 lg:py-6 lg:pb-16">
       {/* Encabezado compacto en 1 sola fila */}
-      <div className="mb-3 flex items-center justify-between gap-2 sm:mb-4">
-        <div className="flex min-w-0 items-center gap-2.5">
+      <div className="mb-3 flex items-center justify-between gap-2 sm:mb-4 lg:mb-5">
+        <div className="flex min-w-0 items-center gap-2.5 lg:gap-3">
           <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-neon-red/15 text-neon-red sm:h-10 sm:w-10">
             <ShoppingCart className="h-4.5 w-4.5 sm:h-5 sm:w-5" aria-hidden />
           </span>
           <div className="min-w-0">
-            <h1 className="truncate text-base font-bold leading-tight text-white sm:text-xl">
+            <h1 className="truncate text-[1rem] font-bold leading-tight text-white sm:text-xl">
               Checkout del carrito
             </h1>
-            <p className="text-xs text-slate-400">
-              {cart.totalUnits} {cart.totalUnits === 1 ? 'ítem' : 'ítems'} · {groups.length}{' '}
-              {groups.length === 1 ? 'juego' : 'juegos'}
+            <p className="text-xs text-slate-400 lg:text-sm">
+              {cart.totalUnits}{' '}
+              <span className="lg:hidden">{cart.totalUnits === 1 ? 'ítem' : 'ítems'}</span>
+              <span className="hidden lg:inline">
+                {cart.totalUnits === 1 ? 'unidad' : 'unidades'}
+              </span>{' '}
+              · {groups.length} {groups.length === 1 ? 'juego' : 'juegos'}
             </p>
           </div>
         </div>
@@ -870,11 +894,11 @@ export function CartCheckoutPage() {
           type="button"
           variant="ghost"
           size="sm"
-          className="h-9 shrink-0 px-2.5 text-xs text-slate-300 hover:text-red-300"
-          leftIcon={<Trash2 className="h-3.5 w-3.5" aria-hidden />}
+          className="h-9 shrink-0 px-2.5 text-xs text-slate-300 hover:text-red-300 lg:px-3 lg:text-sm"
+          leftIcon={<Trash2 className="h-3.5 w-3.5 lg:h-4 lg:w-4" aria-hidden />}
           onClick={cart.clearCart}
         >
-          Vaciar
+          Vaciar<span className="hidden lg:inline"> carrito</span>
         </Button>
       </div>
 
@@ -905,16 +929,19 @@ export function CartCheckoutPage() {
         </div>
 
         {/* Resumen y pago */}
-        <aside className="card space-y-3 p-3 sm:space-y-4 sm:p-4 lg:sticky lg:top-20">
-          <h2 className="text-sm font-bold text-white sm:text-base">Resumen de pago</h2>
+        <aside className="card space-y-3 p-3 sm:space-y-4 sm:p-4 lg:sticky lg:top-20 lg:p-5">
+          {/* Evitar `sm:text-base`: colisiona con `colors.base` (#07070c) en modo oscuro. */}
+          <h2 className="text-sm font-bold text-white lg:text-[1rem] lg:leading-6">
+            Resumen de pago
+          </h2>
 
-          {/* Acordeón de opcionales: cupón, creador y nota */}
-          <div className="rounded-xl border border-base-600 bg-base-900/50">
+          {/* Acordeón en móvil (< lg); siempre desplegado en escritorio (lg+) como en ba65bf1 */}
+          <div className="rounded-xl border border-base-600 bg-base-900/50 lg:rounded-none lg:border-0 lg:bg-transparent">
             <button
               type="button"
               onClick={() => setExtrasOpen((prev) => !prev)}
               aria-expanded={showExtras}
-              className="flex min-h-[42px] w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-semibold text-slate-300 transition hover:text-white"
+              className="flex min-h-[42px] w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-semibold text-slate-300 transition hover:text-white lg:hidden"
             >
               <span className="flex items-center gap-1.5 truncate">
                 <Tag className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden />
@@ -923,75 +950,81 @@ export function CartCheckoutPage() {
                   : 'Cupón, creador o nota (opcional)'}
               </span>
               <ChevronDown
-                className={cn('h-4 w-4 shrink-0 text-slate-400 transition-transform', showExtras && 'rotate-180')}
+                className={cn(
+                  'h-4 w-4 shrink-0 text-slate-400 transition-transform',
+                  showExtras && 'rotate-180'
+                )}
                 aria-hidden
               />
             </button>
 
-            {showExtras && (
-              <div className="space-y-2.5 border-t border-base-600/80 p-3">
-                {config?.features.couponsEnabled !== false && (
-                  <div className="space-y-1">
-                    <div className="flex items-end gap-2">
-                      <div className="min-w-0 flex-1">
-                        <Input
-                          label="Cupón de descuento"
-                          placeholder="EJ: FREEFIRE10"
-                          value={couponInput}
-                          onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
-                          leftIcon={<Tag className="h-4 w-4" aria-hidden />}
-                        />
-                      </div>
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        className="h-11 shrink-0 px-3"
-                        onClick={() => setAppliedCoupon(couponInput.trim().toUpperCase())}
-                        loading={cartPreview.isPending}
-                      >
-                        Aplicar
-                      </Button>
+            <div
+              className={cn(
+                'space-y-2.5 border-t border-base-600/80 p-3 lg:block lg:space-y-4 lg:border-t-0 lg:p-0',
+                !showExtras && 'hidden lg:block'
+              )}
+            >
+              {config?.features.couponsEnabled !== false && (
+                <div className="space-y-1">
+                  <div className="flex items-end gap-2">
+                    <div className="min-w-0 flex-1">
+                      <Input
+                        label="Cupón de descuento"
+                        placeholder="EJ: FREEFIRE10"
+                        value={couponInput}
+                        onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                        leftIcon={<Tag className="h-4 w-4" aria-hidden />}
+                      />
                     </div>
-                    {preview?.couponCode && (
-                      <p className="flex items-center gap-1.5 text-xs text-emerald-300">
-                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                        <span>
-                          <strong>{preview.couponCode}</strong> aplicado
-                          {eligibleCouponGameLabel ? ` solo a: ${eligibleCouponGameLabel}` : ''}.
-                        </span>
-                      </p>
-                    )}
-                    {preview?.couponError && (
-                      <p className="text-xs text-red-400">{preview.couponError}</p>
-                    )}
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      className="h-11 shrink-0 px-3"
+                      onClick={() => setAppliedCoupon(couponInput.trim().toUpperCase())}
+                      loading={cartPreview.isPending}
+                    >
+                      Aplicar
+                    </Button>
                   </div>
-                )}
+                  {preview?.couponCode && (
+                    <p className="flex items-center gap-1.5 text-xs text-emerald-300">
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                      <span>
+                        <strong>{preview.couponCode}</strong> aplicado
+                        {eligibleCouponGameLabel ? ` solo a: ${eligibleCouponGameLabel}` : ''}.
+                      </span>
+                    </p>
+                  )}
+                  {preview?.couponError && (
+                    <p className="text-xs text-red-400">{preview.couponError}</p>
+                  )}
+                </div>
+              )}
 
-                {config?.features.creatorsEnabled && (
-                  <Input
-                    label="Código de creador"
-                    placeholder="Ej: REFILLPRO"
-                    value={creatorCode}
-                    onChange={(e) => setCreatorCode(e.target.value.toUpperCase())}
-                    error={preview?.creatorError ?? undefined}
-                  />
-                )}
-
+              {config?.features.creatorsEnabled && (
                 <Input
-                  label="Nota opcional"
-                  placeholder="Comentario para tu orden"
-                  value={customerNote}
-                  onChange={(e) => setCustomerNote(e.target.value)}
-                  maxLength={300}
+                  label="Código de creador (opcional)"
+                  placeholder="Ej: REFILLPRO"
+                  value={creatorCode}
+                  onChange={(e) => setCreatorCode(e.target.value.toUpperCase())}
+                  error={preview?.creatorError ?? undefined}
                 />
-              </div>
-            )}
+              )}
+
+              <Input
+                label="Nota opcional"
+                placeholder="Comentario para tu orden"
+                value={customerNote}
+                onChange={(e) => setCustomerNote(e.target.value)}
+                maxLength={300}
+              />
+            </div>
           </div>
 
-          {/* RefillCoins en 1 fila compacta */}
+          {/* RefillCoins: compacto en móvil (< lg), normal en escritorio (lg+) */}
           {user && (
             <WalletMixControl
-              compact
+              compactMobileOnly
               walletEnabled={wallet.data?.enabled ?? false}
               walletBalanceUsd={wallet.data?.balanceUsd ?? 0}
               orderTotalUsd={effectiveTotalUsd}
@@ -1101,7 +1134,7 @@ export function CartCheckoutPage() {
             )}
           </div>
 
-          <p className="text-[11px] leading-snug text-slate-400">
+          <p className="text-[11px] leading-snug text-slate-400 lg:rounded-xl lg:border lg:border-base-600 lg:bg-base-900/60 lg:px-3 lg:py-2.5 lg:leading-relaxed">
             ¿Recargas a varios IDs del mismo juego? Paga el total en un solo Pago Móvil y el vuelto
             queda en tus RefillCoins para la siguiente cuenta.
           </p>
@@ -1113,7 +1146,7 @@ export function CartCheckoutPage() {
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-3">
           <div className="min-w-0">
             <p className="text-[10px] font-medium uppercase tracking-wide text-slate-400">Total</p>
-            <p className="truncate whitespace-nowrap text-base font-extrabold leading-tight tabular text-white">
+            <p className="truncate whitespace-nowrap text-[1rem] font-extrabold leading-tight tabular text-white">
               {primaryTotalLabel}
             </p>
             <p className="truncate whitespace-nowrap text-[11px] tabular text-slate-400">

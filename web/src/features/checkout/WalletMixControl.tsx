@@ -16,6 +16,8 @@ interface WalletMixControlProps {
   amountDueUsd?: number | null;
   disabled?: boolean;
   compact?: boolean;
+  /** Aplica compactación solo en `< lg` y restaura el tamaño normal en escritorio (`lg+`). */
+  compactMobileOnly?: boolean;
   className?: string;
 }
 
@@ -39,6 +41,7 @@ export function WalletMixControl({
   amountDueUsd,
   disabled = false,
   compact = false,
+  compactMobileOnly = false,
   className,
 }: WalletMixControlProps) {
   const inputId = useId();
@@ -136,44 +139,75 @@ export function WalletMixControl({
     onWalletAmountUsdChange(maxUsable);
   };
 
+  const mobileCompact = compact || compactMobileOnly;
   return (
     <div
       className={cn(
-        compact ? 'rounded-xl border p-2.5 transition-colors' : 'rounded-2xl border p-4 transition-colors',
+        compactMobileOnly
+          ? 'rounded-xl border p-2.5 transition-colors lg:rounded-2xl lg:p-4'
+          : compact
+            ? 'rounded-xl border p-2.5 transition-colors'
+            : 'rounded-2xl border p-4 transition-colors',
         useWallet
           ? 'border-amber-500/40 bg-amber-500/5'
           : 'border-base-600 bg-base-800/70',
         className
       )}
     >
-      <div className="flex items-center justify-between gap-2.5">
-        <div className="flex min-w-0 items-center gap-2">
+      <div className={cn('flex items-center justify-between', compactMobileOnly ? 'gap-2.5 lg:gap-3' : 'gap-2.5')}>
+        <div className={cn('flex min-w-0 items-center', compactMobileOnly ? 'gap-2 lg:gap-2.5' : 'gap-2')}>
           <span
             className={cn(
               'flex shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400',
-              compact ? 'h-7 w-7' : 'h-8 w-8'
+              compactMobileOnly ? 'h-7 w-7 lg:h-8 lg:w-8' : compact ? 'h-7 w-7' : 'h-8 w-8'
             )}
           >
-            <Coins className={compact ? 'h-3.5 w-3.5' : 'h-4 w-4'} aria-hidden />
+            <Coins className={compactMobileOnly ? 'h-3.5 w-3.5 lg:h-4 lg:w-4' : compact ? 'h-3.5 w-3.5' : 'h-4 w-4'} aria-hidden />
           </span>
           <div className="min-w-0">
-            <p className={cn('truncate font-semibold text-white', compact ? 'text-xs' : 'text-sm')}>
-              {compact
-                ? `Usar RefillCoins · ${formatRefillCoins(walletBalanceUsd)}`
-                : `Usar mis RefillCoins disponibles (${formatRefillCoins(walletBalanceUsd)})`}
+            <p className={cn('truncate font-semibold text-white', compactMobileOnly ? 'text-xs lg:text-sm' : compact ? 'text-xs' : 'text-sm')}>
+              {compactMobileOnly ? (
+                <>
+                  <span className="lg:hidden">{`Usar RefillCoins · ${formatRefillCoins(walletBalanceUsd)}`}</span>
+                  <span className="hidden lg:inline">{`Usar mis RefillCoins disponibles (${formatRefillCoins(walletBalanceUsd)})`}</span>
+                </>
+              ) : compact ? (
+                `Usar RefillCoins · ${formatRefillCoins(walletBalanceUsd)}`
+              ) : (
+                `Usar mis RefillCoins disponibles (${formatRefillCoins(walletBalanceUsd)})`
+              )}
             </p>
-            <p className={cn('truncate text-slate-400', compact ? 'text-[11px]' : 'text-xs')}>
-              {compact
-                ? useWallet
+            <p className={cn('truncate text-slate-400', compactMobileOnly ? 'text-[11px] lg:text-xs' : compact ? 'text-[11px]' : 'text-xs')}>
+              {compactMobileOnly ? (
+                <>
+                  <span className="lg:hidden">
+                    {useWallet
+                      ? coversAll
+                        ? 'Cubre el 100 % al instante.'
+                        : `Aplicando hasta ${formatUsd(maxUsable)}`
+                      : `Hasta ${formatUsd(maxUsable)}`}
+                  </span>
+                  <span className="hidden lg:inline">
+                    {useWallet
+                      ? coversAll
+                        ? 'Se descuenta todo de tu saldo al instante.'
+                        : 'Paga una parte con tu saldo y el resto por banco o Binance.'
+                      : `Puedes aplicar hasta ${formatUsd(maxUsable)} a esta orden.`}
+                  </span>
+                </>
+              ) : mobileCompact ? (
+                useWallet
                   ? coversAll
                     ? 'Cubre el 100 % al instante.'
                     : `Aplicando hasta ${formatUsd(maxUsable)}`
                   : `Hasta ${formatUsd(maxUsable)}`
-                : useWallet
-                  ? coversAll
-                    ? 'Se descuenta todo de tu saldo al instante.'
-                    : 'Paga una parte con tu saldo y el resto por banco o Binance.'
-                  : `Puedes aplicar hasta ${formatUsd(maxUsable)} a esta orden.`}
+              ) : useWallet ? (
+                coversAll
+                  ? 'Se descuenta todo de tu saldo al instante.'
+                  : 'Paga una parte con tu saldo y el resto por banco o Binance.'
+              ) : (
+                `Puedes aplicar hasta ${formatUsd(maxUsable)} a esta orden.`
+              )}
             </p>
           </div>
         </div>
