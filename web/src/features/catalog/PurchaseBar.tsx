@@ -5,11 +5,13 @@
  * cuando ya hay un paquete seleccionado, así no roba espacio en la primera
  * pantalla, que es la más importante en móvil.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowRight, Loader2, Minus, Plus, ShoppingCart } from 'lucide-react';
 import { formatBs, formatUsd } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { useVirtualKeyboardOpen } from '@/hooks/useVirtualKeyboardOpen';
+import { setPurchaseBarState } from '@/features/catalog/purchaseBarState';
 import type { PublicProduct } from '@/types/models';
 
 interface PurchaseBarProps {
@@ -23,6 +25,8 @@ interface PurchaseBarProps {
   onContinue: () => void;
   onAddToCart?: () => void;
   loading: boolean;
+  /** Indica si hay un preview de precio en curso sin ocultar la barra. */
+  updatingPrice?: boolean;
   disabled: boolean;
   disabledReason?: string;
   /**
@@ -44,6 +48,7 @@ export function PurchaseBar({
   onContinue,
   onAddToCart,
   loading,
+  updatingPrice = false,
   disabled,
   disabledReason,
   maxQuantity = MAX_QUANTITY,
@@ -51,46 +56,45 @@ export function PurchaseBar({
   const limit = Math.max(1, Math.min(MAX_QUANTITY, maxQuantity));
   const fallbackBs = product ? product.priceBs * quantity : 0;
   const fallbackUsd = product ? product.priceUsd * quantity : 0;
-  const [isTyping, setIsTyping] = useState(false);
+  const barRef = useRef<HTMLDivElement | null>(null);
+  const isKeyboardOpen = useVirtualKeyboardOpen();
+  const hasProduct = Boolean(product);
 
   useEffect(() => {
-    let blurTimer: number | null = null;
-    const isInputEl = (el: EventTarget | null) => {
-      if (!(el instanceof HTMLElement)) return false;
-      return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA';
+    if (!hasProduct || isKeyboardOpen) {
+      setPurchaseBarState(false);
+      return;
+    }
+
+    const measure = () => {
+      const el = barRef.current;
+      const height = el && el.offsetHeight > 0 ? el.offsetHeight : undefined;
+      setPurchaseBarState(true, height);
     };
 
-    const handleFocusIn = (event: FocusEvent) => {
-      if (blurTimer !== null) {
-        window.clearTimeout(blurTimer);
-        blurTimer = null;
-      }
-      if (isInputEl(event.target)) {
-        setIsTyping(true);
-      }
-    };
+    measure();
+    const raf = window.requestAnimationFrame(measure);
+    const el = barRef.current;
+    const observer =
+      el && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    if (el && observer) {
+      observer.observe(el);
+    }
+    window.addEventListener('resize', measure);
 
-    const handleFocusOut = () => {
-      if (blurTimer !== null) window.clearTimeout(blurTimer);
-      blurTimer = window.setTimeout(() => {
-        const active = document.activeElement;
-        setIsTyping(isInputEl(active));
-      }, 120);
-    };
-
-    document.addEventListener('focusin', handleFocusIn);
-    document.addEventListener('focusout', handleFocusOut);
     return () => {
-      if (blurTimer !== null) window.clearTimeout(blurTimer);
-      document.removeEventListener('focusin', handleFocusIn);
-      document.removeEventListener('focusout', handleFocusOut);
+      window.cancelAnimationFrame(raf);
+      observer?.disconnect();
+      window.removeEventListener('resize', measure);
+      setPurchaseBarState(false);
     };
-  }, []);
+  }, [hasProduct, isKeyboardOpen]);
 
   return (
     <AnimatePresence>
       {product && (
         <motion.div
+          ref={barRef}
           initial={{ y: 100, opacity: 0 }}
           animate={{ y: 0, opacity: 1 }}
           exit={{ y: 100, opacity: 0 }}
@@ -98,7 +102,7 @@ export function PurchaseBar({
           data-tour="purchase-bar"
           className={cn(
             'fixed inset-x-0 bottom-0 z-40 border-t border-base-600 bg-base-900/95 backdrop-blur-lg',
-            isTyping && 'max-md:hidden'
+            isKeyboardOpen && 'max-md:hidden'
           )}
         >
           {/* pb extra en móvil para no quedar debajo de la navegación inferior */}
@@ -120,6 +124,12 @@ export function PurchaseBar({
                       <span className="font-semibold text-emerald-400">
                         −{formatUsd(discountUsd)}
                       </span>
+                    )}
+                    {updatingPrice && (
+                      <Loader2
+                        className="h-3 w-3 shrink-0 animate-spin text-slate-400"
+                        aria-label="Actualizando precio"
+                      />
                     )}
                   </p>
                 </div>

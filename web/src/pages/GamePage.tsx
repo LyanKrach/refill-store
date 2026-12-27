@@ -30,6 +30,7 @@ import { usePricePreview } from '@/hooks/useOrders';
 import { useSavedPlayerIds, useWallet } from '@/hooks/useAccount';
 import { WalletMixControl } from '@/features/checkout/WalletMixControl';
 import { useDocumentTitle } from '@/hooks/useMisc';
+import { recheckVirtualKeyboard } from '@/hooks/useVirtualKeyboardOpen';
 import { useAuth } from '@/providers/AuthProvider';
 import { useCart } from '@/providers/CartProvider';
 import { useConfig } from '@/providers/ConfigProvider';
@@ -146,6 +147,16 @@ export function GamePage() {
   const [codesOpen, setCodesOpen] = useState(false);
   const [changeIdOpen, setChangeIdOpen] = useState(false);
   const [preview, setPreview] = useState<PricePreview | null>(null);
+  const [verifyingCoupon, setVerifyingCoupon] = useState(false);
+  const [verifyingCreator, setVerifyingCreator] = useState(false);
+  const couponInputRef = useRef<HTMLInputElement | null>(null);
+  const creatorInputRef = useRef<HTMLInputElement | null>(null);
+  const previewTimerRef = useRef<number | null>(null);
+  const previewRequestSeqRef = useRef(0);
+  const lastPreviewCodesRef = useRef<{ coupon: string | null; creator: string | null }>({
+    coupon: null,
+    creator: readCreatorCode().trim() || null,
+  });
   const [useWalletChecked, setUseWalletChecked] = useState(false);
   const [walletAmountUsd, setWalletAmountUsd] = useState<number | undefined>(undefined);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -450,6 +461,13 @@ export function GamePage() {
     if (gameId === game?.id) return;
     setSearchParams({}, { replace: true });
     setQuantity(1);
+    if (previewTimerRef.current !== null) {
+      window.clearTimeout(previewTimerRef.current);
+      previewTimerRef.current = null;
+    }
+    previewRequestSeqRef.current += 1;
+    setVerifyingCoupon(false);
+    setVerifyingCreator(false);
     setPreview(null);
     setTab('auto');
     setPlayerValues({});
@@ -493,32 +511,117 @@ export function GamePage() {
     setQuantity(1);
   };
 
+  const blurCodeInput = (source: 'coupon' | 'creator', onlyIfTarget = false) => {
+    const target = source === 'coupon' ? couponInputRef.current : creatorInputRef.current;
+    const active = document.activeElement;
+    if (target && active === target) {
+      target.blur();
+    } else if (
+      !onlyIfTarget &&
+      active instanceof HTMLElement &&
+      (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')
+    ) {
+      active.blur();
+    }
+    recheckVirtualKeyboard();
+  };
+
+  const runPricePreview = (source: 'coupon' | 'creator' | 'auto') => {
+    if (!user || !selected) return;
+
+    if (previewTimerRef.current !== null) {
+      window.clearTimeout(previewTimerRef.current);
+      previewTimerRef.current = null;
+    }
+
+    const normalizedCoupon = couponCode.trim() || null;
+    const normalizedCreator = creatorCode.trim() || null;
+    const couponChanged = normalizedCoupon !== lastPreviewCodesRef.current.coupon;
+    const creatorChanged = normalizedCreator !== lastPreviewCodesRef.current.creator;
+    lastPreviewCodesRef.current = { coupon: normalizedCoupon, creator: normalizedCreator };
+
+    if (source === 'coupon') {
+      setVerifyingCoupon(Boolean(normalizedCoupon));
+      setVerifyingCreator(false);
+    } else if (source === 'creator') {
+      setVerifyingCreator(Boolean(normalizedCreator));
+      setVerifyingCoupon(false);
+    } else if (couponChanged && !creatorChanged) {
+      setVerifyingCoupon(Boolean(normalizedCoupon));
+      setVerifyingCreator(false);
+    } else if (creatorChanged && !couponChanged) {
+      setVerifyingCreator(Boolean(normalizedCreator));
+      setVerifyingCoupon(false);
+    } else if (couponChanged && creatorChanged) {
+      setVerifyingCoupon(Boolean(normalizedCoupon));
+      setVerifyingCreator(Boolean(normalizedCreator));
+    } else {
+      setVerifyingCoupon(false);
+      setVerifyingCreator(false);
+    }
+
+    const reqId = ++previewRequestSeqRef.current;
+    pricePreview.mutate(
+      {
+        productId: selected.id,
+        quantity,
+        couponCode: normalizedCoupon,
+        creatorCode: normalizedCreator,
+        // Sólo cuando el ID está completo: así el cupón se valida contra esa
+        // cuenta del juego antes de llegar al pago.
+        playerId: idIsValid && primaryField ? (playerValues[primaryField.key] ?? null) : null,
+        useWallet: useWalletChecked,
+        ...(useWalletChecked && walletAmountUsd !== undefined ? { walletAmountUsd } : {}),
+      },
+      {
+        onSuccess: (data) => {
+          if (reqId !== previewRequestSeqRef.current) return;
+          setPreview(data);
+        },
+        onSettled: () => {
+          if (reqId !== previewRequestSeqRef.current) return;
+          setVerifyingCoupon(false);
+          setVerifyingCreator(false);
+          if (source === 'coupon' || source === 'creator') {
+            blurCodeInput(source, true);
+          }
+        },
+      }
+    );
+  };
+
+  const handleApplyCode = (source: 'coupon' | 'creator') => {
+    blurCodeInput(source);
+    if (!user || !selected) return;
+    runPricePreview(source);
+  };
+
   // El total real lo calcula el servidor: es el único que conoce el nivel del
   // usuario y puede validar el cupón.
   useEffect(() => {
     if (!user || !selected) {
+      if (previewTimerRef.current !== null) {
+        window.clearTimeout(previewTimerRef.current);
+        previewTimerRef.current = null;
+      }
+      previewRequestSeqRef.current += 1;
+      setVerifyingCoupon(false);
+      setVerifyingCreator(false);
       setPreview(null);
       return undefined;
     }
 
-    const timeout = setTimeout(() => {
-      pricePreview.mutate(
-        {
-          productId: selected.id,
-          quantity,
-          couponCode: couponCode.trim() || null,
-          creatorCode: creatorCode.trim() || null,
-          // Sólo cuando el ID está completo: así el cupón se valida contra esa
-          // cuenta del juego antes de llegar al pago.
-          playerId: idIsValid && primaryField ? (playerValues[primaryField.key] ?? null) : null,
-          useWallet: useWalletChecked,
-          ...(useWalletChecked && walletAmountUsd !== undefined ? { walletAmountUsd } : {}),
-        },
-        { onSuccess: setPreview }
-      );
+    previewTimerRef.current = window.setTimeout(() => {
+      previewTimerRef.current = null;
+      runPricePreview('auto');
     }, 350);
 
-    return () => clearTimeout(timeout);
+    return () => {
+      if (previewTimerRef.current !== null) {
+        window.clearTimeout(previewTimerRef.current);
+        previewTimerRef.current = null;
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user, selected?.id, quantity, couponCode, creatorCode, idIsValid, playerValues, useWalletChecked, walletAmountUsd]);
 
@@ -1499,10 +1602,17 @@ export function GamePage() {
                     <div className="mt-4 w-full rounded-2xl border border-base-600 bg-base-900/50 p-4">
                       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                         <Input
+                          ref={couponInputRef}
                           label="Código de descuento"
                           placeholder="Ingresa tu cupón"
                           value={couponCode}
                           onChange={(event) => setCouponCode(event.target.value.toUpperCase().slice(0, 24))}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter' && couponCode.trim()) {
+                              event.preventDefault();
+                              handleApplyCode('coupon');
+                            }
+                          }}
                           leftIcon={<Tag className="h-4 w-4" aria-hidden />}
                           className="uppercase"
                           error={preview?.couponError ?? null}
@@ -1510,11 +1620,12 @@ export function GamePage() {
                             <Button
                               type="button"
                               size="sm"
-                              variant={preview?.couponCode && preview.couponCode === couponCode ? 'success' : 'secondary'}
+                              variant={preview?.couponCode && preview.couponCode === couponCode.trim() ? 'success' : 'secondary'}
                               className="h-7 px-3 text-[11px]"
-                              disabled={pricePreview.isPending || !couponCode}
+                              disabled={verifyingCoupon || !couponCode.trim()}
+                              onClick={() => handleApplyCode('coupon')}
                             >
-                              {pricePreview.isPending ? 'Verificando...' : (preview?.couponCode && preview.couponCode === couponCode) ? 'Aplicado' : 'Aplicar'}
+                              {verifyingCoupon ? 'Verificando...' : (preview?.couponCode && preview.couponCode === couponCode.trim()) ? 'Aplicado' : 'Aplicar'}
                             </Button>
                           }
                           hint={
@@ -1528,10 +1639,17 @@ export function GamePage() {
 
                         {config?.features.creatorsEnabled && (
                           <Input
+                            ref={creatorInputRef}
                             label="Código de creador (opcional)"
                             placeholder="Apoya a un creador"
                             value={creatorCode}
                             onChange={(event) => setCreatorCode(event.target.value.toUpperCase().slice(0, 24))}
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter' && creatorCode.trim()) {
+                                event.preventDefault();
+                                handleApplyCode('creator');
+                              }
+                            }}
                             leftIcon={<Sparkles className="h-4 w-4" aria-hidden />}
                             className="uppercase"
                             error={preview?.creatorError ?? null}
@@ -1539,11 +1657,12 @@ export function GamePage() {
                               <Button
                                 type="button"
                                 size="sm"
-                                variant={preview?.creatorCode && preview.creatorCode === creatorCode ? 'success' : 'secondary'}
+                                variant={preview?.creatorCode && preview.creatorCode === creatorCode.trim() ? 'success' : 'secondary'}
                                 className="h-7 px-3 text-[11px]"
-                                disabled={pricePreview.isPending || !creatorCode}
+                                disabled={verifyingCreator || !creatorCode.trim()}
+                                onClick={() => handleApplyCode('creator')}
                               >
-                                {pricePreview.isPending ? 'Verificando...' : (preview?.creatorCode && preview.creatorCode === creatorCode) ? 'Aplicado' : 'Aplicar'}
+                                {verifyingCreator ? 'Verificando...' : (preview?.creatorCode && preview.creatorCode === creatorCode.trim()) ? 'Aplicado' : 'Aplicar'}
                               </Button>
                             }
                             hint={
@@ -1665,6 +1784,7 @@ export function GamePage() {
         onContinue={goToPayment}
         onAddToCart={handleAddToCart}
         loading={false}
+        updatingPrice={pricePreview.isPending}
         disabled={continueDisabled}
         disabledReason={disabledReason}
         maxQuantity={maxQuantity}

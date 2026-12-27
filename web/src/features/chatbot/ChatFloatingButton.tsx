@@ -1,9 +1,11 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, type CSSProperties } from 'react';
 import { useLocation } from 'react-router-dom';
 import { MessageCircle } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useDualBotConfig } from './useChatbotConfig';
 import { useRechargeTour } from '@/features/tour/useRechargeTour';
+import { usePurchaseBarState } from '@/features/catalog/purchaseBarState';
+import { useVirtualKeyboardOpen } from '@/hooks/useVirtualKeyboardOpen';
 import { cn } from '@/lib/utils';
 
 interface ChatFloatingButtonProps {
@@ -47,6 +49,8 @@ function markGreetingShownInSession(): void {
 export function ChatFloatingButton({ onClick, hideGreeting = false }: ChatFloatingButtonProps) {
   const dualConfig = useDualBotConfig();
   const { active: isTutorialActive } = useRechargeTour();
+  const purchaseBar = usePurchaseBarState();
+  const isKeyboardOpen = useVirtualKeyboardOpen();
   const { pathname } = useLocation();
   const profile = dualConfig.chatbot.enabled ? dualConfig.chatbot : dualConfig.supportBot;
   const isAdminRoute = pathname.startsWith('/admin');
@@ -106,6 +110,9 @@ export function ChatFloatingButton({ onClick, hideGreeting = false }: ChatFloati
 
   const showGreeting = greetingPhase === 'showing' && !isAdminRoute && !isTutorialActive && !hideGreeting;
   const rexAssetSrc = prefersReducedMotion ? '/rex-saludo-static.webp' : '/rex-saludo.webp';
+  const mobileBottomStyle: CSSProperties | undefined = purchaseBar.visible
+    ? ({ '--rex-mobile-bottom': `${purchaseBar.heightPx + 12}px` } as CSSProperties)
+    : undefined;
 
   return (
     <AnimatePresence mode="wait">
@@ -120,7 +127,14 @@ export function ChatFloatingButton({ onClick, hideGreeting = false }: ChatFloati
               ? { duration: 0.2 }
               : { type: 'spring', stiffness: 260, damping: 24, mass: 0.9 }
           }
-          className="pointer-events-none fixed bottom-[calc(3.75rem+max(0.5rem,env(safe-area-inset-bottom)))] right-2 z-40 flex items-end md:bottom-0 md:right-5"
+          style={mobileBottomStyle}
+          className={cn(
+            'pointer-events-none fixed right-2 z-40 flex items-end md:bottom-0 md:right-5',
+            purchaseBar.visible
+              ? 'max-md:bottom-[var(--rex-mobile-bottom)]'
+              : 'bottom-[calc(3.75rem+max(0.5rem,env(safe-area-inset-bottom)))]',
+            isKeyboardOpen && 'max-md:hidden'
+          )}
         >
           <button
             type="button"
@@ -175,14 +189,22 @@ export function ChatFloatingButton({ onClick, hideGreeting = false }: ChatFloati
           dragConstraints={{
             left: -(windowSize.width - 80),
             right: 0,
-            top: -(windowSize.height - 120),
+            top: -Math.max(
+              0,
+              windowSize.height - (purchaseBar.visible ? purchaseBar.heightPx + 100 : 120)
+            ),
             bottom: 0,
           }}
+          style={mobileBottomStyle}
           // z-40 allows modals (z-50) and ChatWindow (z-[60]) to cover it, but floats over standard elements.
-          // We set bottom-24 (6rem) for desktop to ensure it's above WhatsApp button if present.
+          // En móvil se eleva por encima de `PurchaseBar` cuando está visible y se oculta con el teclado abierto.
           className={cn(
-            'fixed right-4 bottom-[calc(6rem+env(safe-area-inset-bottom))] z-40 flex cursor-grab flex-col items-end gap-2.5 active:cursor-grabbing md:bottom-24 md:right-6',
-            isTutorialActive && 'pointer-events-none hidden opacity-0'
+            'fixed right-4 z-40 flex cursor-grab flex-col items-end gap-2.5 active:cursor-grabbing md:bottom-24 md:right-6',
+            purchaseBar.visible
+              ? 'max-md:bottom-[var(--rex-mobile-bottom)]'
+              : 'bottom-[calc(6rem+env(safe-area-inset-bottom))]',
+            (isTutorialActive || isKeyboardOpen) && 'pointer-events-none max-md:hidden',
+            isTutorialActive && 'hidden opacity-0'
           )}
         >
           {/* Píldora invitacional */}
