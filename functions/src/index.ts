@@ -36,6 +36,7 @@ import {
 } from './services/centralOneCatalogSync';
 import { checkCentralOneMaintenance } from './services/centralOneMonitor';
 import { expireStaleOrders, refundStaleReviewOrders } from './services/orders';
+import { cleanupExpiredCarts } from './services/userCarts';
 import { refreshAutoRate, alertStaleRate } from './services/rate';
 import { ensureTodayBcvRate } from './services/bcvRates';
 import { resolveProcessingOrders } from './services/dispatch';
@@ -92,12 +93,13 @@ export const expireOrders = onSchedule(
     ],
   },
   async () => {
-    const [expired, cleaned, refunded] = await Promise.all([
+    const [expired, cleaned, refunded, expiredCarts] = await Promise.all([
       expireStaleOrders(),
       cleanupRateLimits(),
       refundStaleReviewOrders(50),
+      cleanupExpiredCarts(100),
     ]);
-    log.info('Mantenimiento periódico completado', { expired, cleaned, refunded });
+    log.info('Mantenimiento periódico completado', { expired, cleaned, refunded, expiredCarts });
   }
 );
 

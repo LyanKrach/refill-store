@@ -14,6 +14,7 @@ import { ipBlocklistMiddleware } from './middleware/ipBlocklist';
 import { publicRouter } from './routes/public.routes';
 import { whatsappSyncRouter } from './routes/whatsappSync.routes';
 import { ordersRouter } from './routes/orders.routes';
+import { cartRouter } from './routes/cart.routes';
 import { meRouter } from './routes/me.routes';
 import { adminRouter } from './routes/admin.routes';
 import { webhooksRouter } from './routes/webhooks.routes';
@@ -112,6 +113,7 @@ export function createApp() {
   mount('/auth', authRouter);
   mount('/orders', whatsappSyncRouter);
   mount('/orders', ordersRouter);
+  mount('/cart', cartRouter);
   mount('/me', meRouter);
   mount('/notifications', notificationsRouter);
   mount('/admin', adminRouter);

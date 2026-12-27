@@ -73,14 +73,19 @@ function Logo() {
   const { enabled: christmasOn } = useChristmasFx();
 
   return (
-    <Link to={ROUTES.home} className="flex items-center gap-2.5" aria-label="Refill Store">
+    <Link
+      to={ROUTES.home}
+      className="flex shrink-0 items-center gap-1.5 sm:gap-2.5"
+      aria-label="Refill Store"
+    >
       <span className="relative inline-flex shrink-0">
-        <BrandMark size={36} />
+        <BrandMark size={30} className="sm:hidden" />
+        <BrandMark size={36} className="hidden sm:inline-flex" />
         {christmasOn && (
           <SantaHatIcon className="pointer-events-none absolute left-0 -top-[7px] h-[14px] w-[17px] -rotate-[22deg] drop-shadow-sm" />
         )}
       </span>
-      <span className="font-display text-lg font-bold leading-none text-white">
+      <span className="font-display text-[15px] font-bold leading-none text-white sm:text-lg">
         Refill<span className="gradient-text">Store</span>
       </span>
     </Link>
@@ -126,14 +131,14 @@ function Header({ onOpenMenu }: { onOpenMenu: () => void }) {
 
   return (
     <header className="sticky top-0 z-40 border-b border-base-600/70 bg-base-900/85 backdrop-blur-lg">
-      <div className="safe-top mx-auto flex h-14 max-w-6xl items-center justify-between gap-3 px-4">
+      <div className="safe-top mx-auto flex h-14 max-w-6xl items-center justify-between gap-1.5 px-3 sm:gap-3 sm:px-4">
         <Logo />
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-2">
           <button
             type="button"
             onClick={() => tour.start(0)}
-            className="flex h-9 items-center gap-1.5 rounded-xl border border-neon-red/30 bg-neon-red/10 px-2.5 text-xs font-bold text-neon-crimson transition hover:bg-neon-red/20"
+            className="hidden h-9 items-center gap-1.5 rounded-xl border border-neon-red/30 bg-neon-red/10 px-2.5 text-xs font-bold text-neon-crimson transition hover:bg-neon-red/20 sm:flex"
             aria-label="Enséñame a comprar, paso a paso"
             title="Enséñame a comprar, paso a paso"
           >
@@ -144,12 +149,16 @@ function Header({ onOpenMenu }: { onOpenMenu: () => void }) {
           <button
             type="button"
             onClick={toggleSound}
-            className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-300 transition hover:bg-base-700 hover:text-white"
+            className="flex h-8 w-8 items-center justify-center rounded-xl text-slate-300 transition hover:bg-base-700 hover:text-white sm:h-9 sm:w-9"
             aria-label={soundOn ? 'Silenciar sonidos de la interfaz' : 'Activar sonidos de la interfaz'}
             aria-pressed={soundOn}
             title={soundOn ? 'Silenciar sonidos' : 'Activar sonidos'}
           >
-            {soundOn ? <Volume2 className="h-5 w-5" aria-hidden /> : <VolumeX className="h-5 w-5" aria-hidden />}
+            {soundOn ? (
+              <Volume2 className="h-[18px] w-[18px] sm:h-5 sm:w-5" aria-hidden />
+            ) : (
+              <VolumeX className="h-[18px] w-[18px] sm:h-5 sm:w-5" aria-hidden />
+            )}
           </button>
 
           <RateChip />
@@ -157,13 +166,13 @@ function Header({ onOpenMenu }: { onOpenMenu: () => void }) {
           <button
             type="button"
             onClick={openDrawer}
-            className="relative flex h-9 w-9 items-center justify-center rounded-xl text-slate-300 transition hover:bg-base-700 hover:text-white"
+            className="relative flex h-8 w-8 items-center justify-center rounded-xl text-slate-300 transition hover:bg-base-700 hover:text-white sm:h-9 sm:w-9"
             aria-label={`Abrir carrito (${totalUnits})`}
             title="Carrito"
           >
-            <ShoppingCart className="h-5 w-5" aria-hidden />
+            <ShoppingCart className="h-[18px] w-[18px] sm:h-5 sm:w-5" aria-hidden />
             {totalUnits > 0 && (
-              <span className="absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-neon-red px-1 text-[10px] font-bold text-white">
+              <span className="absolute right-0 top-0 flex h-4 min-w-4 items-center justify-center rounded-full bg-neon-red px-1 text-[10px] font-bold text-white sm:right-1 sm:top-1">
                 {totalUnits > 99 ? '99+' : totalUnits}
               </span>
             )}
@@ -173,12 +182,12 @@ function Header({ onOpenMenu }: { onOpenMenu: () => void }) {
             <>
               <Link
                 to={ROUTES.notifications}
-                className="relative flex h-9 w-9 items-center justify-center rounded-xl text-slate-300 transition hover:bg-base-700 hover:text-white"
+                className="relative flex h-8 w-8 items-center justify-center rounded-xl text-slate-300 transition hover:bg-base-700 hover:text-white sm:h-9 sm:w-9"
                 aria-label="Notificaciones"
               >
-                <Bell className="h-5 w-5" aria-hidden />
+                <Bell className="h-[18px] w-[18px] sm:h-5 sm:w-5" aria-hidden />
                 {(me?.unreadNotifications ?? 0) > 0 && (
-                  <span className="absolute right-1.5 top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-neon-red px-1 text-[10px] font-bold text-white">
+                  <span className="absolute right-0 top-0 flex h-4 min-w-4 items-center justify-center rounded-full bg-neon-red px-1 text-[10px] font-bold text-white sm:right-1.5 sm:top-1.5">
                     {me!.unreadNotifications > 9 ? '9+' : me!.unreadNotifications}
                   </span>
                 )}
@@ -197,7 +206,7 @@ function Header({ onOpenMenu }: { onOpenMenu: () => void }) {
               <button
                 type="button"
                 onClick={onOpenMenu}
-                className="flex h-9 w-9 items-center justify-center overflow-hidden rounded-xl border border-base-500 bg-base-700 text-xs font-bold text-white"
+                className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-base-500 bg-base-700 text-[11px] font-bold text-white sm:h-9 sm:w-9 sm:text-xs"
                 aria-label="Abrir menú de cuenta"
               >
                 {me?.profile.photoURL ? (
@@ -214,16 +223,16 @@ function Header({ onOpenMenu }: { onOpenMenu: () => void }) {
             </>
           ) : (
             <>
-              <ButtonLink to={ROUTES.login} size="sm" variant="primary">
+              <ButtonLink to={ROUTES.login} size="sm" variant="primary" className="shrink-0">
                 Entrar
               </ButtonLink>
               <button
                 type="button"
                 onClick={onOpenMenu}
-                className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-300 transition hover:bg-base-700 sm:hidden"
+                className="flex h-8 w-8 items-center justify-center rounded-xl text-slate-300 transition hover:bg-base-700 sm:hidden"
                 aria-label="Abrir menú"
               >
-                <Menu className="h-5 w-5" aria-hidden />
+                <Menu className="h-[18px] w-[18px]" aria-hidden />
               </button>
             </>
           )}

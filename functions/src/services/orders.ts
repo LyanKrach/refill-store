@@ -52,6 +52,7 @@ import * as pushNotifications from './pushNotifications';
 import * as adminAlerts from './adminAlerts';
 import { sendOrderEmail } from './orderEmails';
 import * as stats from './stats';
+import * as userCartsService from './userCarts';
 import * as usersService from './users';
 import { addEvent } from './orderEvents';
 import { getConfig } from './settings';
@@ -1863,6 +1864,7 @@ export async function createCartOrder(
     }),
     usersService.registerCreatedOrder(user.uid),
     stats.trackEvent({ type: 'order_created', order: fullOrder }),
+    userCartsService.deleteUserCart(user.uid).catch(() => undefined),
     audit.record({
       action: audit.ACTIONS.ORDER_CREATED,
       actorUid: user.uid,

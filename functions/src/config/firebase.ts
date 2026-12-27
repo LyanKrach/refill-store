@@ -69,6 +69,8 @@ export const COLLECTIONS = {
   phoneLocks: 'phoneLocks',
   /** Reservas y consumos atómicos de cupones. */
   couponRedemptions: 'couponRedemptions',
+  /** Carritos sincronizados entre dispositivos por UID (expiran a las 24h). */
+  userCarts: 'userCarts',
 } as const;
 
 export const CONFIG_DOC_ID = 'app';
@@ -98,6 +100,7 @@ export const registrationRequests = () => db.collection(COLLECTIONS.registration
 export const accountInventory = () => db.collection(COLLECTIONS.accountInventory);
 export const phoneLocks = () => db.collection(COLLECTIONS.phoneLocks);
 export const couponRedemptions = () => db.collection(COLLECTIONS.couponRedemptions);
+export const userCarts = () => db.collection(COLLECTIONS.userCarts);
 export const configDoc = () => db.collection(COLLECTIONS.config).doc(CONFIG_DOC_ID);
 /** Configuración privada de la tienda (alertas, adminNumber, márgenes, email). */
 export const privateAppConfigDoc = () => db.collection('privateConfig').doc('app');
