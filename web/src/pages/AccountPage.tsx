@@ -107,7 +107,17 @@ function TierCard() {
           </div>
           <div className="text-right">
             <p className="text-xs text-slate-400">Descuento activo</p>
-            <p className="text-lg font-bold text-emerald-400">−{me.tierDiscountPercent}%</p>
+            <p className="text-sm font-bold text-emerald-400">
+              −{me.tierDiscountPercent}% juegos
+            </p>
+            <p className="text-[11px] font-semibold text-emerald-300/90">
+              −
+              {me.tierOtherProductsDiscountPercent ??
+                ladder.find((entry) => entry.tier === me.profile.tier)
+                  ?.otherProductsDiscountPercent ??
+                0}
+              % Gift Cards y otros
+            </p>
           </div>
         </div>
 
@@ -122,7 +132,7 @@ function TierCard() {
             {next
               ? `Llevas ${formatUsd(spent)} comprados. Con ${formatUsd(
                   next.minSpentUsd - spent
-                )} más llegas a ${next.label} y tu descuento sube a −${next.discountPercent}%.`
+                )} más llegas a ${next.label} y tu descuento sube a −${next.discountPercent}% en juegos · −${next.otherProductsDiscountPercent ?? 0}% en Gift Cards y otros.`
               : '¡Estás en el nivel máximo! Gracias por comprar con nosotros.'}
           </p>
         </div>
@@ -147,6 +157,7 @@ function TierCard() {
                   const meta = TIER_META[entry.tier];
                   const reached = spent >= entry.minSpentUsd;
                   const isCurrent = entry.tier === me.profile.tier;
+                  const otherPct = entry.otherProductsDiscountPercent ?? 0;
 
                   return (
                     <li
@@ -156,7 +167,7 @@ function TierCard() {
                         isCurrent ? 'bg-base-700/70' : 'opacity-70'
                       )}
                     >
-                      <span className="shrink-0 text-base" aria-hidden>
+                      <span className="shrink-0 text-lg" aria-hidden>
                         {meta.icon}
                       </span>
                       <span className="min-w-0 flex-1">
@@ -174,10 +185,14 @@ function TierCard() {
                         <span
                           className={cn(
                             'block font-bold tabular',
-                            entry.discountPercent > 0 ? 'text-emerald-400' : 'text-slate-500'
+                            entry.discountPercent > 0 || otherPct > 0
+                              ? 'text-emerald-400'
+                              : 'text-slate-500'
                           )}
                         >
-                          {entry.discountPercent > 0 ? `−${entry.discountPercent}%` : 'Sin descuento'}
+                          {entry.discountPercent > 0 || otherPct > 0
+                            ? `−${entry.discountPercent}% juegos · −${otherPct}% otros`
+                            : 'Sin descuento'}
                         </span>
                         <span className="block tabular text-slate-500">
                           {reached ? 'Alcanzado' : `Desde ${formatUsd(entry.minSpentUsd)}`}

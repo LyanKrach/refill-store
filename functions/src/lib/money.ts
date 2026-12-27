@@ -56,6 +56,34 @@ export function applyMarginWithProfitFloor(
   return Math.max(byMargin, byFloor);
 }
 
+/**
+ * Calcula el precio de venta USD respetando `fixed_profit_usd` (`round2(costUsd + fixedProfitUsd)`)
+ * cuando está activo y con ganancia positiva; en caso contrario usa el margen porcentual (con piso opcional).
+ */
+export function resolveProductPriceUsd(input: {
+  costUsd: number;
+  marginPercent: number;
+  roundToUsd?: number;
+  profitFloorUsd?: number;
+  pricingMode?: 'markup_pct' | 'fixed_profit_usd' | null;
+  fixedProfitUsd?: number | null;
+}): number {
+  const hasFixedProfit =
+    input.pricingMode === 'fixed_profit_usd' &&
+    typeof input.fixedProfitUsd === 'number' &&
+    Number.isFinite(input.fixedProfitUsd) &&
+    input.fixedProfitUsd > 0;
+  if (hasFixedProfit) {
+    return round(input.costUsd + input.fixedProfitUsd!, 2);
+  }
+  return applyMarginWithProfitFloor(
+    input.costUsd,
+    input.marginPercent,
+    input.profitFloorUsd ?? 0,
+    input.roundToUsd ?? 0.01
+  );
+}
+
 export interface AmountCheck {
   /** `true` si lo transferido cubre el total de la orden. */
   ok: boolean;

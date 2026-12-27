@@ -26,7 +26,7 @@ import { centralOneWebhookSecret } from '../config/env';
 import { asyncHandler, clientIp, ok, parseBody, parseParams, parseQuery } from '../lib/http';
 import { PAGE_LIMIT, paginate } from '../lib/pagination';
 import { failedPrecondition, invalidArgument, notFound, providerError } from '../lib/errors';
-import { applyMargin, round } from '../lib/money';
+import { resolveProductPriceUsd, round } from '../lib/money';
 import { slugify } from '../lib/ids';
 import { MAX_DISCOUNT_PERCENT, TIER_ORDER, normalizeLadder } from '../lib/tiers';
 import { requireAuth, requireStaff, requireAdmin, currentUser } from '../middleware/auth';
@@ -962,7 +962,8 @@ const gameSchema = z.object({
   apiGameId: z.union([z.coerce.number().int(), z.string().trim().min(1).max(100)]),
   apiGameType: z.string().trim().min(1).max(40),
   provider: z.enum(['fazercards', 'centralone', 'manual']).optional(),
-  providerFamily: z.enum(['topup', 'gift_card', 'game_key']).optional(),
+  providerFamily: z.enum(['topup', 'gift_card', 'game_key', 'streaming', 'ia']).optional(),
+  loyaltyDiscountGroup: z.enum(['direct_game', 'other']).nullable().optional(),
   requiresPlayerData: z.boolean().optional(),
   currencyLabel: z.string().trim().min(1).max(30),
   currencyIcon: z.string().trim().max(8).optional(),
@@ -1267,6 +1268,9 @@ const productSchema = z.object({
   bonus: z.coerce.number().int().min(0),
   costUsd: z.coerce.number().min(0).max(10_000),
   priceUsd: z.coerce.number().min(0.01).max(10_000),
+  pricingMode: z.enum(['markup_pct', 'fixed_profit_usd']).optional(),
+  fixedProfitUsd: z.coerce.number().min(0).max(10_000).nullable().optional(),
+  loyaltyDiscountGroup: z.enum(['direct_game', 'other']).nullable().optional(),
   compareAtUsd: z.coerce.number().min(0).max(10_000).nullable().optional(),
   calls: z
     .array(
@@ -1344,7 +1348,19 @@ adminRouter.post(
       amount: body.amount,
       bonus: body.bonus,
       costUsd: round(body.costUsd, 4),
-      priceUsd: round(body.priceUsd, 2),
+      priceUsd:
+        body.pricingMode === 'fixed_profit_usd' &&
+        typeof body.fixedProfitUsd === 'number' &&
+        body.fixedProfitUsd > 0
+          ? round(body.costUsd + body.fixedProfitUsd, 2)
+          : round(body.priceUsd, 2),
+      ...(body.pricingMode !== undefined ? { pricingMode: body.pricingMode } : {}),
+      ...(body.fixedProfitUsd !== undefined
+        ? { fixedProfitUsd: body.fixedProfitUsd === null ? null : round(body.fixedProfitUsd, 4) }
+        : {}),
+      ...(body.loyaltyDiscountGroup !== undefined
+        ? { loyaltyDiscountGroup: body.loyaltyDiscountGroup }
+        : {}),
       compareAtUsd: body.compareAtUsd ?? null,
       calls: body.calls ?? [],
       imageUrl: body.imageUrl ?? '',
@@ -1391,6 +1407,23 @@ adminRouter.patch(
     if (body.calls) patch.calls = preserveCallProviderData(body.calls, current.calls ?? []);
     if (body.costUsd !== undefined) patch.costUsd = round(body.costUsd, 4);
     if (body.priceUsd !== undefined) patch.priceUsd = round(body.priceUsd, 2);
+    if (body.fixedProfitUsd !== undefined) {
+      patch.fixedProfitUsd = body.fixedProfitUsd === null ? null : round(body.fixedProfitUsd, 4);
+    }
+    const nextPricingMode = body.pricingMode ?? current.pricingMode ?? 'markup_pct';
+    const nextFixedProfit =
+      body.fixedProfitUsd !== undefined ? body.fixedProfitUsd : (current.fixedProfitUsd ?? null);
+    const effectiveCostForFixed = body.costUsd ?? current.costUsd;
+    if (
+      nextPricingMode === 'fixed_profit_usd' &&
+      typeof nextFixedProfit === 'number' &&
+      nextFixedProfit > 0 &&
+      (body.costUsd !== undefined ||
+        body.pricingMode !== undefined ||
+        body.fixedProfitUsd !== undefined)
+    ) {
+      patch.priceUsd = round(effectiveCostForFixed + nextFixedProfit, 2);
+    }
     // `priceLocked`/`adminDisabled` sólo los escribe la regla de abajo, nunca
     // el cuerpo tal cual.
     delete patch.priceLocked;
@@ -1402,11 +1435,13 @@ adminRouter.patch(
       const effectiveCost = body.costUsd ?? current.costUsd;
       if (effectiveCost > 0) {
         const config = await getConfig();
-        patch.priceUsd = applyMargin(
-          effectiveCost,
-          config.pricing.defaultMarginPercent,
-          config.pricing.roundToUsd
-        );
+        patch.priceUsd = resolveProductPriceUsd({
+          costUsd: effectiveCost,
+          marginPercent: config.pricing.defaultMarginPercent,
+          roundToUsd: config.pricing.roundToUsd,
+          pricingMode: nextPricingMode,
+          fixedProfitUsd: nextFixedProfit,
+        });
       }
     }
 
@@ -1565,7 +1600,13 @@ adminRouter.post(
           id: product.id,
           name: product.name,
           from: product.priceUsd,
-          to: applyMargin(product.costUsd, body.marginPercent, config.pricing.roundToUsd),
+          to: resolveProductPriceUsd({
+            costUsd: product.costUsd,
+            marginPercent: body.marginPercent,
+            roundToUsd: config.pricing.roundToUsd,
+            pricingMode: product.pricingMode,
+            fixedProfitUsd: product.fixedProfitUsd,
+          }),
         })),
       });
       return;
@@ -2721,6 +2762,7 @@ const tiersSchema = z.object({
         label: z.string().trim().min(1).max(24),
         minSpentUsd: z.coerce.number().min(0).max(1_000_000),
         discountPercent: z.coerce.number().min(0).max(MAX_DISCOUNT_PERCENT),
+        otherProductsDiscountPercent: z.coerce.number().min(0).max(MAX_DISCOUNT_PERCENT).optional(),
         profile: z.string().trim().max(80),
       })
     )
@@ -2748,7 +2790,7 @@ adminRouter.put(
     if (ladder.some((entry) => !entry)) {
       throw invalidArgument('Falta al menos un nivel: la escalera se guarda completa.');
     }
-    const sorted = ladder as Array<(typeof body.tiers)[number]>;
+    const sorted = normalizeLadder(ladder as Array<(typeof body.tiers)[number]>);
 
     if (sorted[0].minSpentUsd !== 0) {
       throw invalidArgument(`El primer nivel (${sorted[0].label}) tiene que empezar en $0.`);
@@ -2765,13 +2807,21 @@ adminRouter.put(
       }
     }
 
-    // El descuento no puede bajar al subir de nivel: sería un castigo por
-    // comprar más, y nadie lo entendería al verlo en la tienda.
+    // Ninguno de los dos descuentos puede bajar al subir de nivel.
     for (let index = 1; index < sorted.length; index += 1) {
       if (sorted[index].discountPercent < sorted[index - 1].discountPercent) {
         throw invalidArgument(
-          `${sorted[index].label} no puede dar menos descuento que ${sorted[index - 1].label} ` +
+          `${sorted[index].label} no puede dar menos descuento en juegos que ${sorted[index - 1].label} ` +
             `(${sorted[index].discountPercent}% contra ${sorted[index - 1].discountPercent}%).`
+        );
+      }
+      if (
+        sorted[index].otherProductsDiscountPercent <
+        sorted[index - 1].otherProductsDiscountPercent
+      ) {
+        throw invalidArgument(
+          `${sorted[index].label} no puede dar menos descuento en otros productos que ${sorted[index - 1].label} ` +
+            `(${sorted[index].otherProductsDiscountPercent}% contra ${sorted[index - 1].otherProductsDiscountPercent}%).`
         );
       }
     }
@@ -2785,12 +2835,15 @@ adminRouter.put(
       targetType: 'config',
       targetId: 'tiers',
       summary: `Escalera de niveles actualizada: ${sorted
-        .map((entry) => `${entry.label} $${entry.minSpentUsd}/−${entry.discountPercent}%`)
+        .map(
+          (entry) =>
+            `${entry.label} $${entry.minSpentUsd}/juegos −${entry.discountPercent}%/otros −${entry.otherProductsDiscountPercent}%`
+        )
         .join(', ')}.`,
       ip: clientIp(req),
     });
 
-    ok(res, { tiers: normalizeLadder(sorted) });
+    ok(res, { tiers: sorted });
   })
 );
 

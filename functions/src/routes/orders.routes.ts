@@ -26,6 +26,7 @@ import { isEffectiveMaintenanceActive } from '../lib/maintenance';
 import { assertStorefrontGame } from '../lib/storefront';
 import { invalidArgument, maintenance } from '../lib/errors';
 import { round, usdToBs } from '../lib/money';
+import * as tiers from '../lib/tiers';
 import type { Game, Product } from '../types/models';
 
 export const ordersRouter = Router();
@@ -642,8 +643,33 @@ ordersRouter.post(
       }
 
       const subtotalUsd = round(couponLineItems.reduce((sum, i) => sum + i.subtotalUsd, 0), 2);
-      const tierPercent = await usersService.tierDiscountPercent(profile.tier);
-      let discountUsd = Number(((subtotalUsd * tierPercent) / 100).toFixed(2));
+      const tierRates = await usersService.tierDiscountRates(profile.tier);
+      let directCount = 0;
+      let otherCount = 0;
+      let directSubtotalCents = 0;
+      let otherSubtotalCents = 0;
+      let directDiscountCents = 0;
+      let otherDiscountCents = 0;
+      for (let i = 0; i < body.items.length; i += 1) {
+        const line = body.items[i];
+        const product = productMap.get(line.productId)!;
+        const game = gameMap.get(product.gameId)!;
+        const lineCents = Math.round(couponLineItems[i].subtotalUsd * 100);
+        const isDirect = tiers.isDirectRechargeGame(game, product);
+        if (isDirect) {
+          directCount += 1;
+          directSubtotalCents += lineCents;
+          directDiscountCents += Math.round((lineCents * tierRates.directPercent) / 100);
+        } else {
+          otherCount += 1;
+          otherSubtotalCents += lineCents;
+          otherDiscountCents += Math.round((lineCents * tierRates.otherPercent) / 100);
+        }
+      }
+      const tierDiscountUsd = round((directDiscountCents + otherDiscountCents) / 100, 2);
+      const tierPercent =
+        directCount > 0 ? tierRates.directPercent : otherCount > 0 ? tierRates.otherPercent : 0;
+      let discountUsd = tierDiscountUsd;
       let couponError: string | null = null;
       let couponCode: string | null = null;
       let eligibleCouponItemIds: string[] | undefined;
@@ -717,6 +743,19 @@ ordersRouter.post(
         totalBs: usdToBs(amountDueUsd, config.rate.value, config.pricing.roundToBs),
         rate: config.rate.value,
         tierPercent,
+        tierDirectPercent: tierRates.directPercent,
+        tierOtherPercent: tierRates.otherPercent,
+        tierDiscountUsd: Math.min(tierDiscountUsd, discountUsd),
+        loyaltyBreakdown: {
+          directCount,
+          otherCount,
+          directSubtotalUsd: round(directSubtotalCents / 100, 2),
+          otherSubtotalUsd: round(otherSubtotalCents / 100, 2),
+          directDiscountUsd: round(directDiscountCents / 100, 2),
+          otherDiscountUsd: round(otherDiscountCents / 100, 2),
+          directPercent: tierRates.directPercent,
+          otherPercent: tierRates.otherPercent,
+        },
         tier: profile.tier,
         couponCode,
         couponError,
@@ -762,8 +801,11 @@ ordersRouter.post(
     assertOrderQuantity(effectiveProduct, effectiveGame, body.quantity);
 
     const subtotalUsd = round(product.priceUsd * body.quantity, 4);
-    const tierPercent = await usersService.tierDiscountPercent(profile.tier);
-    let discountUsd = Number(((subtotalUsd * tierPercent) / 100).toFixed(2));
+    const isDirectGame = tiers.isDirectRechargeGame(game, product);
+    const tierRates = await usersService.tierDiscountRates(profile.tier);
+    const tierPercent = isDirectGame ? tierRates.directPercent : tierRates.otherPercent;
+    const tierDiscountUsd = Number(((subtotalUsd * tierPercent) / 100).toFixed(2));
+    let discountUsd = tierDiscountUsd;
     let couponError: string | null = null;
     let couponCode: string | null = null;
 
@@ -831,6 +873,10 @@ ordersRouter.post(
       totalBs: usdToBs(amountDueUsd, config.rate.value, config.pricing.roundToBs),
       rate: config.rate.value,
       tierPercent,
+      tierDirectPercent: tierRates.directPercent,
+      tierOtherPercent: tierRates.otherPercent,
+      tierDiscountUsd: Math.min(tierDiscountUsd, discountUsd),
+      loyaltyDiscountGroup: isDirectGame ? 'direct_game' : 'other',
       tier: profile.tier,
       couponCode,
       couponError,

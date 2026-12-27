@@ -39,6 +39,7 @@ import {
 import { paginate, type Page } from '../lib/pagination';
 import { describeOrder } from '../lib/orderItem';
 import { checkAmount, round, usdToBs } from '../lib/money';
+import * as tiers from '../lib/tiers';
 import { log } from '../lib/logger';
 import * as centralOne from './centralOne';
 import * as catalog from './catalog';
@@ -596,10 +597,13 @@ export async function createOrder(
   const canReserveCouponInTx =
     wantsCoupon && typeof couponsService.prepareCouponReservationInTx === 'function';
 
-  // Descuento por nivel de fidelidad (siempre aplica, no requiere cupón).
-  const tierPercent = await usersService.tierDiscountPercent(profile.tier);
-  if (tierPercent > 0) {
-    baseDiscountUsd = round((subtotalUsd * tierPercent) / 100, 2);
+  // Descuento por nivel de fidelidad (recarga directa vs Gift Cards/streaming/otros).
+  const isDirectGame = tiers.isDirectRechargeGame(game, product);
+  const tierRates = await usersService.tierDiscountRates(profile.tier);
+  const tierPercent = isDirectGame ? tierRates.directPercent : tierRates.otherPercent;
+  const tierDiscountUsd = tierPercent > 0 ? round((subtotalUsd * tierPercent) / 100, 2) : 0;
+  if (tierDiscountUsd > 0) {
+    baseDiscountUsd = tierDiscountUsd;
   }
 
   // Fallback sólo para entornos de test legacy sin `prepareCouponReservationInTx`.
@@ -800,6 +804,9 @@ export async function createOrder(
         creatorCode: creatorRef?.code ?? null,
         costUsd,
         profitUsd: round(finalTotalUsd - costUsd, 4),
+        tierDiscountUsd: Math.min(tierDiscountUsd, finalDiscountUsd),
+        tierDirectPercent: tierRates.directPercent,
+        tierOtherPercent: tierRates.otherPercent,
       },
       creator: creatorRef,
       contactPhone,
@@ -1158,6 +1165,7 @@ function applyDiscountsToCartItems(
     globalDiscountUsd: number;
     couponDiscountUsd: number;
     eligibleCouponItemIds?: string[] | null;
+    perItemLoyaltyCents?: number[];
   }
 ): {
   items: OrderCartItem[];
@@ -1166,6 +1174,7 @@ function applyDiscountsToCartItems(
   totalUsd: number;
   costUsd: number;
   profitUsd: number;
+  appliedLoyaltyUsd: number;
 } {
   const subtotalCents = baseItems.map((i) => Math.max(0, Math.round(i.subtotalUsd * 100)));
   const totalSubtotalCents = subtotalCents.reduce((s, c) => s + c, 0);
@@ -1192,7 +1201,22 @@ function applyDiscountsToCartItems(
     totalDiscountCents += couponAlloc[i];
   }
 
-  // Descuentos globales (nivel de lealtad + creador) sobre el remanente de todos los ítems.
+  // Descuento de lealtad dual exacto por ítem (juegos directos vs. otros productos).
+  const loyaltyAlloc = new Array<number>(baseItems.length).fill(0);
+  let appliedLoyaltyCents = 0;
+  if (Array.isArray(params.perItemLoyaltyCents)) {
+    for (let i = 0; i < baseItems.length; i += 1) {
+      const headroom = Math.max(0, maxOrderDiscountCents - totalDiscountCents);
+      const wanted = Math.max(0, Math.round(params.perItemLoyaltyCents[i] ?? 0));
+      const applied = Math.min(wanted, remaining[i], headroom);
+      loyaltyAlloc[i] = applied;
+      remaining[i] -= applied;
+      totalDiscountCents += applied;
+      appliedLoyaltyCents += applied;
+    }
+  }
+
+  // Descuentos globales (código de creador y compatibilidad) sobre el remanente.
   const headroom = Math.max(0, maxOrderDiscountCents - totalDiscountCents);
   const rawGlobalCents = Math.min(Math.max(0, Math.round(params.globalDiscountUsd * 100)), headroom);
   const globalAlloc = allocateDiscountCents(rawGlobalCents, allIndices, remaining);
@@ -1200,7 +1224,7 @@ function applyDiscountsToCartItems(
   let finalDiscountCents = 0;
   let totalCostCents = 0;
   const items = baseItems.map((item, idx) => {
-    const discCents = couponAlloc[idx] + globalAlloc[idx];
+    const discCents = couponAlloc[idx] + loyaltyAlloc[idx] + globalAlloc[idx];
     const itemTotalCents = Math.max(0, subtotalCents[idx] - discCents);
     const itemCostCents = Math.max(0, Math.round(item.costUsd * 100));
     const discountUsd = round(discCents / 100, 2);
@@ -1217,7 +1241,8 @@ function applyDiscountsToCartItems(
   const totalUsd = round((totalSubtotalCents - finalDiscountCents) / 100, 2);
   const costUsd = round(totalCostCents / 100, 2);
   const profitUsd = round(totalUsd - costUsd, 2);
-  return { items, subtotalUsd, discountUsd, totalUsd, costUsd, profitUsd };
+  const appliedLoyaltyUsd = round(appliedLoyaltyCents / 100, 2);
+  return { items, subtotalUsd, discountUsd, totalUsd, costUsd, profitUsd, appliedLoyaltyUsd };
 }
 
 function sanitizeManualData(raw: Record<string, string> | null | undefined): Record<string, string> | null {
@@ -1460,6 +1485,7 @@ export async function createCartOrder(
           Array.from({ length: Math.max(1, c.quantity) }, () => c.packageId)
         );
 
+    const isDirectGame = tiers.isDirectRechargeGame(effectiveGame, effectiveProduct);
     baseItems.push({
       itemId,
       gameId: effectiveGame.id,
@@ -1473,6 +1499,7 @@ export async function createCartOrder(
       ...(packageIds.length > 0 ? { packageIds } : {}),
       providerGameId: effectiveGame.apiGameId ?? null,
       providerFamily: itemProviderFamily,
+      loyaltyDiscountGroup: isDirectGame ? 'direct_game' : 'other',
       quantity: lineQty,
       unitPriceUsd,
       unitCostUsd,
@@ -1543,21 +1570,21 @@ export async function createCartOrder(
   }
 
   const rawSubtotalUsd = round(baseItems.reduce((s, item) => s + item.subtotalUsd, 0), 2);
-  let baseDiscountUsd = 0;
-  const tierPercent = await usersService.tierDiscountPercent(profile.tier);
-  if (tierPercent > 0) {
-    baseDiscountUsd = round((rawSubtotalUsd * tierPercent) / 100, 2);
-  }
+  const tierRates = await usersService.tierDiscountRates(profile.tier);
+  const perItemLoyaltyCents = baseItems.map((item) => {
+    const pct =
+      item.loyaltyDiscountGroup === 'other' ? tierRates.otherPercent : tierRates.directPercent;
+    item.loyaltyDiscountPercent = pct;
+    return pct > 0 ? Math.round((Math.round(item.subtotalUsd * 100) * pct) / 100) : 0;
+  });
 
+  let baseDiscountUsd = 0;
   let creatorRef: OrderCreatorRef | null = null;
   if (input.creatorCode && config.features.creatorsEnabled) {
     const resolved = await creatorsService.resolveForPurchase(input.creatorCode, user.uid);
     creatorRef = resolved.ref;
     if (resolved.creator.discountPercent > 0) {
-      baseDiscountUsd = round(
-        baseDiscountUsd + (rawSubtotalUsd * resolved.creator.discountPercent) / 100,
-        2
-      );
+      baseDiscountUsd = round((rawSubtotalUsd * resolved.creator.discountPercent) / 100, 2);
     }
   }
 
@@ -1697,6 +1724,9 @@ export async function createCartOrder(
         creatorCode: creatorRef?.code ?? null,
         costUsd: pricingData.costUsd,
         profitUsd: pricingData.profitUsd,
+        tierDiscountUsd: pricingData.appliedLoyaltyUsd,
+        tierDirectPercent: tierRates.directPercent,
+        tierOtherPercent: tierRates.otherPercent,
       },
       creator: creatorRef,
       contactPhone: firstPhone,
@@ -1765,6 +1795,7 @@ export async function createCartOrder(
         globalDiscountUsd: baseDiscountUsd,
         couponDiscountUsd: couponPlan?.discountUsd ?? couponDiscountUsd,
         eligibleCouponItemIds: couponPlan?.eligibleItemIds ?? eligibleCouponItemIds,
+        perItemLoyaltyCents,
       });
 
       const liveBalance = walletState
@@ -1828,6 +1859,7 @@ export async function createCartOrder(
       globalDiscountUsd: baseDiscountUsd,
       couponDiscountUsd,
       eligibleCouponItemIds,
+      perItemLoyaltyCents,
     });
     const split = computeWalletSplit({
       useWallet: false,

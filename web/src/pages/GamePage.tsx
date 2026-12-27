@@ -1641,7 +1641,9 @@ export function GamePage() {
         {preview && preview.tierPercent > 0 && (
           <p className="mt-3 flex items-center gap-1.5 text-xs text-emerald-300">
             <Sparkles className="h-3.5 w-3.5" aria-hidden />
-            Descuento de nivel {preview.tier}: −{preview.tierPercent}% ya aplicado.
+            Descuento de nivel {preview.tier}: −{preview.tierPercent}%{' '}
+            {preview.loyaltyDiscountGroup === 'other' ? '(Gift Cards y otros)' : '(juegos)'} ya
+            aplicado.
           </p>
         )}
 

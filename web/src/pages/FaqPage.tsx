@@ -46,7 +46,7 @@ const FAQS = [
   {
     id: 'descuento-nivel',
     q: '¿Qué es el descuento por nivel?',
-    a: 'Tu nivel depende de las compras acumuladas. Los niveles y descuentos vigentes se configuran en la tienda; puedes consultar tu nivel en Cuenta y ver el descuento antes de confirmar la compra.',
+    a: 'Tu nivel depende de las compras acumuladas y ofrece dos porcentajes: uno para juegos de recarga directa (hasta 5% en nivel Diamante) y otro para Gift Cards, pines, streaming y otros productos (hasta 2,1% en nivel Diamante). Puedes consultar tu nivel en Cuenta y ver el desglose exacto antes de confirmar la compra.',
   },
 ];
 

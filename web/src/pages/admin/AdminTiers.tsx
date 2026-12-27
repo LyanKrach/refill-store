@@ -30,6 +30,7 @@ interface TierDraft {
   label: string;
   minSpentUsd: string;
   discountPercent: string;
+  otherProductsDiscountPercent: string;
   profile: string;
 }
 
@@ -39,6 +40,7 @@ function toDraft(tiers: TierDefinition[]): TierDraft[] {
     label: entry.label,
     minSpentUsd: String(entry.minSpentUsd),
     discountPercent: String(entry.discountPercent),
+    otherProductsDiscountPercent: String(entry.otherProductsDiscountPercent ?? 0),
     profile: entry.profile,
   }));
 }
@@ -49,6 +51,7 @@ function toPayload(draft: TierDraft[]): TierDefinition[] {
     label: entry.label.trim(),
     minSpentUsd: Number(entry.minSpentUsd) || 0,
     discountPercent: Number(entry.discountPercent) || 0,
+    otherProductsDiscountPercent: Number(entry.otherProductsDiscountPercent) || 0,
     profile: entry.profile.trim(),
   }));
 }
@@ -79,12 +82,23 @@ function validate(draft: TierDraft[]): Map<number, string> {
         return;
       }
       if (row.discountPercent < previous.discountPercent) {
-        errors.set(index, `No puede dar menos que ${previous.label} (−${previous.discountPercent}%).`);
+        errors.set(index, `Desc. juegos no puede ser menor que ${previous.label} (−${previous.discountPercent}%).`);
+        return;
+      }
+      if (row.otherProductsDiscountPercent < previous.otherProductsDiscountPercent) {
+        errors.set(
+          index,
+          `Desc. otros no puede ser menor que ${previous.label} (−${previous.otherProductsDiscountPercent}%).`
+        );
         return;
       }
     }
-    if (row.discountPercent < 0 || row.discountPercent > 50) {
-      errors.set(index, 'El descuento va de 0% a 50%.');
+    if (row.discountPercent < 0 || row.discountPercent > 100) {
+      errors.set(index, 'El descuento de juegos va de 0% a 100%.');
+      return;
+    }
+    if (row.otherProductsDiscountPercent < 0 || row.otherProductsDiscountPercent > 100) {
+      errors.set(index, 'El descuento de otros productos va de 0% a 100%.');
     }
   });
 
@@ -239,8 +253,9 @@ export function AdminTiers() {
         <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" aria-hidden />
         <div className="text-xs leading-relaxed text-slate-300">
           <p>
-            El descuento se aplica solo a cada compra, sobre el precio del paquete, y se suma al
-            cupón si el cliente usa uno.
+            El descuento se aplica solo a cada compra según el tipo de producto (juegos de recarga
+            directa vs. Gift Cards, pines, streaming y otros), y se suma al cupón si el cliente usa
+            uno.
           </p>
           <p className="mt-1">
             Los nombres de nivel no se pueden agregar ni quitar porque están escritos en el perfil
@@ -251,10 +266,11 @@ export function AdminTiers() {
 
       <Card className="p-0">
         {/* Encabezado sólo en pantallas anchas: en móvil cada fila se lee sola. */}
-        <div className="hidden border-b border-base-600 px-4 py-2.5 text-[11px] font-bold uppercase tracking-wide text-slate-500 sm:grid sm:grid-cols-[minmax(0,1.4fr)_110px_110px_minmax(0,1.6fr)] sm:gap-3">
+        <div className="hidden border-b border-base-600 px-4 py-2.5 text-[11px] font-bold uppercase tracking-wide text-slate-500 sm:grid sm:grid-cols-[minmax(0,1.3fr)_105px_125px_135px_minmax(0,1.5fr)] sm:gap-3">
           <span>Nivel</span>
           <span>Desde (USD)</span>
-          <span>Descuento</span>
+          <span>Desc. Juegos (%)</span>
+          <span>Desc. Otros (%)</span>
           <span>Perfil</span>
         </div>
 
@@ -271,7 +287,7 @@ export function AdminTiers() {
                   error && 'bg-red-500/5'
                 )}
               >
-                <div className="sm:grid sm:grid-cols-[minmax(0,1.4fr)_110px_110px_minmax(0,1.6fr)] sm:items-center sm:gap-3">
+                <div className="sm:grid sm:grid-cols-[minmax(0,1.3fr)_105px_125px_135px_minmax(0,1.5fr)] sm:items-center sm:gap-3">
                   <div className="flex items-center gap-2">
                     <span className="shrink-0 text-lg" aria-hidden>
                       {meta.icon}
@@ -284,6 +300,9 @@ export function AdminTiers() {
                   </div>
 
                   <div className="mt-2 sm:mt-0">
+                    <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500 sm:hidden">
+                      Desde (USD)
+                    </p>
                     <Input
                       type="number"
                       min={0}
@@ -299,19 +318,43 @@ export function AdminTiers() {
                   </div>
 
                   <div className="mt-2 sm:mt-0">
+                    <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500 sm:hidden">
+                      Desc. Juegos (%)
+                    </p>
                     <Input
                       type="number"
                       min={0}
-                      max={50}
+                      max={100}
                       step="0.1"
                       inputMode="decimal"
                       value={row.discountPercent}
                       onChange={(event) => update(index, { discountPercent: event.target.value })}
-                      aria-label={`Descuento de ${meta.label}`}
+                      aria-label={`Descuento en juegos de ${meta.label}`}
                     />
                   </div>
 
                   <div className="mt-2 sm:mt-0">
+                    <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500 sm:hidden">
+                      Desc. Otros (%)
+                    </p>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step="0.1"
+                      inputMode="decimal"
+                      value={row.otherProductsDiscountPercent}
+                      onChange={(event) =>
+                        update(index, { otherProductsDiscountPercent: event.target.value })
+                      }
+                      aria-label={`Descuento en gift cards y otros de ${meta.label}`}
+                    />
+                  </div>
+
+                  <div className="mt-2 sm:mt-0">
+                    <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500 sm:hidden">
+                      Perfil
+                    </p>
                     <Input
                       value={row.profile}
                       onChange={(event) => update(index, { profile: event.target.value.slice(0, 80) })}

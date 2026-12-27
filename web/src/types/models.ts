@@ -927,12 +927,16 @@ export interface ChatbotProfile {
   welcomeMessage: string;
 }
 
+export type LoyaltyDiscountGroup = 'direct_game' | 'other';
+export type ProductPricingMode = 'markup_pct' | 'fixed_profit_usd';
+
 /** Un escalón de la escalera de fidelidad, tal como lo publica el backend. */
 export interface TierDefinition {
   tier: UserTier;
   label: string;
   minSpentUsd: number;
   discountPercent: number;
+  otherProductsDiscountPercent: number;
   profile: string;
 }
 
@@ -1114,6 +1118,20 @@ export interface PricePreview {
   totalBs: number;
   rate: number;
   tierPercent: number;
+  tierDirectPercent?: number;
+  tierOtherPercent?: number;
+  tierDiscountUsd?: number;
+  loyaltyDiscountGroup?: LoyaltyDiscountGroup;
+  loyaltyBreakdown?: {
+    directCount: number;
+    otherCount: number;
+    directSubtotalUsd: number;
+    otherSubtotalUsd: number;
+    directDiscountUsd: number;
+    otherDiscountUsd: number;
+    directPercent: number;
+    otherPercent: number;
+  };
   tier: UserTier;
   couponCode: string | null;
   couponError: string | null;
@@ -1131,6 +1149,7 @@ export interface MeResponse {
   unreadNotifications: number;
   recentOrders: Order[];
   tierDiscountPercent: number;
+  tierOtherProductsDiscountPercent?: number;
   /** Deriva de tener ficha de creador activa; no es un rol. */
   isCreator: boolean;
 }

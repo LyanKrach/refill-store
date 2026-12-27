@@ -11,7 +11,7 @@
  * la configuración usa `services/users.activeLadder()`; los umbrales por
  * defecto sólo entran en juego si el documento nunca se editó.
  */
-import type { TierDefinition, UserTier } from '../types/models';
+import type { Game, LoyaltyDiscountGroup, Product, TierDefinition, UserTier } from '../types/models';
 
 export type { TierDefinition };
 
@@ -36,18 +36,18 @@ export const TIER_ORDER: readonly UserTier[] = [
 /** El escalón más bajo: respaldo ante un perfil sin nivel o con uno desconocido. */
 export const BASE_TIER: UserTier = TIER_ORDER[0];
 
-/** Techo defensivo: un descuento mayor que esto es con seguridad un error de tipeo. */
-export const MAX_DISCOUNT_PERCENT = 50;
+/** Techo defensivo para los descuentos porcentuales. */
+export const MAX_DISCOUNT_PERCENT = 100;
 
 export const DEFAULT_TIERS: readonly TierDefinition[] = [
-  { tier: 'hierro', label: 'Hierro', minSpentUsd: 0, discountPercent: 0, profile: 'Cliente inicial' },
-  { tier: 'bronce', label: 'Bronce', minSpentUsd: 51, discountPercent: 0.5, profile: 'Primer descuento desbloqueado' },
-  { tier: 'plata', label: 'Plata', minSpentUsd: 101, discountPercent: 1, profile: 'Cliente recurrente' },
-  { tier: 'oro', label: 'Oro', minSpentUsd: 201, discountPercent: 1.5, profile: 'Comprador frecuente' },
-  { tier: 'platino', label: 'Platino', minSpentUsd: 331, discountPercent: 2, profile: 'Usuario VIP' },
-  { tier: 'esmeralda', label: 'Esmeralda', minSpentUsd: 500, discountPercent: 2.5, profile: 'Usuario élite' },
-  { tier: 'rubi', label: 'Rubí', minSpentUsd: 701, discountPercent: 3, profile: 'Pequeño revendedor / Pro' },
-  { tier: 'diamante', label: 'Diamante', minSpentUsd: 1000, discountPercent: 3.5, profile: 'Revendedor mayorista / Partner' },
+  { tier: 'hierro', label: 'Hierro', minSpentUsd: 0, discountPercent: 0, otherProductsDiscountPercent: 0, profile: 'Cliente inicial' },
+  { tier: 'bronce', label: 'Bronce', minSpentUsd: 51, discountPercent: 0.5, otherProductsDiscountPercent: 0.3, profile: 'Primer descuento desbloqueado' },
+  { tier: 'plata', label: 'Plata', minSpentUsd: 101, discountPercent: 1, otherProductsDiscountPercent: 0.6, profile: 'Cliente recurrente' },
+  { tier: 'oro', label: 'Oro', minSpentUsd: 201, discountPercent: 1.5, otherProductsDiscountPercent: 0.9, profile: 'Comprador frecuente' },
+  { tier: 'platino', label: 'Platino', minSpentUsd: 331, discountPercent: 2, otherProductsDiscountPercent: 1.2, profile: 'Usuario VIP' },
+  { tier: 'esmeralda', label: 'Esmeralda', minSpentUsd: 500, discountPercent: 3, otherProductsDiscountPercent: 1.5, profile: 'Usuario élite' },
+  { tier: 'rubi', label: 'Rubí', minSpentUsd: 701, discountPercent: 4, otherProductsDiscountPercent: 1.8, profile: 'Pequeño revendedor / Pro' },
+  { tier: 'diamante', label: 'Diamante', minSpentUsd: 1000, discountPercent: 5, otherProductsDiscountPercent: 2.1, profile: 'Revendedor mayorista / Partner' },
 ] as const;
 
 function defaultFor(tier: UserTier): TierDefinition {
@@ -57,6 +57,33 @@ function defaultFor(tier: UserTier): TierDefinition {
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
   return Math.min(max, Math.max(min, value));
+}
+
+/**
+ * Clasifica si un producto pertenece al grupo de recarga directa de videojuegos (`true`)
+ * o al grupo de Gift Cards / pines / streaming / suscripciones / otros (`false`).
+ */
+export function isDirectRechargeGame(
+  game: Pick<Game, 'providerFamily' | 'requiresPlayerData' | 'loyaltyDiscountGroup'> | null | undefined,
+  product?: Pick<Product, 'fulfillment' | 'requiresDeliveryEmail' | 'loyaltyDiscountGroup'> | null
+): boolean {
+  if (product?.loyaltyDiscountGroup === 'direct_game') return true;
+  if (product?.loyaltyDiscountGroup === 'other') return false;
+  if (game?.loyaltyDiscountGroup === 'direct_game') return true;
+  if (game?.loyaltyDiscountGroup === 'other') return false;
+
+  if (product?.fulfillment === 'instant_inventory') return false;
+  if (product?.requiresDeliveryEmail === true) return false;
+
+  const family = game?.providerFamily;
+  if (family === 'gift_card' || family === 'game_key' || family === 'streaming' || family === 'ia') {
+    return false;
+  }
+  if (family === 'topup') {
+    return true;
+  }
+
+  return game?.requiresPlayerData !== false;
 }
 
 /**
@@ -86,6 +113,11 @@ export function normalizeLadder(stored: unknown): TierDefinition[] {
     const profile =
       typeof stored_?.profile === 'string' && stored_.profile.trim() ? stored_.profile.trim() : fallback.profile;
     const discountPercent = clamp(Number(stored_?.discountPercent ?? fallback.discountPercent), 0, MAX_DISCOUNT_PERCENT);
+    const otherProductsDiscountPercent = clamp(
+      Number(stored_?.otherProductsDiscountPercent ?? fallback.otherProductsDiscountPercent),
+      0,
+      MAX_DISCOUNT_PERCENT
+    );
 
     // El primer escalón siempre arranca en cero, y cada uno siguiente tiene que
     // superar al anterior: si no, un tramo quedaría sin poder alcanzarse nunca.
@@ -93,7 +125,7 @@ export function normalizeLadder(stored: unknown): TierDefinition[] {
     if (minSpentUsd <= previousMin) minSpentUsd = previousMin + 1;
     previousMin = minSpentUsd;
 
-    return { tier, label, minSpentUsd, discountPercent, profile };
+    return { tier, label, minSpentUsd, discountPercent, otherProductsDiscountPercent, profile };
   });
 }
 
@@ -107,18 +139,32 @@ export function tierForSpend(totalSpentUsd: number, ladder: readonly TierDefinit
   return BASE_TIER;
 }
 
+/** Ambos porcentajes de descuento del nivel (juegos directos y otros productos). */
+export function tierDiscountRates(
+  tier: UserTier,
+  ladder: readonly TierDefinition[] = DEFAULT_TIERS
+): { directPercent: number; otherPercent: number } {
+  const entry = ladder.find((item) => item.tier === tier);
+  if (!entry) return { directPercent: 0, otherPercent: 0 };
+  return {
+    directPercent: entry.discountPercent ?? 0,
+    otherPercent: entry.otherProductsDiscountPercent ?? defaultFor(tier).otherProductsDiscountPercent,
+  };
+}
+
 /**
  * Descuento permanente del nivel, en porcentaje.
  *
- * Un nivel desconocido (un perfil viejo con un nombre que ya no existe) cae a
- * cero en vez de reventar: el usuario pierde el descuento hasta su próxima
- * compra, que es cuando se recalcula, y nunca se le cobra de menos.
+ * Por defecto devuelve el porcentaje de juegos de recarga directa para
+ * retrocompatibilidad; pasa `group = 'other'` para Gift Cards, pines, streaming y otros.
  */
 export function tierDiscountPercent(
   tier: UserTier,
-  ladder: readonly TierDefinition[] = DEFAULT_TIERS
+  ladder: readonly TierDefinition[] = DEFAULT_TIERS,
+  group: LoyaltyDiscountGroup = 'direct_game'
 ): number {
-  return ladder.find((entry) => entry.tier === tier)?.discountPercent ?? 0;
+  const rates = tierDiscountRates(tier, ladder);
+  return group === 'other' ? rates.otherPercent : rates.directPercent;
 }
 
 export function tierDefinition(

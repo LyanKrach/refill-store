@@ -36,7 +36,7 @@ import {
   products,
   providerSync,
 } from '../config/firebase';
-import { applyMargin, applyMarginWithProfitFloor, round } from '../lib/money';
+import { applyMarginWithProfitFloor, round } from '../lib/money';
 import { slugify } from '../lib/ids';
 import { log } from '../lib/logger';
 import { resolveRegionInfo, extractPackageRegionNotice, calculateGameSortOrder } from '../lib/regions';
@@ -2206,7 +2206,18 @@ export function resolveCentralOnePrice(input: {
   enforceFloorOnLocked?: boolean;
   currentPriceUsd?: number;
   priceLocked?: boolean;
+  pricingMode?: 'markup_pct' | 'fixed_profit_usd' | null;
+  fixedProfitUsd?: number | null;
 }): { priceUsd: number; freshPrice: number; floorOverride: boolean } {
+  const hasFixedProfit =
+    input.pricingMode === 'fixed_profit_usd' &&
+    typeof input.fixedProfitUsd === 'number' &&
+    Number.isFinite(input.fixedProfitUsd) &&
+    input.fixedProfitUsd > 0;
+  if (hasFixedProfit) {
+    const fixedPrice = round(input.costUsd + input.fixedProfitUsd!, 2);
+    return { priceUsd: fixedPrice, freshPrice: fixedPrice, floorOverride: false };
+  }
   const floor = Number.isFinite(input.profitFloorUsd) && input.profitFloorUsd > 0 ? input.profitFloorUsd : 0;
   const freshPrice = applyMarginWithProfitFloor(input.costUsd, input.marginPercent, floor, input.roundToUsd);
   if (input.priceLocked === true && typeof input.currentPriceUsd === 'number') {
@@ -2445,6 +2456,8 @@ export function planCentralOneCombos(input: CentralOneComboPlanInput): {
       profitFloorUsd,
       currentPriceUsd: typeof current?.priceUsd === 'number' ? current.priceUsd : undefined,
       priceLocked: current?.priceLocked === true,
+      pricingMode: current?.pricingMode === 'fixed_profit_usd' ? 'fixed_profit_usd' : undefined,
+      fixedProfitUsd: typeof current?.fixedProfitUsd === 'number' ? current.fixedProfitUsd : undefined,
     });
 
     const adminDisabled = current?.adminDisabled === true;
@@ -2536,13 +2549,18 @@ export function planFreeFireLevelUpCombo(input: FreeFireLevelUpComboInput): DocD
         null
       )
     : 0;
-  const freshPrice = applyMargin(costUsd, input.pricing.marginPercent, input.pricing.roundToUsd);
   const current = input.existingProduct;
-
-  let priceUsd = freshPrice;
-  if (current && current.priceLocked === true && typeof current.priceUsd === 'number') {
-    priceUsd = costUsd > current.priceUsd ? freshPrice : current.priceUsd;
-  }
+  const { priceUsd } = resolveCentralOnePrice({
+    costUsd,
+    marginPercent: input.pricing.marginPercent,
+    roundToUsd: input.pricing.roundToUsd,
+    profitFloorUsd: 0,
+    enforceFloorOnLocked: false,
+    currentPriceUsd: typeof current?.priceUsd === 'number' ? current.priceUsd : undefined,
+    priceLocked: current?.priceLocked === true,
+    pricingMode: current?.pricingMode === 'fixed_profit_usd' ? 'fixed_profit_usd' : undefined,
+    fixedProfitUsd: typeof current?.fixedProfitUsd === 'number' ? current.fixedProfitUsd : undefined,
+  });
 
   const adminDisabled = current?.adminDisabled === true;
   const active = inStock && !adminDisabled;
@@ -2928,6 +2946,8 @@ function upsertGame(
       enforceFloorOnLocked,
       currentPriceUsd: currentPrice,
       priceLocked: current.priceLocked === true,
+      pricingMode: current.pricingMode === 'fixed_profit_usd' ? 'fixed_profit_usd' : undefined,
+      fixedProfitUsd: typeof current.fixedProfitUsd === 'number' ? current.fixedProfitUsd : undefined,
     });
     if (floorOverride) {
       log.warn(

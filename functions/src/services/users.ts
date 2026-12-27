@@ -24,7 +24,14 @@ import { getPhoneLookupVariants, normalizePhone, normalizeWhatsappPhoneE164 } fr
 import { getConfig } from './settings';
 import { sendWelcomeEmail } from './welcomeEmail';
 import type { AuthUser } from '../middleware/auth';
-import type { TierDefinition, UserProfile, UserRole, UserTier, WalletTransaction } from '../types/models';
+import type {
+  LoyaltyDiscountGroup,
+  TierDefinition,
+  UserProfile,
+  UserRole,
+  UserTier,
+  WalletTransaction,
+} from '../types/models';
 
 /**
  * Escalera vigente: la que el administrador dejó guardada, ya saneada.
@@ -42,9 +49,19 @@ export async function tierForSpend(totalSpentUsd: number): Promise<UserTier> {
   return tiers.tierForSpend(totalSpentUsd, await activeLadder());
 }
 
+/** Ambos porcentajes de descuento del nivel, con la escalera vigente. */
+export async function tierDiscountRates(
+  tier: UserTier
+): Promise<{ directPercent: number; otherPercent: number }> {
+  return tiers.tierDiscountRates(tier, await activeLadder());
+}
+
 /** Descuento permanente del nivel, con la escalera vigente. */
-export async function tierDiscountPercent(tier: UserTier): Promise<number> {
-  return tiers.tierDiscountPercent(tier, await activeLadder());
+export async function tierDiscountPercent(
+  tier: UserTier,
+  group: LoyaltyDiscountGroup = 'direct_game'
+): Promise<number> {
+  return tiers.tierDiscountPercent(tier, await activeLadder(), group);
 }
 
 

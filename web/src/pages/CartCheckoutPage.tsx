@@ -58,7 +58,7 @@ import { EmptyState, FullPageLoader } from '@/components/ui/Feedback';
 import type { EnrichedFreeFireProfile } from '@/components/PlayerProfileCard';
 import { ROUTES } from '@/lib/constants';
 import { readCreatorCode } from '@/lib/creatorCode';
-import { formatBs, formatUsd } from '@/lib/format';
+import { TIER_META, formatBs, formatUsd } from '@/lib/format';
 import { cn, errorMessage } from '@/lib/utils';
 import type { CreateOrderResponse, PricePreview } from '@/types/models';
 
@@ -1086,12 +1086,43 @@ export function CartCheckoutPage() {
                 </dd>
               </div>
             )}
-            {preview && preview.tierPercent > 0 && (
-              <p className="flex items-center gap-1 text-[11px] text-emerald-300">
-                <Sparkles className="h-3 w-3" aria-hidden />
-                Nivel {preview.tier}: −{preview.tierPercent}% aplicado.
-              </p>
-            )}
+            {preview &&
+              (() => {
+                const tierLabel = TIER_META[preview.tier]?.label ?? preview.tier;
+                const b = preview.loyaltyBreakdown;
+                const fmtPct = (v: number) => String(v).replace('.', ',');
+                if (
+                  b &&
+                  b.directCount > 0 &&
+                  b.otherCount > 0 &&
+                  (b.directPercent > 0 || b.otherPercent > 0)
+                ) {
+                  return (
+                    <p className="flex items-center gap-1 text-[11px] text-emerald-300">
+                      <Sparkles className="h-3 w-3 shrink-0" aria-hidden />
+                      Nivel {tierLabel}: −{fmtPct(b.directPercent)}% juegos · −
+                      {fmtPct(b.otherPercent)}% otros.
+                    </p>
+                  );
+                }
+                if (b && b.otherCount > 0 && b.directCount === 0 && b.otherPercent > 0) {
+                  return (
+                    <p className="flex items-center gap-1 text-[11px] text-emerald-300">
+                      <Sparkles className="h-3 w-3 shrink-0" aria-hidden />
+                      Nivel {tierLabel}: −{fmtPct(b.otherPercent)}% Gift Cards y otros aplicado.
+                    </p>
+                  );
+                }
+                if (preview.tierPercent > 0) {
+                  return (
+                    <p className="flex items-center gap-1 text-[11px] text-emerald-300">
+                      <Sparkles className="h-3 w-3 shrink-0" aria-hidden />
+                      Nivel {tierLabel}: −{fmtPct(preview.tierPercent)}% juegos aplicado.
+                    </p>
+                  );
+                }
+                return null;
+              })()}
             {(preview?.walletAppliedUsd ?? 0) > 0 && (
               <div className="flex justify-between gap-2">
                 <dt className="text-amber-300">RefillCoins</dt>

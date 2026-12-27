@@ -94,6 +94,8 @@ export interface Game {
   provider?: 'inefable' | 'fazercards' | 'centralone' | 'manual';
   /** Familia que define cómo se agrupa y entrega el producto. */
   providerFamily?: 'topup' | 'gift_card' | 'game_key' | 'streaming' | 'ia';
+  /** Override opcional para el grupo de descuento de lealtad. */
+  loyaltyDiscountGroup?: LoyaltyDiscountGroup | null;
   /** Las gift cards y keys se compran sin ID de jugador. */
   requiresPlayerData?: boolean;
   /**
@@ -279,6 +281,12 @@ export interface Product {
   costUsd: number;
   /** Precio de venta al público, en USD. */
   priceUsd: number;
+  /** Regla de precio: porcentaje sobre costo (`markup_pct`) o ganancia fija en USD (`fixed_profit_usd`). */
+  pricingMode?: ProductPricingMode;
+  /** Ganancia fija en USD cuando `pricingMode === 'fixed_profit_usd'`. */
+  fixedProfitUsd?: number | null;
+  /** Override opcional para el grupo de descuento de lealtad. */
+  loyaltyDiscountGroup?: LoyaltyDiscountGroup | null;
   /** Precio tachado para mostrar descuento. `null` si no aplica. */
   compareAtUsd: number | null;
   /** Secuencia de llamadas al proveedor. Vacío en productos manuales. */
@@ -508,6 +516,10 @@ export interface OrderCartItem {
   packageIds?: Array<number | string>;
   providerGameId?: number | string | null;
   providerFamily?: 'topup' | 'gift_card' | 'game_key' | 'streaming' | 'ia';
+  /** Grupo de descuento de lealtad aplicado al ítem. */
+  loyaltyDiscountGroup?: LoyaltyDiscountGroup;
+  /** Porcentaje de descuento de lealtad aplicado al ítem. */
+  loyaltyDiscountPercent?: number;
   quantity: number;
   unitPriceUsd: number;
   unitCostUsd: number;
@@ -608,6 +620,10 @@ export interface OrderPricing {
   /** Costo del proveedor, para calcular utilidad. Sólo lo ve el staff. */
   costUsd: number;
   profitUsd: number;
+  /** Desglose informativo del descuento por nivel de lealtad. */
+  tierDiscountUsd?: number;
+  tierDirectPercent?: number;
+  tierOtherPercent?: number;
   /** Marca si el saldo descontado ya fue devuelto tras fallar la orden. */
   walletRefunded?: boolean;
 }
@@ -881,14 +897,20 @@ export interface OrderEvent {
 // ---------------------------------------------------------------------------
 
 export type UserRole = 'user' | 'staff' | 'admin';
+export type LoyaltyDiscountGroup = 'direct_game' | 'other';
+
+export type ProductPricingMode = 'markup_pct' | 'fixed_profit_usd';
+
 /** Un escalón de la escalera de fidelidad. Los umbrales viven en `config/app.tiers`. */
 export interface TierDefinition {
   tier: UserTier;
   label: string;
   /** Gasto acumulado (en USD) a partir del cual se entra al nivel. */
   minSpentUsd: number;
-  /** Descuento permanente, en porcentaje. */
+  /** Descuento permanente en juegos de recarga directa, en porcentaje. */
   discountPercent: number;
+  /** Descuento permanente en Gift Cards, pines, streaming y otros productos, en porcentaje. */
+  otherProductsDiscountPercent: number;
   /** Cómo se describe al cliente en ese escalón. */
   profile: string;
 }

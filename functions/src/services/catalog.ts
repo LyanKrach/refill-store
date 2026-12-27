@@ -2,7 +2,7 @@
 import { db, games, products, now } from '../config/firebase';
 import { FieldPath, FieldValue } from 'firebase-admin/firestore';
 import { notFound, failedPrecondition } from '../lib/errors';
-import { applyMargin, round, usdToBs } from '../lib/money';
+import { resolveProductPriceUsd, round, usdToBs } from '../lib/money';
 import { DEFAULT_PLAYER_FIELD } from '../types/models';
 import { paginate, type Page } from '../lib/pagination';
 import { FAZER_FREE_FIRE_ID, INEFABLE_FREE_FIRE_ID } from '../lib/storefront';
@@ -1049,7 +1049,13 @@ export async function repriceProducts(options: {
   let pending = 0;
 
   for (const product of target) {
-    const next = applyMargin(product.costUsd, options.marginPercent, options.roundToUsd);
+    const next = resolveProductPriceUsd({
+      costUsd: product.costUsd,
+      marginPercent: options.marginPercent,
+      roundToUsd: options.roundToUsd,
+      pricingMode: product.pricingMode,
+      fixedProfitUsd: product.fixedProfitUsd,
+    });
     if (round(next, 4) === round(product.priceUsd, 4)) continue;
 
     changes.push({ id: product.id, from: product.priceUsd, to: next });

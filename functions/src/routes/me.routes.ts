@@ -35,9 +35,10 @@ meRouter.get(
       userAgent: userAgent(req),
     });
 
-    const [recentOrders, unread] = await Promise.all([
+    const [recentOrders, unread, tierRates] = await Promise.all([
       ordersService.listOrders({ uid: user.uid, limit: 5 }),
       users().doc(user.uid).collection('notifications').where('read', '==', false).count().get(),
+      usersService.tierDiscountRates(profile.tier),
     ]);
 
     ok(res, {
@@ -46,7 +47,8 @@ meRouter.get(
       isStaff: user.isStaff,
       unreadNotifications: unread.data().count,
       recentOrders: recentOrders.map(ordersService.toCustomerOrder),
-      tierDiscountPercent: await usersService.tierDiscountPercent(profile.tier),
+      tierDiscountPercent: tierRates.directPercent,
+      tierOtherProductsDiscountPercent: tierRates.otherPercent,
       isCreator: Boolean((await creatorsService.getCreator(user.uid))?.active),
     });
   })
