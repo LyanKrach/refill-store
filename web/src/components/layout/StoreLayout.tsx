@@ -1008,6 +1008,8 @@ function MobileCategoryDock() {
   const pathname = location.pathname;
   if (
     pathname.startsWith('/comprar') ||
+    pathname.startsWith('/carrito') ||
+    pathname.startsWith('/checkout/carrito') ||
     pathname.startsWith('/orden') ||
     pathname.startsWith('/admin') ||
     pathname.startsWith('/entrar')

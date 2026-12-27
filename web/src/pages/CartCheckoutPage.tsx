@@ -1,13 +1,14 @@
 /**
  * Checkout del Carrito Global (`/carrito`).
- * Permite pagar múltiples productos de uno o varios juegos en una sola orden
- * con 1 sola cuenta (`playerId`/`serverId`) por juego y soporte mixto auto + manual.
+ * - 1 sola cuenta (`playerId`/`serverId`) por juego, con `VerifiedPlayerCard` compartida.
+ * - Diseño ultra compacto en móvil (`< lg`) con barra fija inferior y acordeón de extras.
  */
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   BadgeCheck,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   Info,
   Loader2,
@@ -21,7 +22,12 @@ import {
 import toast from 'react-hot-toast';
 import { api, ApiError, isFazerCardsStorefront } from '@/lib/api';
 import { useAuth } from '@/providers/AuthProvider';
-import { useCart, createEmptyGameAccount, type CartGameAccount, type CartItem } from '@/providers/CartProvider';
+import {
+  useCart,
+  createEmptyGameAccount,
+  type CartGameAccount,
+  type CartItem,
+} from '@/providers/CartProvider';
 import { useConfig } from '@/providers/ConfigProvider';
 import { useGameCatalog } from '@/hooks/useCatalog';
 import { useWallet } from '@/hooks/useAccount';
@@ -41,6 +47,7 @@ import {
   fieldsAreValid,
   gameFields,
 } from '@/features/catalog/PlayerFields';
+import { VerifiedPlayerCard } from '@/features/catalog/VerifiedPlayerCard';
 import { resolveFazerValidationCategory } from '@/features/catalog/validation';
 import { PaymentStep } from '@/features/checkout/PaymentStep';
 import { OpenOrdersDialog } from '@/features/checkout/OpenOrdersDialog';
@@ -48,6 +55,7 @@ import { WalletMixControl } from '@/features/checkout/WalletMixControl';
 import { Button, ButtonLink } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Field';
 import { EmptyState, FullPageLoader } from '@/components/ui/Feedback';
+import type { EnrichedFreeFireProfile } from '@/components/PlayerProfileCard';
 import { ROUTES } from '@/lib/constants';
 import { readCreatorCode } from '@/lib/creatorCode';
 import { formatBs, formatUsd } from '@/lib/format';
@@ -92,6 +100,7 @@ function CartGameCard({
   const game = catalogQuery.data?.game ?? null;
   const fields = useMemo(() => gameFields(game), [game]);
   const [verifying, setVerifying] = useState(false);
+  const [editIdOpen, setEditIdOpen] = useState(false);
 
   const anyRequiresEmail = group.items.some((item) => item.requiresDeliveryEmail === true);
   const anyNeedsPhone = group.items.some(
@@ -130,6 +139,10 @@ function CartGameCard({
       ? game.requiresPlayerData !== false && game.validatesPlayerId === true
       : Boolean(validationCategory && isFazerCardsStorefront());
 
+  const isSingleFieldForm = fields.length <= 1;
+  const showVerifiedSummary = Boolean(needsAccountId && account.verified && account.playerId.trim());
+  const showAccountInputs = needsAccountId && (!showVerifiedSummary || editIdOpen);
+
   const accountValid = useMemo(() => {
     if (needsAccountId) {
       if (game && fields.length > 0) {
@@ -147,7 +160,16 @@ function CartGameCard({
       return { ok: false, reason: `Ingresa un teléfono válido para ${group.gameName}.` };
     }
     return { ok: true, reason: null };
-  }, [needsAccountId, game, fields, syncedValues, group.gameName, account, anyRequiresEmail, anyNeedsPhone]);
+  }, [
+    needsAccountId,
+    game,
+    fields,
+    syncedValues,
+    group.gameName,
+    account,
+    anyRequiresEmail,
+    anyNeedsPhone,
+  ]);
 
   useEffect(() => {
     onValidityChange(group.gameId, accountValid.ok, accountValid.reason);
@@ -161,6 +183,8 @@ function CartGameCard({
       playerId: nextPrimary,
       serverId: nextSecondary,
       verified: false,
+      verifiedRegion: null,
+      verifiedProfile: null,
       playerNickname: '',
     });
   };
@@ -178,7 +202,10 @@ function CartGameCard({
       const result = await api.post<{
         valid: boolean;
         playerName: string | null;
+        region: string | null;
+        status?: 'valid' | 'invalid' | 'unverified';
         message?: string;
+        profile?: EnrichedFreeFireProfile | null;
       }>(`/games/${encodeURIComponent(game.id)}/validate-player`, {
         playerId: pid,
         zoneId: zid || undefined,
@@ -186,14 +213,22 @@ function CartGameCard({
         productId: group.items[0]?.productId,
       });
       if (!result.valid) {
-        onUpdateAccount({ verified: false, playerNickname: '' });
+        onUpdateAccount({
+          verified: false,
+          verifiedRegion: null,
+          verifiedProfile: null,
+          playerNickname: '',
+        });
         toast.error(result.message || `No pudimos confirmar este ID de ${game.name}.`);
         return;
       }
       onUpdateAccount({
         verified: true,
         playerNickname: result.playerName ?? '',
+        verifiedRegion: result.region ?? null,
+        verifiedProfile: result.profile ?? null,
       });
+      setEditIdOpen(false);
       toast.success(
         result.playerName
           ? `Cuenta verificada: ${result.playerName}`
@@ -206,22 +241,26 @@ function CartGameCard({
     }
   };
 
+  const primaryField = fields[0];
+
   return (
-    <section className="card space-y-4">
-      <div className="flex items-center justify-between gap-3 border-b border-base-600/80 pb-3">
-        <div className="flex min-w-0 items-center gap-2.5">
+    <section className="card space-y-2.5 p-3 sm:space-y-4 sm:p-4">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           {group.gameImage && (
             <img
               src={group.gameImage}
               alt=""
-              className="h-9 w-9 shrink-0 rounded-xl object-cover"
+              className="h-7 w-7 shrink-0 rounded-lg object-cover sm:h-9 sm:w-9 sm:rounded-xl"
             />
           )}
           <div className="min-w-0">
-            <h2 className="truncate text-base font-bold text-white">{group.gameName}</h2>
-            <p className="text-xs text-slate-400">
-              {group.items.length} {group.items.length === 1 ? 'producto' : 'productos'} · 1 cuenta compartida
-            </p>
+            <h2 className="truncate text-sm font-bold text-white sm:text-base">{group.gameName}</h2>
+            {group.items.length > 1 && (
+              <p className="text-[11px] text-slate-400">
+                {group.items.length} productos · 1 cuenta
+              </p>
+            )}
           </div>
         </div>
         <Link
@@ -232,56 +271,95 @@ function CartGameCard({
         </Link>
       </div>
 
-      {/* Formulario único de cuenta por juego */}
-      {needsAccountId && (
-        <div className="space-y-3 rounded-xl border border-base-600 bg-base-900/60 p-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs font-semibold uppercase tracking-wide text-slate-300">
-              Datos de tu cuenta de {group.gameName}
-            </p>
-            {account.verified && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
-                <BadgeCheck className="h-3.5 w-3.5" aria-hidden />
-                {account.playerNickname || 'Verificado'}
-              </span>
-            )}
-          </div>
+      {/* Cuenta compartida del juego */}
+      {showVerifiedSummary && (
+        <VerifiedPlayerCard
+          uid={account.playerId}
+          serverId={account.serverId || null}
+          nickname={account.playerNickname}
+          region={account.verifiedRegion}
+          profile={account.verifiedProfile}
+          compact
+          singleLineWhenNoProfile={!account.verifiedProfile}
+          changeOpen={editIdOpen}
+          onToggleChange={() => setEditIdOpen((prev) => !prev)}
+          changeLabel="Cambiar ID"
+        />
+      )}
 
-          {game && fields.length > 0 ? (
-            <PlayerFields
-              fields={fields}
-              values={syncedValues}
-              onChange={handlePlayerFieldsChange}
-              showErrors={Boolean(account.playerId.trim() || account.serverId.trim())}
-              idPrefix={`cart-${group.gameId}`}
-            />
-          ) : (
-            <Input
-              label={`ID de ${group.gameName}`}
-              placeholder="Ej: 123456789"
-              value={account.playerId}
-              onChange={(e) =>
-                onUpdateAccount({
-                  playerId: e.target.value,
-                  verified: false,
-                  playerNickname: '',
-                })
-              }
-            />
+      {showAccountInputs && (
+        <div
+          className={cn(
+            'space-y-2',
+            showVerifiedSummary && 'border-t border-white/5 pt-2.5'
           )}
-
-          {supportsVerification && (
-            <div className="flex justify-end">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                loading={verifying}
-                onClick={handleVerifyPlayer}
-                leftIcon={<BadgeCheck className="h-3.5 w-3.5" aria-hidden />}
-              >
-                Verificar ID
-              </Button>
+        >
+          {game && fields.length > 0 && !isSingleFieldForm ? (
+            <>
+              <PlayerFields
+                fields={fields}
+                values={syncedValues}
+                onChange={handlePlayerFieldsChange}
+                showErrors={Boolean(account.playerId.trim() || account.serverId.trim())}
+                idPrefix={`cart-${group.gameId}`}
+              />
+              {supportsVerification && (
+                <div className="flex justify-end">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    loading={verifying}
+                    onClick={handleVerifyPlayer}
+                    className="h-10"
+                    leftIcon={<BadgeCheck className="h-3.5 w-3.5" aria-hidden />}
+                  >
+                    Verificar
+                  </Button>
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="flex items-end gap-2">
+              <div className="min-w-0 flex-1">
+                <Input
+                  label={primaryField?.label || `ID de ${group.gameName}`}
+                  placeholder={primaryField?.placeholder || 'Ej: 123456789'}
+                  inputMode={primaryField?.type === 'number' ? 'numeric' : undefined}
+                  value={
+                    primaryField
+                      ? (syncedValues[primaryField.key] ?? account.playerId)
+                      : account.playerId
+                  }
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (primaryField) {
+                      handlePlayerFieldsChange({ ...syncedValues, [primaryField.key]: val });
+                    } else {
+                      onUpdateAccount({
+                        playerId: val,
+                        verified: false,
+                        verifiedRegion: null,
+                        verifiedProfile: null,
+                        playerNickname: '',
+                      });
+                    }
+                  }}
+                />
+              </div>
+              {supportsVerification && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  loading={verifying}
+                  onClick={handleVerifyPlayer}
+                  className="h-11 shrink-0 px-3.5"
+                  leftIcon={<BadgeCheck className="h-4 w-4" aria-hidden />}
+                >
+                  Verificar
+                </Button>
+              )}
             </div>
           )}
         </div>
@@ -294,25 +372,23 @@ function CartGameCard({
           placeholder="tucorreo@gmail.com"
           value={account.deliveryEmail}
           onChange={(e) => onUpdateAccount({ deliveryEmail: e.target.value })}
-          hint="Correo donde recibirás o se activará este producto manual."
         />
       )}
 
       {anyNeedsPhone && (
         <Input
-          label="Teléfono / WhatsApp de contacto"
+          label="Teléfono / WhatsApp"
           type="tel"
           placeholder="0412-1234567"
           value={account.contactPhone}
           onChange={(e) => onUpdateAccount({ contactPhone: e.target.value })}
-          hint="Nuestro equipo te escribirá aquí para completar la entrega manual."
         />
       )}
 
       {anyManual && (
         <Input
-          label="Datos adicionales / nota manual (opcional)"
-          placeholder="Ej: perfil deseado, horario o indicación para el asesor"
+          label="Nota manual (opcional)"
+          placeholder="Ej: perfil deseado o indicación para el asesor"
           value={account.manualData.nota ?? ''}
           onChange={(e) =>
             onUpdateAccount({
@@ -322,74 +398,78 @@ function CartGameCard({
         />
       )}
 
-      {/* Paquetes del juego */}
-      <ul className="divide-y divide-base-600/70 rounded-xl border border-base-600 bg-base-900/40">
+      {/* Paquetes del juego (máximo 2 líneas por ítem, sin borde anidado) */}
+      <ul className="divide-y divide-white/5 border-t border-white/5">
         {group.items.map((item) => {
           const isUnique = item.maxQuantity === 1;
+          const lineUsd = item.unitPriceUsd * item.quantity;
           return (
-            <li key={item.productId} className="flex flex-wrap items-center justify-between gap-3 p-3.5">
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <p className="text-sm font-semibold text-white">{item.productName}</p>
-                  <span
-                    className={cn(
-                      'rounded-full border px-2 py-0.5 text-[10px] font-semibold',
-                      item.fulfillmentType === 'manual'
-                        ? 'border-amber-500/30 bg-amber-500/15 text-amber-300'
-                        : 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
-                    )}
-                  >
-                    {item.fulfillmentType === 'manual' ? 'Manual' : 'Automático'}
-                  </span>
-                  {isUnique && (
-                    <span className="rounded-full border border-base-500 bg-base-700 px-2 py-0.5 text-[10px] font-semibold text-slate-300">
-                      Máx. 1
-                    </span>
-                  )}
-                </div>
-                <p className="mt-0.5 text-xs tabular text-slate-400">
-                  {formatUsd(item.unitPriceUsd)} c/u · {formatBs(toBs(item.unitPriceUsd * item.quantity))}
+            <li key={item.productId} className="space-y-1.5 pt-2.5 first:pt-2.5 sm:pt-3">
+              {/* Línea 1: Nombre + badge compacto */}
+              <div className="flex items-center gap-1.5">
+                <p className="min-w-0 flex-1 truncate text-sm font-semibold text-white">
+                  {item.productName}
                 </p>
+                <span
+                  className={cn(
+                    'shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold',
+                    item.fulfillmentType === 'manual'
+                      ? 'border-amber-500/30 bg-amber-500/15 text-amber-300'
+                      : 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
+                  )}
+                >
+                  {item.fulfillmentType === 'manual' ? 'Manual' : 'Auto'}
+                </span>
+                {isUnique && (
+                  <span className="shrink-0 rounded-full border border-base-500 bg-base-700 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300">
+                    Máx. 1
+                  </span>
+                )}
               </div>
 
-              <div className="flex items-center gap-2">
-                <div className="flex items-center gap-1 rounded-xl border border-base-600 bg-base-800 p-0.5">
+              {/* Línea 2: Precio USD · Bs + selector cantidad + eliminar */}
+              <div className="flex items-center justify-between gap-2">
+                <p className="min-w-0 truncate whitespace-nowrap text-xs tabular text-slate-300">
+                  <span className="font-bold text-white">{formatUsd(lineUsd)}</span>
+                  <span className="mx-1 text-slate-500">·</span>
+                  <span className="text-slate-400">{formatBs(toBs(lineUsd))}</span>
+                </p>
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <div className="flex items-center gap-0.5 rounded-xl border border-base-600 bg-base-900 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => onUpdateQty(item.productId, item.quantity - 1)}
+                      disabled={item.quantity <= 1}
+                      className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-base-700 disabled:opacity-30"
+                      aria-label={`Quitar una unidad de ${item.productName}`}
+                    >
+                      <Minus className="h-3.5 w-3.5" aria-hidden />
+                    </button>
+                    <span className="w-5 text-center text-xs font-bold tabular text-white">
+                      {item.quantity}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateQty(item.productId, item.quantity + 1)}
+                      disabled={item.quantity >= item.maxQuantity}
+                      title={isUnique ? 'Máx. 1 unidad por orden' : undefined}
+                      className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-base-700 disabled:opacity-30"
+                      aria-label={`Añadir una unidad de ${item.productName}`}
+                    >
+                      <Plus className="h-3.5 w-3.5" aria-hidden />
+                    </button>
+                  </div>
+
                   <button
                     type="button"
-                    onClick={() => onUpdateQty(item.productId, item.quantity - 1)}
-                    disabled={item.quantity <= 1}
-                    className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-300 transition hover:bg-base-700 disabled:opacity-30"
-                    aria-label={`Quitar una unidad de ${item.productName}`}
+                    onClick={() => onRemove(item.productId)}
+                    className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 transition hover:bg-red-500/10 hover:text-red-300"
+                    aria-label={`Eliminar ${item.productName}`}
                   >
-                    <Minus className="h-3.5 w-3.5" aria-hidden />
-                  </button>
-                  <span className="w-6 text-center text-xs font-bold tabular text-white">
-                    {item.quantity}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onUpdateQty(item.productId, item.quantity + 1)}
-                    disabled={item.quantity >= item.maxQuantity}
-                    title={isUnique ? 'Máx. 1 unidad por orden' : undefined}
-                    className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-300 transition hover:bg-base-700 disabled:opacity-30"
-                    aria-label={`Añadir una unidad de ${item.productName}`}
-                  >
-                    <Plus className="h-3.5 w-3.5" aria-hidden />
+                    <Trash2 className="h-4 w-4" aria-hidden />
                   </button>
                 </div>
-
-                <span className="min-w-[60px] text-right text-sm font-bold tabular text-white">
-                  {formatUsd(item.unitPriceUsd * item.quantity)}
-                </span>
-
-                <button
-                  type="button"
-                  onClick={() => onRemove(item.productId)}
-                  className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition hover:bg-red-500/10 hover:text-red-300"
-                  aria-label={`Eliminar ${item.productName}`}
-                >
-                  <Trash2 className="h-4 w-4" aria-hidden />
-                </button>
               </div>
             </li>
           );
@@ -429,8 +509,11 @@ export function CartCheckoutPage() {
   const [useWalletChecked, setUseWalletChecked] = useState(false);
   const [walletAmountUsd, setWalletAmountUsd] = useState<number | undefined>(undefined);
   const [customerNote, setCustomerNote] = useState('');
+  const [extrasOpen, setExtrasOpen] = useState(() => Boolean(readCreatorCode()));
   const [preview, setPreview] = useState<PricePreview | null>(null);
-  const [gameValidity, setGameValidity] = useState<Record<string, { ok: boolean; reason: string | null }>>({});
+  const [gameValidity, setGameValidity] = useState<
+    Record<string, { ok: boolean; reason: string | null }>
+  >({});
 
   const activeOrderId = orderData?.order.id ?? resumeOrderId;
   const verifyPayment = useVerifyPayment(activeOrderId);
@@ -559,13 +642,10 @@ export function CartCheckoutPage() {
       {
         items: cart.items.map((item) => {
           const acc = cart.accountsByGame[item.gameId] ?? createEmptyGameAccount();
-          const cleanedNote = acc.manualData?.nota?.trim();
-          const manualData =
-            cleanedNote || Object.keys(acc.manualData ?? {}).length > 0
-              ? Object.fromEntries(
-                  Object.entries(acc.manualData ?? {}).filter(([, v]) => v.trim().length > 0)
-                )
-              : null;
+          const cleanedEntries = Object.entries(acc.manualData ?? {}).filter(
+            ([, v]) => v.trim().length > 0
+          );
+          const manualData = cleanedEntries.length > 0 ? Object.fromEntries(cleanedEntries) : null;
           return {
             gameId: item.gameId,
             productId: item.productId,
@@ -580,7 +660,7 @@ export function CartCheckoutPage() {
               ? { deliveryEmail: acc.deliveryEmail.trim() }
               : {}),
             ...(acc.contactPhone.trim() ? { contactPhone: acc.contactPhone.trim() } : {}),
-            ...(manualData && Object.keys(manualData).length > 0 ? { manualData } : {}),
+            ...(manualData ? { manualData } : {}),
           };
         }),
         couponCode: (preview?.couponCode ?? appliedCoupon.trim()) || null,
@@ -643,7 +723,10 @@ export function CartCheckoutPage() {
         const msg = errorMessage(error);
         setVerifyError(msg);
         const detalles = (error as ApiError)?.details ?? {};
-        if (orderData && (typeof detalles.expiresAt === 'number' || typeof detalles.paidBs === 'number')) {
+        if (
+          orderData &&
+          (typeof detalles.expiresAt === 'number' || typeof detalles.paidBs === 'number')
+        ) {
           setOrderData({
             ...orderData,
             payment: {
@@ -679,7 +762,7 @@ export function CartCheckoutPage() {
 
   if (orderData) {
     return (
-      <div className="mx-auto max-w-lg px-4 pb-12 pt-4">
+      <div className="mx-auto max-w-lg px-4 pb-10 pt-4">
         <Link
           to={ROUTES.order(orderData.order.id)}
           className="mb-4 inline-flex items-center gap-1 text-sm text-slate-400 transition hover:text-white"
@@ -739,17 +822,46 @@ export function CartCheckoutPage() {
   const effectiveDueUsd = preview?.amountDueUsd ?? effectiveTotalUsd;
   const effectiveBs = preview?.totalBs ?? toBs(effectiveDueUsd);
 
+  const hasExtrasValue = Boolean(
+    appliedCoupon.trim() || creatorCode.trim() || customerNote.trim() || preview?.couponCode
+  );
+  const showExtras = extrasOpen || hasExtrasValue;
+
+  const paymentOptions: Array<{
+    id: 'pagomovil_bdv' | 'transfer' | 'binance_pay';
+    shortLabel: string;
+    fullLabel: string;
+  }> = [
+    { id: 'pagomovil_bdv', shortLabel: 'Pago Móvil', fullLabel: 'Pago Móvil BDV' },
+    ...(config?.transfer?.enabled
+      ? [{ id: 'transfer' as const, shortLabel: 'Transferencia', fullLabel: 'Transferencia bancaria' }]
+      : []),
+    ...(config?.binancePay?.enabled
+      ? [{ id: 'binance_pay' as const, shortLabel: 'Binance Pay', fullLabel: 'Binance Pay (USDT)' }]
+      : []),
+  ];
+
+  const primaryTotalLabel =
+    effectiveDueUsd <= 0
+      ? 'Pagada con saldo'
+      : paymentMethod === 'binance_pay'
+        ? `${formatUsd(effectiveDueUsd)} USDT`
+        : formatBs(effectiveBs);
+
   return (
-    <div className="mx-auto max-w-5xl px-4 py-6 pb-16">
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-neon-red/15 text-neon-red">
-            <ShoppingCart className="h-5 w-5" aria-hidden />
+    <div className="mx-auto max-w-5xl px-3 py-3 pb-24 sm:px-4 sm:py-5 lg:pb-12">
+      {/* Encabezado compacto en 1 sola fila */}
+      <div className="mb-3 flex items-center justify-between gap-2 sm:mb-4">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-neon-red/15 text-neon-red sm:h-10 sm:w-10">
+            <ShoppingCart className="h-4.5 w-4.5 sm:h-5 sm:w-5" aria-hidden />
           </span>
-          <div>
-            <h1 className="text-xl font-bold text-white">Checkout del carrito</h1>
-            <p className="text-sm text-slate-400">
-              {cart.totalUnits} {cart.totalUnits === 1 ? 'unidad' : 'unidades'} en {groups.length}{' '}
+          <div className="min-w-0">
+            <h1 className="truncate text-base font-bold leading-tight text-white sm:text-xl">
+              Checkout del carrito
+            </h1>
+            <p className="text-xs text-slate-400">
+              {cart.totalUnits} {cart.totalUnits === 1 ? 'ítem' : 'ítems'} · {groups.length}{' '}
               {groups.length === 1 ? 'juego' : 'juegos'}
             </p>
           </div>
@@ -758,16 +870,17 @@ export function CartCheckoutPage() {
           type="button"
           variant="ghost"
           size="sm"
-          leftIcon={<Trash2 className="h-4 w-4" aria-hidden />}
+          className="h-9 shrink-0 px-2.5 text-xs text-slate-300 hover:text-red-300"
+          leftIcon={<Trash2 className="h-3.5 w-3.5" aria-hidden />}
           onClick={cart.clearCart}
         >
-          Vaciar carrito
+          Vaciar
         </Button>
       </div>
 
       {cart.isMixed && (
-        <div className="mb-5 flex gap-2.5 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-100">
-          <Info className="mt-0.5 h-5 w-5 shrink-0 text-amber-300" aria-hidden />
+        <div className="mb-3 flex gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5 text-xs text-amber-100 sm:mb-4 sm:p-3 sm:text-sm">
+          <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden />
           <p>
             Los productos automáticos se entregan al instante al verificar tu pago; los manuales
             los completa nuestro equipo y podrás seguir cada ítem desde tu orden.
@@ -775,8 +888,8 @@ export function CartCheckoutPage() {
         </div>
       )}
 
-      <div className="grid gap-5 lg:grid-cols-[1fr_360px] lg:items-start">
-        <div className="space-y-4">
+      <div className="grid gap-3 sm:gap-5 lg:grid-cols-[1fr_360px] lg:items-start">
+        <div className="space-y-2.5 sm:space-y-4">
           {groups.map((group) => (
             <CartGameCard
               key={group.gameId}
@@ -792,61 +905,93 @@ export function CartCheckoutPage() {
         </div>
 
         {/* Resumen y pago */}
-        <aside className="card space-y-4 lg:sticky lg:top-20">
-          <h2 className="text-base font-bold text-white">Resumen de pago</h2>
+        <aside className="card space-y-3 p-3 sm:space-y-4 sm:p-4 lg:sticky lg:top-20">
+          <h2 className="text-sm font-bold text-white sm:text-base">Resumen de pago</h2>
 
-          {/* Cupón */}
-          {config?.features.couponsEnabled !== false && (
-            <div className="space-y-1.5">
-              <div className="flex gap-2">
-                <div className="flex-1">
+          {/* Acordeón de opcionales: cupón, creador y nota */}
+          <div className="rounded-xl border border-base-600 bg-base-900/50">
+            <button
+              type="button"
+              onClick={() => setExtrasOpen((prev) => !prev)}
+              aria-expanded={showExtras}
+              className="flex min-h-[42px] w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-semibold text-slate-300 transition hover:text-white"
+            >
+              <span className="flex items-center gap-1.5 truncate">
+                <Tag className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden />
+                {preview?.couponCode
+                  ? `Cupón ${preview.couponCode} aplicado`
+                  : 'Cupón, creador o nota (opcional)'}
+              </span>
+              <ChevronDown
+                className={cn('h-4 w-4 shrink-0 text-slate-400 transition-transform', showExtras && 'rotate-180')}
+                aria-hidden
+              />
+            </button>
+
+            {showExtras && (
+              <div className="space-y-2.5 border-t border-base-600/80 p-3">
+                {config?.features.couponsEnabled !== false && (
+                  <div className="space-y-1">
+                    <div className="flex items-end gap-2">
+                      <div className="min-w-0 flex-1">
+                        <Input
+                          label="Cupón de descuento"
+                          placeholder="EJ: FREEFIRE10"
+                          value={couponInput}
+                          onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                          leftIcon={<Tag className="h-4 w-4" aria-hidden />}
+                        />
+                      </div>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        className="h-11 shrink-0 px-3"
+                        onClick={() => setAppliedCoupon(couponInput.trim().toUpperCase())}
+                        loading={cartPreview.isPending}
+                      >
+                        Aplicar
+                      </Button>
+                    </div>
+                    {preview?.couponCode && (
+                      <p className="flex items-center gap-1.5 text-xs text-emerald-300">
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                        <span>
+                          <strong>{preview.couponCode}</strong> aplicado
+                          {eligibleCouponGameLabel ? ` solo a: ${eligibleCouponGameLabel}` : ''}.
+                        </span>
+                      </p>
+                    )}
+                    {preview?.couponError && (
+                      <p className="text-xs text-red-400">{preview.couponError}</p>
+                    )}
+                  </div>
+                )}
+
+                {config?.features.creatorsEnabled && (
                   <Input
-                    label="Cupón de descuento"
-                    placeholder="EJ: FREEFIRE10"
-                    value={couponInput}
-                    onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
-                    leftIcon={<Tag className="h-4 w-4" aria-hidden />}
+                    label="Código de creador"
+                    placeholder="Ej: REFILLPRO"
+                    value={creatorCode}
+                    onChange={(e) => setCreatorCode(e.target.value.toUpperCase())}
+                    error={preview?.creatorError ?? undefined}
                   />
-                </div>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  className="mt-6 h-11 shrink-0"
-                  onClick={() => setAppliedCoupon(couponInput.trim().toUpperCase())}
-                  loading={cartPreview.isPending}
-                >
-                  Aplicar
-                </Button>
+                )}
+
+                <Input
+                  label="Nota opcional"
+                  placeholder="Comentario para tu orden"
+                  value={customerNote}
+                  onChange={(e) => setCustomerNote(e.target.value)}
+                  maxLength={300}
+                />
               </div>
-              {preview?.couponCode && (
-                <p className="flex items-center gap-1.5 text-xs text-emerald-300">
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                  <span>
-                    Cupón <strong>{preview.couponCode}</strong> aplicado
-                    {eligibleCouponGameLabel ? ` solo a: ${eligibleCouponGameLabel}` : ''}.
-                  </span>
-                </p>
-              )}
-              {preview?.couponError && (
-                <p className="text-xs text-red-400">{preview.couponError}</p>
-              )}
-            </div>
-          )}
+            )}
+          </div>
 
-          {/* Código creador */}
-          {config?.features.creatorsEnabled && (
-            <Input
-              label="Código de creador (opcional)"
-              placeholder="Ej: REFILLPRO"
-              value={creatorCode}
-              onChange={(e) => setCreatorCode(e.target.value.toUpperCase())}
-              error={preview?.creatorError ?? undefined}
-            />
-          )}
-
-          {/* RefillCoins */}
+          {/* RefillCoins en 1 fila compacta */}
           {user && (
             <WalletMixControl
+              compact
               walletEnabled={wallet.data?.enabled ?? false}
               walletBalanceUsd={wallet.data?.balanceUsd ?? 0}
               orderTotalUsd={effectiveTotalUsd}
@@ -858,68 +1003,47 @@ export function CartCheckoutPage() {
             />
           )}
 
-          {/* Método de pago */}
-          <div className="space-y-2">
-            <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+          {/* Métodos de pago en grilla compacta en móvil */}
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
               Método de pago
             </p>
-            <div className="grid grid-cols-1 gap-2">
-              <button
-                type="button"
-                onClick={() => setPaymentMethod('pagomovil_bdv')}
-                className={cn(
-                  'rounded-xl border px-3.5 py-2.5 text-left text-sm font-medium transition',
-                  paymentMethod === 'pagomovil_bdv'
-                    ? 'border-neon-red bg-neon-red/15 text-white'
-                    : 'border-base-600 bg-base-900 text-slate-300 hover:border-base-500'
-                )}
-              >
-                Pago Móvil BDV
-              </button>
-              {config?.transfer?.enabled && (
+            <div
+              className={cn(
+                'grid gap-1.5 sm:grid-cols-1',
+                paymentOptions.length === 3
+                  ? 'grid-cols-3'
+                  : paymentOptions.length === 2
+                    ? 'grid-cols-2'
+                    : 'grid-cols-1'
+              )}
+            >
+              {paymentOptions.map((option) => (
                 <button
+                  key={option.id}
                   type="button"
-                  onClick={() => setPaymentMethod('transfer')}
+                  onClick={() => setPaymentMethod(option.id)}
                   className={cn(
-                    'rounded-xl border px-3.5 py-2.5 text-left text-sm font-medium transition',
-                    paymentMethod === 'transfer'
+                    'flex min-h-[44px] items-center justify-center rounded-xl border px-2 py-2 text-center text-xs font-semibold leading-tight transition sm:justify-start sm:px-3.5 sm:text-left sm:text-sm sm:font-medium',
+                    paymentMethod === option.id
                       ? 'border-neon-red bg-neon-red/15 text-white'
                       : 'border-base-600 bg-base-900 text-slate-300 hover:border-base-500'
                   )}
                 >
-                  Transferencia bancaria
+                  <span className="sm:hidden">{option.shortLabel}</span>
+                  <span className="hidden sm:inline">{option.fullLabel}</span>
                 </button>
-              )}
-              {config?.binancePay?.enabled && (
-                <button
-                  type="button"
-                  onClick={() => setPaymentMethod('binance_pay')}
-                  className={cn(
-                    'rounded-xl border px-3.5 py-2.5 text-left text-sm font-medium transition',
-                    paymentMethod === 'binance_pay'
-                      ? 'border-neon-red bg-neon-red/15 text-white'
-                      : 'border-base-600 bg-base-900 text-slate-300 hover:border-base-500'
-                  )}
-                >
-                  Binance Pay (USDT)
-                </button>
-              )}
+              ))}
             </div>
           </div>
 
-          <Input
-            label="Nota opcional"
-            placeholder="Algún comentario para tu orden"
-            value={customerNote}
-            onChange={(e) => setCustomerNote(e.target.value)}
-            maxLength={300}
-          />
-
-          {/* Totales */}
-          <dl className="space-y-1.5 border-t border-base-600 pt-3 text-sm">
+          {/* Desglose compacto */}
+          <dl className="space-y-1 border-t border-white/5 pt-2.5 text-xs sm:space-y-1.5 sm:text-sm">
             <div className="flex justify-between gap-2">
               <dt className="text-slate-400">Subtotal</dt>
-              <dd className="tabular text-white">{formatUsd(preview?.subtotalUsd ?? cart.subtotalUsd)}</dd>
+              <dd className="tabular text-white">
+                {formatUsd(preview?.subtotalUsd ?? cart.subtotalUsd)}
+              </dd>
             </div>
             {(preview?.discountUsd ?? 0) > 0 && (
               <div className="flex justify-between gap-2">
@@ -930,8 +1054,8 @@ export function CartCheckoutPage() {
               </div>
             )}
             {preview && preview.tierPercent > 0 && (
-              <p className="flex items-center gap-1 text-xs text-emerald-300">
-                <Sparkles className="h-3.5 w-3.5" aria-hidden />
+              <p className="flex items-center gap-1 text-[11px] text-emerald-300">
+                <Sparkles className="h-3 w-3" aria-hidden />
                 Nivel {preview.tier}: −{preview.tierPercent}% aplicado.
               </p>
             )}
@@ -943,15 +1067,11 @@ export function CartCheckoutPage() {
                 </dd>
               </div>
             )}
-            <div className="flex items-baseline justify-between gap-2 border-t border-base-600 pt-2">
+            <div className="flex items-baseline justify-between gap-2 border-t border-white/5 pt-2">
               <dt className="font-semibold text-white">Total a pagar</dt>
               <dd className="text-right">
-                <span className="block text-xl font-extrabold tabular text-white">
-                  {effectiveDueUsd <= 0
-                    ? 'Pagada con saldo'
-                    : paymentMethod === 'binance_pay'
-                      ? `${formatUsd(effectiveDueUsd)} USDT`
-                      : formatBs(effectiveBs)}
+                <span className="block text-lg font-extrabold tabular text-white sm:text-xl">
+                  {primaryTotalLabel}
                 </span>
                 <span className="text-xs tabular text-slate-400">
                   {formatUsd(effectiveDueUsd)}
@@ -963,27 +1083,62 @@ export function CartCheckoutPage() {
             </div>
           </dl>
 
-          <Button
-            type="button"
-            variant="primary"
-            size="lg"
-            fullWidth
-            loading={createCartOrder.isPending}
-            disabled={Boolean(user && invalidGameEntry)}
-            onClick={handleSubmitOrder}
-          >
-            {user ? 'Confirmar y pagar' : 'Iniciar sesión para pagar'}
-          </Button>
+          {/* CTA de escritorio */}
+          <div className="hidden space-y-2 lg:block">
+            <Button
+              type="button"
+              variant="primary"
+              size="lg"
+              fullWidth
+              loading={createCartOrder.isPending}
+              disabled={Boolean(user && invalidGameEntry)}
+              onClick={handleSubmitOrder}
+            >
+              {user ? 'Confirmar y pagar' : 'Iniciar sesión para pagar'}
+            </Button>
+            {user && invalidGameEntry && (
+              <p className="text-center text-xs text-amber-400">{invalidGameEntry}</p>
+            )}
+          </div>
 
-          {user && invalidGameEntry && (
-            <p className="text-center text-xs text-amber-400">{invalidGameEntry}</p>
-          )}
-
-          <p className="rounded-xl border border-base-600 bg-base-900/60 px-3 py-2.5 text-[11px] leading-relaxed text-slate-400">
+          <p className="text-[11px] leading-snug text-slate-400">
             ¿Recargas a varios IDs del mismo juego? Paga el total en un solo Pago Móvil y el vuelto
             queda en tus RefillCoins para la siguiente cuenta.
           </p>
         </aside>
+      </div>
+
+      {/* Barra fija inferior de pago en móvil (< lg), sobre BottomNav */}
+      <div className="fixed inset-x-0 bottom-[calc(3.6rem+max(0.5rem,env(safe-area-inset-bottom,0px)))] z-40 border-t border-base-600 bg-base-900/95 px-3 py-2 backdrop-blur-lg lg:hidden">
+        <div className="mx-auto flex max-w-5xl items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-[10px] font-medium uppercase tracking-wide text-slate-400">Total</p>
+            <p className="truncate whitespace-nowrap text-base font-extrabold leading-tight tabular text-white">
+              {primaryTotalLabel}
+            </p>
+            <p className="truncate whitespace-nowrap text-[11px] tabular text-slate-400">
+              {formatUsd(effectiveDueUsd)}
+              {cartPreview.isPending && (
+                <Loader2 className="ml-1 inline h-3 w-3 animate-spin" aria-hidden />
+              )}
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="primary"
+            className="h-11 shrink-0 px-4 text-sm font-bold"
+            loading={createCartOrder.isPending}
+            disabled={Boolean(user && invalidGameEntry)}
+            onClick={handleSubmitOrder}
+          >
+            {user ? 'Confirmar y pagar' : 'Entrar y pagar'}
+          </Button>
+        </div>
+        {user && invalidGameEntry && (
+          <p className="mt-1 truncate text-center text-[10px] text-amber-400">
+            {invalidGameEntry}
+          </p>
+        )}
       </div>
 
       <OpenOrdersDialog

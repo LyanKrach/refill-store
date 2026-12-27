@@ -37,10 +37,8 @@ import { GameSelector } from '@/features/catalog/GameSelector';
 import { MuseInfoTooltip } from '@/components/common/MuseInfoTooltip';
 import { PackageCard } from '@/features/catalog/PackageCard';
 import { PurchaseBar } from '@/features/catalog/PurchaseBar';
-import {
-  PlayerProfileCard,
-  type EnrichedFreeFireProfile,
-} from '@/components/PlayerProfileCard';
+import { type EnrichedFreeFireProfile } from '@/components/PlayerProfileCard';
+import { VerifiedPlayerCard } from '@/features/catalog/VerifiedPlayerCard';
 import {
   PlayerFields,
   cleanValues,
@@ -723,7 +721,13 @@ export function GamePage() {
       ...(secondaryKey && cleaned[secondaryKey] ? { serverId: cleaned[secondaryKey] } : {}),
       ...(Object.keys(cleaned).length > 0 ? { playerFields: cleaned } : {}),
       ...(playerValidation?.playerName ? { playerNickname: playerValidation.playerName } : {}),
-      ...(playerIdVerified ? { verified: true } : {}),
+      ...(playerIdVerified
+        ? {
+            verified: true,
+            verifiedRegion: playerValidation?.region ?? null,
+            verifiedProfile: playerValidation?.profile ?? null,
+          }
+        : {}),
       ...(deliveryEmailVal ? { deliveryEmail: deliveryEmailVal } : {}),
     };
 
@@ -1118,37 +1122,22 @@ export function GamePage() {
             }}
           >
             {showFreeFireVerifiedCard && primaryField && (
-              <div>
-                <div data-tour="verified-player-badge">
-                  <PlayerProfileCard
-                    uid={(playerValues[primaryField.key] ?? '').trim()}
-                    nickname={playerValidation?.playerName ?? ''}
-                    region={playerValidation?.region}
-                    profile={playerValidation?.profile ?? null}
-                  />
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    const nextOpen = !changeIdOpen;
-                    setChangeIdOpen(nextOpen);
-                    if (nextOpen) {
-                      window.setTimeout(() => {
-                        document.getElementById(`compra-${primaryField.key}`)?.focus();
-                      }, 80);
-                    }
-                  }}
-                  aria-expanded={changeIdOpen}
-                  className="mt-3 flex items-center gap-1.5 text-sm text-slate-400 transition-colors hover:text-white"
-                >
-                  Cambiar ID
-                  <ChevronDown
-                    className={cn('h-4 w-4 transition-transform', changeIdOpen && 'rotate-180')}
-                    aria-hidden
-                  />
-                </button>
-              </div>
+              <VerifiedPlayerCard
+                uid={(playerValues[primaryField.key] ?? '').trim()}
+                nickname={playerValidation?.playerName ?? ''}
+                region={playerValidation?.region}
+                profile={playerValidation?.profile ?? null}
+                changeOpen={changeIdOpen}
+                onToggleChange={() => {
+                  const nextOpen = !changeIdOpen;
+                  setChangeIdOpen(nextOpen);
+                  if (nextOpen) {
+                    window.setTimeout(() => {
+                      document.getElementById(`compra-${primaryField.key}`)?.focus();
+                    }, 80);
+                  }
+                }}
+              />
             )}
 
             {(!showFreeFireVerifiedCard || changeIdOpen) && (

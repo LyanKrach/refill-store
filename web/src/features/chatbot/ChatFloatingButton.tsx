@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils';
 
 interface ChatFloatingButtonProps {
   onClick: () => void;
+  hideGreeting?: boolean;
 }
 
 type GreetingPhase = 'idle' | 'showing' | 'done';
@@ -43,7 +44,7 @@ function markGreetingShownInSession(): void {
  * Botón flotante de Rex IA con saludo inicial una vez por sesión.
  * En móvil se eleva justo encima de `BottomNav`; en escritorio se apoya en el borde inferior.
  */
-export function ChatFloatingButton({ onClick }: ChatFloatingButtonProps) {
+export function ChatFloatingButton({ onClick, hideGreeting = false }: ChatFloatingButtonProps) {
   const dualConfig = useDualBotConfig();
   const { active: isTutorialActive } = useRechargeTour();
   const { pathname } = useLocation();
@@ -76,7 +77,7 @@ export function ChatFloatingButton({ onClick }: ChatFloatingButtonProps) {
   }, []);
 
   useEffect(() => {
-    if (isAdminRoute || isTutorialActive || greetingPhase !== 'idle') return;
+    if (isAdminRoute || isTutorialActive || hideGreeting || greetingPhase !== 'idle') return;
     if (hasShownGreetingInSession()) {
       setGreetingPhase('done');
       return;
@@ -95,7 +96,7 @@ export function ChatFloatingButton({ onClick }: ChatFloatingButtonProps) {
       window.clearTimeout(showTimer);
       if (hideTimer !== undefined) window.clearTimeout(hideTimer);
     };
-  }, [isAdminRoute, isTutorialActive, greetingPhase]);
+  }, [isAdminRoute, isTutorialActive, hideGreeting, greetingPhase]);
 
   const handleOpenFromGreeting = () => {
     markGreetingShownInSession();
@@ -103,7 +104,7 @@ export function ChatFloatingButton({ onClick }: ChatFloatingButtonProps) {
     onClick();
   };
 
-  const showGreeting = greetingPhase === 'showing' && !isAdminRoute && !isTutorialActive;
+  const showGreeting = greetingPhase === 'showing' && !isAdminRoute && !isTutorialActive && !hideGreeting;
   const rexAssetSrc = prefersReducedMotion ? '/rex-saludo-static.webp' : '/rex-saludo.webp';
 
   return (

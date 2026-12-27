@@ -26,6 +26,9 @@ export function RefillChatbot() {
     if (isSupportEnabled) supportBot.start();
   }, [open, isTutorialActive, pathname, isRefillEnabled, isSupportEnabled, refillBot, supportBot]);
 
+  const isCartRoute =
+    pathname.startsWith('/carrito') || pathname.startsWith('/checkout/carrito');
+
   if (isTutorialActive || pathname.startsWith('/comprar') || (!isRefillEnabled && !isSupportEnabled)) return null;
 
   return open ? (
@@ -36,6 +39,8 @@ export function RefillChatbot() {
       onClose={closeChatbot}
     />
   ) : (
-    <ChatFloatingButton onClick={() => openChatbot()} />
+    <div className={isCartRoute ? 'hidden lg:block' : undefined}>
+      <ChatFloatingButton onClick={() => openChatbot()} hideGreeting={isCartRoute} />
+    </div>
   );
 }

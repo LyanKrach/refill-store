@@ -15,6 +15,7 @@ interface WalletMixControlProps {
   /** Monto restante calculado por el servidor (opcional, para mostrar cobertura total). */
   amountDueUsd?: number | null;
   disabled?: boolean;
+  compact?: boolean;
   className?: string;
 }
 
@@ -37,6 +38,7 @@ export function WalletMixControl({
   onWalletAmountUsdChange,
   amountDueUsd,
   disabled = false,
+  compact = false,
   className,
 }: WalletMixControlProps) {
   const inputId = useId();
@@ -137,28 +139,41 @@ export function WalletMixControl({
   return (
     <div
       className={cn(
-        'rounded-2xl border p-4 transition-colors',
+        compact ? 'rounded-xl border p-2.5 transition-colors' : 'rounded-2xl border p-4 transition-colors',
         useWallet
           ? 'border-amber-500/40 bg-amber-500/5'
           : 'border-base-600 bg-base-800/70',
         className
       )}
     >
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400">
-            <Coins className="h-4 w-4" aria-hidden />
+      <div className="flex items-center justify-between gap-2.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            className={cn(
+              'flex shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400',
+              compact ? 'h-7 w-7' : 'h-8 w-8'
+            )}
+          >
+            <Coins className={compact ? 'h-3.5 w-3.5' : 'h-4 w-4'} aria-hidden />
           </span>
           <div className="min-w-0">
-            <p className="text-sm font-semibold text-white">
-              Usar mis RefillCoins disponibles ({formatRefillCoins(walletBalanceUsd)})
+            <p className={cn('truncate font-semibold text-white', compact ? 'text-xs' : 'text-sm')}>
+              {compact
+                ? `Usar RefillCoins · ${formatRefillCoins(walletBalanceUsd)}`
+                : `Usar mis RefillCoins disponibles (${formatRefillCoins(walletBalanceUsd)})`}
             </p>
-            <p className="text-xs text-slate-400">
-              {useWallet
-                ? coversAll
-                  ? 'Se descuenta todo de tu saldo al instante.'
-                  : 'Paga una parte con tu saldo y el resto por banco o Binance.'
-                : `Puedes aplicar hasta ${formatUsd(maxUsable)} a esta orden.`}
+            <p className={cn('truncate text-slate-400', compact ? 'text-[11px]' : 'text-xs')}>
+              {compact
+                ? useWallet
+                  ? coversAll
+                    ? 'Cubre el 100 % al instante.'
+                    : `Aplicando hasta ${formatUsd(maxUsable)}`
+                  : `Hasta ${formatUsd(maxUsable)}`
+                : useWallet
+                  ? coversAll
+                    ? 'Se descuenta todo de tu saldo al instante.'
+                    : 'Paga una parte con tu saldo y el resto por banco o Binance.'
+                  : `Puedes aplicar hasta ${formatUsd(maxUsable)} a esta orden.`}
             </p>
           </div>
         </div>

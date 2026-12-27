@@ -13,6 +13,7 @@ import {
   type ReactNode,
 } from 'react';
 import type { ManualFlow } from '@/types/models';
+import type { EnrichedFreeFireProfile } from '@/components/PlayerProfileCard';
 
 export const CART_STORAGE_KEY = 'refill_global_cart_v1';
 export const MAX_CART_LINES = 15;
@@ -41,6 +42,8 @@ export interface CartGameAccount {
   playerNickname: string;
   playerFields: Record<string, string>;
   verified: boolean;
+  verifiedRegion: string | null;
+  verifiedProfile: EnrichedFreeFireProfile | null;
   deliveryEmail: string;
   targetEmail: string;
   contactPhone: string;
@@ -54,6 +57,8 @@ export function createEmptyGameAccount(): CartGameAccount {
     playerNickname: '',
     playerFields: {},
     verified: false,
+    verifiedRegion: null,
+    verifiedProfile: null,
     deliveryEmail: '',
     targetEmail: '',
     contactPhone: '',
@@ -134,12 +139,23 @@ function sanitizeAccount(raw: unknown): CartGameAccount {
     }
     return out;
   };
+  const rawProfile = obj.verifiedProfile;
+  const safeProfile =
+    rawProfile &&
+    typeof rawProfile === 'object' &&
+    !Array.isArray(rawProfile) &&
+    typeof (rawProfile as Record<string, unknown>).uid === 'string' &&
+    typeof (rawProfile as Record<string, unknown>).nickname === 'string'
+      ? (rawProfile as EnrichedFreeFireProfile)
+      : null;
   return {
     playerId: typeof obj.playerId === 'string' ? obj.playerId : '',
     serverId: typeof obj.serverId === 'string' ? obj.serverId : '',
     playerNickname: typeof obj.playerNickname === 'string' ? obj.playerNickname : '',
     playerFields: safeRecord(obj.playerFields),
     verified: obj.verified === true,
+    verifiedRegion: typeof obj.verifiedRegion === 'string' ? obj.verifiedRegion : null,
+    verifiedProfile: safeProfile,
     deliveryEmail: typeof obj.deliveryEmail === 'string' ? obj.deliveryEmail : '',
     targetEmail: typeof obj.targetEmail === 'string' ? obj.targetEmail : '',
     contactPhone: typeof obj.contactPhone === 'string' ? obj.contactPhone : '',
@@ -215,9 +231,25 @@ export function CartProvider({ children }: { children: ReactNode }) {
   ): CartGameAccount => {
     const base = prev ?? createEmptyGameAccount();
     if (!patch) return base;
+    const playerIdChanged =
+      patch.playerId !== undefined && patch.playerId !== base.playerId;
+    const serverIdChanged =
+      patch.serverId !== undefined && patch.serverId !== base.serverId;
+    const shouldClearVerification =
+      (playerIdChanged || serverIdChanged) &&
+      patch.verified !== true &&
+      patch.verifiedProfile === undefined;
     return {
       ...base,
       ...patch,
+      ...(shouldClearVerification
+        ? {
+            verified: false,
+            verifiedRegion: null,
+            verifiedProfile: null,
+            playerNickname: '',
+          }
+        : {}),
       playerFields: patch.playerFields
         ? { ...base.playerFields, ...patch.playerFields }
         : base.playerFields,
