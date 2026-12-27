@@ -103,10 +103,19 @@ function CartGameCard({
   const [editIdOpen, setEditIdOpen] = useState(false);
 
   const anyRequiresEmail = group.items.some((item) => item.requiresDeliveryEmail === true);
+  const anySupportsOptionalEmail =
+    !anyRequiresEmail &&
+    group.items.some(
+      (item) => item.providerFamily === 'gift_card' || item.providerFamily === 'game_key'
+    );
+  const showEmailField = anyRequiresEmail || anySupportsOptionalEmail;
   const anyNeedsPhone = group.items.some(
     (item) => item.fulfillmentType === 'manual' && item.manualFlow === 'phone'
   );
   const anyManual = group.items.some((item) => item.fulfillmentType === 'manual');
+  const trimmedEmail = account.deliveryEmail.trim();
+  const optionalEmailInvalid =
+    !anyRequiresEmail && trimmedEmail.length > 0 && !EMAIL_PATTERN.test(trimmedEmail);
   const needsAccountId = useMemo(() => {
     const anyItemNeedsPlayer = group.items.some(
       (item) => item.requiresDeliveryEmail !== true && item.requiresPlayerData !== false
@@ -153,8 +162,14 @@ function CartGameCard({
         return { ok: false, reason: `Ingresa tu ID para ${group.gameName}.` };
       }
     }
-    if (anyRequiresEmail && !EMAIL_PATTERN.test(account.deliveryEmail.trim())) {
+    if (anyRequiresEmail && !EMAIL_PATTERN.test(trimmedEmail)) {
       return { ok: false, reason: `Ingresa un correo válido para ${group.gameName}.` };
+    }
+    if (optionalEmailInvalid) {
+      return {
+        ok: false,
+        reason: `Ingresa un correo válido para ${group.gameName} o déjalo vacío.`,
+      };
     }
     if (anyNeedsPhone && !PHONE_PATTERN.test(account.contactPhone.trim())) {
       return { ok: false, reason: `Ingresa un teléfono válido para ${group.gameName}.` };
@@ -168,6 +183,8 @@ function CartGameCard({
     group.gameName,
     account,
     anyRequiresEmail,
+    optionalEmailInvalid,
+    trimmedEmail,
     anyNeedsPhone,
   ]);
 
@@ -373,11 +390,21 @@ function CartGameCard({
         </div>
       )}
 
-      {anyRequiresEmail && (
+      {showEmailField && (
         <Input
-          label="Correo de entrega"
+          label={anyRequiresEmail ? 'Correo de entrega' : 'Correo de entrega (opcional)'}
           type="email"
           placeholder="tucorreo@gmail.com"
+          hint={
+            anyRequiresEmail
+              ? undefined
+              : 'Opcional: te enviamos el código aquí además de tu orden'
+          }
+          error={
+            optionalEmailInvalid
+              ? 'Ingresa un correo electrónico válido o déjalo vacío.'
+              : undefined
+          }
           value={account.deliveryEmail}
           onChange={(e) => onUpdateAccount({ deliveryEmail: e.target.value })}
         />
@@ -676,7 +703,10 @@ export function CartCheckoutPage() {
             ...(acc.playerId.trim() ? { playerId: acc.playerId.trim() } : {}),
             ...(acc.serverId.trim() ? { serverId: acc.serverId.trim() } : {}),
             ...(acc.playerNickname.trim() ? { playerNickname: acc.playerNickname.trim() } : {}),
-            ...(item.requiresDeliveryEmail && acc.deliveryEmail.trim()
+            ...((item.requiresDeliveryEmail ||
+              item.providerFamily === 'gift_card' ||
+              item.providerFamily === 'game_key') &&
+            acc.deliveryEmail.trim()
               ? { deliveryEmail: acc.deliveryEmail.trim() }
               : {}),
             ...(acc.contactPhone.trim() ? { contactPhone: acc.contactPhone.trim() } : {}),

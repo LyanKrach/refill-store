@@ -65,6 +65,7 @@ import * as bcvRatesService from '../services/bcvRates';
 import { seedCatalog } from '../seed/catalog.seed';
 import * as alertsService from '../services/adminAlerts';
 import * as emailService from '../services/email';
+import * as orderEmailsService from '../services/orderEmails';
 import * as modalsService from '../services/modals';
 import * as chatbotService from '../services/chatbot';
 import { renderOrderEmail } from '../services/emailTemplates';
@@ -850,6 +851,58 @@ adminRouter.post(
     const { note } = parseBody(req, z.object({ note: z.string().trim().max(1000) }));
     const order = await ordersService.setAdminNote(currentUser(req), id, note);
     ok(res, { order });
+  })
+);
+
+adminRouter.post(
+  '/orders/:id/send-test-email',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const { id } = parseParams(req, idParam);
+    const body = parseBody(
+      req,
+      z.object({
+        toEmail: z
+          .string()
+          .trim()
+          .email('Debes indicar un correo electrónico válido.')
+          .max(160),
+        template: z
+          .enum(['auto', 'gift_card_code', 'payment_verified', 'delivered', 'dispatch_failed'])
+          .default('auto'),
+      })
+    );
+    const result = await orderEmailsService.sendTestOrderEmail({
+      orderId: id,
+      toEmail: body.toEmail,
+      template: body.template,
+    });
+    if (!result.sent) {
+      res.status(502).json({
+        ok: false,
+        error: {
+          code: 'EMAIL_SEND_FAILED',
+          message: result.reason ?? 'No se pudo enviar el correo de prueba.',
+        },
+      });
+      return;
+    }
+    await audit.record({
+      action: audit.ACTIONS.CONFIG_UPDATED,
+      actorUid: currentUser(req).uid,
+      actorEmail: currentUser(req).email,
+      targetType: 'order',
+      targetId: id,
+      summary: `Correo de prueba (${result.templateUsed}) enviado a ${body.toEmail} sin alterar la orden.`,
+      ip: clientIp(req),
+    });
+    ok(res, {
+      sent: true,
+      toEmail: body.toEmail,
+      templateUsed: result.templateUsed,
+      subject: result.subject,
+      messageId: result.messageId,
+    });
   })
 );
 
