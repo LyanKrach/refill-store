@@ -339,6 +339,11 @@ export interface DispatchCallResult {
   provider?: 'inefable' | 'fazercards' | 'centralone';
   /** `targetFields` congelados al crear la orden. */
   targetFields?: string[];
+  /** Player ID / Server ID / Nickname individual de esta llamada (combos multi-cuenta). */
+  playerId?: string | null;
+  serverId?: string | null;
+  playerNickname?: string | null;
+  costUsd?: number | null;
   deliveredCodes?: string[];
   deliveredAccount?: DeliveredAccount | null;
   index: number;

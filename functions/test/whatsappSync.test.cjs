@@ -930,6 +930,190 @@ test('10) REVISION_MANUAL persiste customerNote/adminNote, reserva paymentRefs, 
   assert.ok(userAfterDone.points > 0);
 });
 
+test('combo multi-ID WA-043557: suma costo de las 2 unidades, corrige ganancia y preserva playerId por llamada', async () => {
+  const uid = 'user-bs-multi-id';
+  const pkgLuckyBag = '683db821-5740-4c6f-a7d2-f633df051852';
+
+  // Caso A: payload nuevo con costUsd y playerId en cada llamada + costoProveedorUsd unitario erróneo (0.81)
+  const res = await syncWhatsappOrder({
+    referencia: '0000043557',
+    canal: 'WHATSAPP',
+    origen: 'WHATSAPP',
+    clienteContacto: '584169894605@s.whatsapp.net',
+    clienteNombre: 'Angel Rojas',
+    userId: uid,
+    juego: 'Blood Strike',
+    gameId: 'blood-strike',
+    paqueteNombre: 'Bolsa de la suerte + Bolsa de la suerte',
+    productIds: [pkgLuckyBag, pkgLuckyBag],
+    playerId: '827608062492, 827612438819',
+    montoBs: 2215,
+    tasaBcv: 1034.65,
+    montoUsd: 2.14,
+    costoProveedorUsd: 0.81,
+    tipoDespacho: 'AUTOMATICO',
+    estado: 'REVISION_MANUAL',
+    dispatchCalls: [
+      {
+        packageId: pkgLuckyBag,
+        providerGameId: 'blood-strike',
+        provider: 'centralone',
+        index: 0,
+        status: 'error',
+        playerId: '827608062492',
+        costUsd: 0.81,
+        error: 'Invalid request',
+        httpStatus: 400,
+      },
+      {
+        packageId: pkgLuckyBag,
+        providerGameId: 'blood-strike',
+        provider: 'centralone',
+        index: 1,
+        status: 'pending',
+        playerId: '827612438819',
+        costUsd: 0.81,
+      },
+    ],
+    subOrdenes: [
+      {
+        product_id: pkgLuckyBag,
+        package_id: pkgLuckyBag,
+        exito: false,
+        order_id: null,
+        status: 'failed',
+        costo: 0.81,
+        player_id: '827608062492',
+        error: 'Invalid request',
+        httpStatus: 400,
+        timestamp: new Date().toISOString(),
+      },
+      {
+        product_id: pkgLuckyBag,
+        package_id: pkgLuckyBag,
+        exito: false,
+        pendiente: true,
+        order_id: null,
+        status: 'pending',
+        costo: 0.81,
+        player_id: '827612438819',
+        error: null,
+        httpStatus: null,
+        timestamp: new Date().toISOString(),
+      },
+    ],
+  });
+
+  const saved = (await mockDb.collection('orders').doc(res.orderId).get()).data();
+  assert.equal(saved.costoProveedorUsd, 1.62);
+  assert.equal(saved.pricing.costUsd, 1.62);
+  assert.equal(saved.gananciaNetaUsd, 0.52);
+  assert.equal(saved.pricing.profitUsd, 0.52);
+  assert.equal(saved.dispatch.calls[0].playerId, '827608062492');
+  assert.equal(saved.dispatch.calls[1].playerId, '827612438819');
+
+  // Caso B: retrocompatibilidad con payload viejo sin call.playerId ni costo en subOrden[1]
+  const resLegacy = await syncWhatsappOrder({
+    referencia: '0000043558',
+    canal: 'WHATSAPP',
+    origen: 'WHATSAPP',
+    clienteContacto: '584169894605@s.whatsapp.net',
+    clienteNombre: 'Angel Rojas',
+    userId: uid,
+    juego: 'Blood Strike',
+    gameId: 'blood-strike',
+    paqueteNombre: 'Bolsa de la suerte + Bolsa de la suerte',
+    productIds: [pkgLuckyBag, pkgLuckyBag],
+    playerId: '827608062492, 827612438819',
+    montoBs: 2215,
+    tasaBcv: 1034.65,
+    montoUsd: 2.14,
+    costoProveedorUsd: 0,
+    tipoDespacho: 'AUTOMATICO',
+    estado: 'REVISION_MANUAL',
+    subOrdenes: [
+      {
+        product_id: pkgLuckyBag,
+        package_id: pkgLuckyBag,
+        exito: false,
+        order_id: null,
+        status: 'failed',
+        costo: 0.81,
+        error: 'Invalid request',
+        httpStatus: 400,
+        timestamp: new Date().toISOString(),
+      },
+      {
+        product_id: pkgLuckyBag,
+        package_id: pkgLuckyBag,
+        exito: false,
+        pendiente: true,
+        order_id: null,
+        status: 'pending',
+        costo: null,
+        error: null,
+        httpStatus: null,
+        timestamp: new Date().toISOString(),
+      },
+    ],
+  });
+
+  const savedLegacy = (await mockDb.collection('orders').doc(resLegacy.orderId).get()).data();
+  assert.equal(savedLegacy.costoProveedorUsd, 1.62);
+  assert.equal(savedLegacy.gananciaNetaUsd, 0.52);
+  assert.equal(savedLegacy.dispatch.calls[0].playerId, '827608062492');
+  assert.equal(savedLegacy.dispatch.calls[1].playerId, '827612438819');
+});
+
+test('combo de 2 paquetes distintos al mismo ID suma ambos costos reales (Nivel 6 + Nivel 10)', async () => {
+  const pkgNv6 = '00147efa-cc79-4767-8306-9b5dc45e2757';
+  const pkgNv10 = '0d351e69-6360-42bc-9b83-94de2c26b4be';
+  const res = await syncWhatsappOrder({
+    referencia: '0000099111',
+    canal: 'WHATSAPP',
+    origen: 'WHATSAPP',
+    clienteContacto: '584121234567@s.whatsapp.net',
+    clienteNombre: 'Combo FF',
+    juego: 'Free Fire',
+    gameId: 'free-fire',
+    paqueteNombre: 'Pase Nivel 6 + Pase Nivel 10',
+    productIds: [pkgNv6, pkgNv10],
+    playerId: '1234567890',
+    montoBs: 2500,
+    tasaBcv: 1000,
+    montoUsd: 2.5,
+    costoProveedorUsd: 0,
+    tipoDespacho: 'AUTOMATICO',
+    estado: 'COMPLETADO',
+    subOrdenes: [
+      {
+        product_id: pkgNv6,
+        package_id: pkgNv6,
+        exito: true,
+        order_id: 'co-nv6',
+        status: 'exitosa',
+        costo: 0.45,
+        timestamp: new Date().toISOString(),
+      },
+      {
+        product_id: pkgNv10,
+        package_id: pkgNv10,
+        exito: true,
+        order_id: 'co-nv10',
+        status: 'exitosa',
+        costo: 0.92,
+        timestamp: new Date().toISOString(),
+      },
+    ],
+  });
+
+  const saved = (await mockDb.collection('orders').doc(res.orderId).get()).data();
+  assert.equal(saved.costoProveedorUsd, 1.37);
+  assert.equal(saved.pricing.costUsd, 1.37);
+  assert.equal(saved.gananciaNetaUsd, 1.13);
+  assert.equal(saved.pricing.profitUsd, 1.13);
+});
+
 function round2(n) {
   return Math.round(n * 100) / 100;
 }

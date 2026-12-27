@@ -3200,6 +3200,18 @@ export async function retryDispatch(actor: AuthUser, orderId: string): Promise<O
     throw failedPrecondition('Esta orden no está en un estado que permita reintentar.');
   }
 
+  const pendingCalls = (order.dispatch?.calls ?? []).filter(
+    (c) => c.status !== 'success' && c.status !== 'processing'
+  );
+  for (const call of pendingCalls) {
+    const resolved = dispatchService.resolveCallTargetIds(order, call);
+    if (resolved.playerId.includes(',')) {
+      throw invalidArgument(
+        `Llamada #${call.index + 1}: ${dispatchService.MULTIPLE_PLAYER_IDS_ERROR_MESSAGE}`
+      );
+    }
+  }
+
   await audit.record({
     action: audit.ACTIONS.ORDER_RETRIED,
     actorUid: actor.uid,
@@ -3237,6 +3249,16 @@ export async function retryDispatchCall(
     !['in_review', 'failed', 'paid', 'dispatching'].includes(order.status)
   ) {
     throw failedPrecondition('Esta orden no está en un estado que permita reintentar.');
+  }
+
+  const targetCall = order.dispatch?.calls?.find((c) => c.index === callIndex);
+  if (targetCall) {
+    const resolved = dispatchService.resolveCallTargetIds(order, targetCall);
+    if (resolved.playerId.includes(',')) {
+      throw invalidArgument(
+        `Llamada #${callIndex + 1}: ${dispatchService.MULTIPLE_PLAYER_IDS_ERROR_MESSAGE}`
+      );
+    }
   }
 
   const outcome = await dispatchService.dispatchOrder(orderId, {

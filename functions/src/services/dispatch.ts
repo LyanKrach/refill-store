@@ -1460,12 +1460,73 @@ async function clearProductsDispatchPauseOnSuccess(order: Order, rawPackageId: s
  *    un fallo pasaría a revisión y de ahí al reembolso automático.
  *  - Gift card entregada sin códigos → en curso; nunca se completa sin ellos.
  */
+export const MULTIPLE_PLAYER_IDS_ERROR_MESSAGE =
+  'Faltan los IDs individuales por llamada para este combo multi-cuenta (playerId contiene múltiples IDs separados por coma). Corrige los IDs por llamada antes de despachar.';
+
+export function resolveCallTargetIds(
+  order: Pick<Order, 'playerId' | 'playerId2' | 'playerFields'> & { serverId?: string | null; zoneId?: string | null },
+  call?: Pick<DispatchCallResult, 'playerId' | 'serverId'> | null
+): { playerId: string; serverId: string; fields: Record<string, string> } {
+  const orderFields: Record<string, string> = { ...(order.playerFields ?? {}) };
+  const playerId = String(call?.playerId || order.playerId || '').trim();
+  const serverId = String(
+    call?.serverId ||
+      order.playerId2 ||
+      orderFields.server_id ||
+      orderFields.zone_id ||
+      order.serverId ||
+      order.zoneId ||
+      ''
+  ).trim();
+  const fields: Record<string, string> = call?.playerId
+    ? {
+        ...orderFields,
+        playerId,
+        player_id: playerId,
+        ...(serverId ? { serverId, server_id: serverId } : {}),
+      }
+    : serverId && call?.serverId
+      ? {
+          ...orderFields,
+          serverId,
+          server_id: serverId,
+        }
+      : orderFields;
+  return { playerId, serverId, fields };
+}
+
 async function dispatchCentralOneCall(
   order: Order,
   call: DispatchCallResult,
   options: { isRetry?: boolean; actorUid?: string | null }
 ): Promise<CentralOneCallOutcome> {
   const state = call as CentralOneCallState;
+  const resolvedTarget = resolveCallTargetIds(order, call);
+  if (resolvedTarget.playerId.includes(',')) {
+    state.keyClosed = true;
+    state.failureCode = 'multiple_player_ids';
+    state.failureAction = 'do_not_retry';
+    state.errorCode = 'multiple_player_ids';
+    return {
+      success: false,
+      processing: false,
+      providerOrderId: call.providerOrderId ?? null,
+      providerStatus: 'failed',
+      providerReference: null,
+      playerName: null,
+      failureCode: 'multiple_player_ids',
+      failureAction: 'do_not_retry',
+      raw: {
+        error: {
+          code: 'multiple_player_ids',
+          message: MULTIPLE_PLAYER_IDS_ERROR_MESSAGE,
+        },
+      },
+      httpStatus: 400,
+      message: MULTIPLE_PLAYER_IDS_ERROR_MESSAGE,
+    };
+  }
+
   const idempotencyKey = nextCentralOneKey(state, order.code, call.attempts);
   const currentKey = state.idempotencyKey || centralOneBaseKey(order.code, call.index);
   const sameKey = idempotencyKey === currentKey;
@@ -1526,17 +1587,16 @@ async function dispatchCentralOneCall(
   state.keyClosed = false;
   state.keyAttempts = (state.keyAttempts ?? 0) + 1;
 
-  const orderFields = order.playerFields ?? {};
   const targetPayload = Array.isArray(call.targetFields)
-    ? centralOne.buildTargetPayloadFromFields(call.targetFields, orderFields, {
-        playerId: order.playerId,
-        playerId2: order.playerId2,
+    ? centralOne.buildTargetPayloadFromFields(call.targetFields, resolvedTarget.fields, {
+        playerId: resolvedTarget.playerId,
+        playerId2: resolvedTarget.serverId || order.playerId2,
       })
     : centralOne.buildCentralOneTargetPayload(
         order.gameId || '',
-        order.playerId || '',
-        order.playerId2 || orderFields.server_id || orderFields.zone_id || (order as any).serverId || (order as any).zoneId,
-        orderFields
+        resolvedTarget.playerId,
+        resolvedTarget.serverId || undefined,
+        resolvedTarget.fields
       );
 
   const createResult = await centralOne.createOrder({
@@ -1772,7 +1832,27 @@ async function dispatchFazerCall(
       idempotencyKey,
     });
   }
-  const orderFields: Record<string, string> = { ...(order.playerFields ?? {}) };
+  const resolvedFazerTarget = resolveCallTargetIds(order, call);
+  if (resolvedFazerTarget.playerId.includes(',')) {
+    return {
+      success: false,
+      processing: false,
+      httpStatus: 400,
+      providerOrderId: call.providerOrderId ?? null,
+      providerStatus: 'failed',
+      playerName: null,
+      providerReference: null,
+      remainingBalance: null,
+      message: MULTIPLE_PLAYER_IDS_ERROR_MESSAGE,
+      raw: {
+        error: {
+          code: 'multiple_player_ids',
+          message: MULTIPLE_PLAYER_IDS_ERROR_MESSAGE,
+        },
+      },
+    };
+  }
+  const orderFields: Record<string, string> = { ...resolvedFazerTarget.fields };
 
   // 1. Obtenemos las keys oficiales que FazerCards exige para esta categoría
   // directamente de GET /api/v2/topups/offers?category_id=<categoria> (array "fields")
@@ -1817,20 +1897,22 @@ async function dispatchFazerCall(
 
     if (key === 'player_id') {
       val =
+        (call.playerId ? resolvedFazerTarget.playerId : '') ||
         orderFields.player_id ||
         orderFields.playerId ||
         orderFields.userId ||
         orderFields.user_id ||
         orderFields.uid ||
-        order.playerId ||
+        resolvedFazerTarget.playerId ||
         '';
     } else if (key === 'server_id') {
       val =
+        (call.serverId ? resolvedFazerTarget.serverId : '') ||
         orderFields.server_id ||
         orderFields.zone_id ||
         orderFields.serverId ||
         orderFields.zoneId ||
-        order.playerId2 ||
+        resolvedFazerTarget.serverId ||
         '';
     } else if (key === 'user_id') {
       val =

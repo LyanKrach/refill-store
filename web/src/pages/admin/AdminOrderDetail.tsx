@@ -754,6 +754,12 @@ export function AdminOrderDetail() {
                       {/* Una orden puede mezclar proveedores (p. ej. un pase de
                           Central One en un Free Fire de Inefable). */}
                       <span className="text-slate-500"> · {providerLabel(call.provider ?? order.provider)}</span>
+                      {call.playerId && call.playerId !== order.playerId && (
+                        <span className="ml-2 inline-flex items-center rounded-md bg-brand-500/15 px-2 py-0.5 font-mono text-xs text-brand-300">
+                          ID: {call.playerId}
+                          {call.serverId ? ` (${call.serverId})` : ''}
+                        </span>
+                      )}
                     </span>
                   </div>
 
@@ -767,8 +773,8 @@ export function AdminOrderDetail() {
                           )}
                         </p>
                       )}
-                      {call.playerName && (
-                        <p className="text-slate-300">Jugador: {call.playerName}</p>
+                      {(call.playerName || call.playerNickname) && (
+                        <p className="text-slate-300">Jugador: {call.playerName || call.playerNickname}</p>
                       )}
                       {call.error && <p className="text-red-400">{call.error}</p>}
                       <p className="text-slate-500">

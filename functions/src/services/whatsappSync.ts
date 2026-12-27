@@ -54,6 +54,9 @@ const subOrdenSchema = z.object({
   idempotency_key: z.string().nullable().optional(),
   is_fallback: z.boolean().optional(),
   costo: z.number().nullable().optional(),
+  player_id: z.string().nullable().optional(),
+  server_id: z.string().nullable().optional(),
+  player_name: z.string().nullable().optional(),
   exito: z.boolean(),
   order_id: z.union([z.number(), z.string()]).nullable().optional(),
   status: z.string(),
@@ -73,6 +76,10 @@ const dispatchCallSyncSchema = z.object({
   providerOrderId: z.string().nullable().optional(),
   providerStatus: z.string().nullable().optional(),
   playerName: z.string().nullable().optional(),
+  playerId: z.string().nullable().optional(),
+  serverId: z.string().nullable().optional(),
+  playerNickname: z.string().nullable().optional(),
+  costUsd: z.number().nonnegative().nullable().optional(),
   providerReference: z.string().nullable().optional(),
   idempotencyKey: z.string().nullable().optional(),
   error: z.string().nullable().optional(),
@@ -102,6 +109,7 @@ export const whatsappSyncPayloadSchema = z.object({
   providerGameId: z.union([z.number(), z.string()]).nullable().optional(),
   productAmount: z.number().nullable().optional(),
   productBonus: z.number().nullable().optional(),
+  quantity: z.number().int().positive().optional(),
   playerId: z.string().optional().default(''),
   montoBs: z.number().nonnegative(),
   tasaBcv: z.number().positive(),
@@ -753,6 +761,9 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
       provider_game_id: s.provider_game_id != null ? s.provider_game_id : providerGameId,
       is_fallback: s.is_fallback,
       costo: s.costo != null ? s.costo : null,
+      ...(typeof s.player_id === 'string' && s.player_id.trim() ? { player_id: s.player_id.trim() } : {}),
+      ...(typeof s.server_id === 'string' && s.server_id.trim() ? { server_id: s.server_id.trim() } : {}),
+      ...(typeof s.player_name === 'string' && s.player_name.trim() ? { player_name: s.player_name.trim() } : {}),
       exito: s.exito,
       order_id: s.order_id != null ? String(s.order_id) : null,
       status: s.status,
@@ -880,17 +891,76 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
       .map((id) => resolveWhatsappPackageId(id, gameId))
       .filter((id): id is number | string => id !== null);
 
+    const splitPlayerIds = (raw: string | null | undefined): string[] =>
+      typeof raw === 'string'
+        ? raw
+            .split(',')
+            .map((part) => part.trim())
+            .filter(Boolean)
+        : [];
+    const fallbackPlayerIds = splitPlayerIds(input.playerId || existing?.playerId);
+    const resolveCallPlayerId = (
+      idx: number,
+      totalCalls: number,
+      explicit?: string | null,
+      subPlayerId?: string | null,
+      existingPlayerId?: string | null
+    ): string | null => {
+      const candidates = [explicit, subPlayerId, existingPlayerId];
+      for (const candidate of candidates) {
+        if (typeof candidate === 'string' && candidate.trim()) {
+          return candidate.trim();
+        }
+      }
+      if (fallbackPlayerIds.length > 1 && fallbackPlayerIds.length === totalCalls) {
+        return fallbackPlayerIds[idx] ?? null;
+      }
+      return null;
+    };
+    const resolveCallCost = (
+      explicit?: number | null,
+      subCost?: number | null,
+      existingCost?: number | null
+    ): number | null => {
+      for (const c of [explicit, subCost, existingCost]) {
+        if (typeof c === 'number' && Number.isFinite(c) && c > 0) {
+          return round(c, 4);
+        }
+      }
+      return null;
+    };
+
     let dispatchCalls: DispatchCallResult[];
     if (input.tipoDespacho === 'MANUAL') {
       dispatchCalls = [];
     } else if (input.dispatchCalls && input.dispatchCalls.length > 0) {
+      const totalCalls = input.dispatchCalls.length;
       dispatchCalls = input.dispatchCalls.map((incomingCall, idx) => {
         const existingCall = existingCalls[idx];
+        const sub = subOrdenes[idx];
         const resolvedPkg =
           resolveWhatsappPackageId(incomingCall.packageId ?? targetProductIds[idx], gameId) ??
           existingCall?.packageId ??
           String(incomingCall.packageId);
         const callStatus = incomingCall.status ?? existingCall?.status ?? 'pending';
+        const callPlayerId = resolveCallPlayerId(
+          idx,
+          totalCalls,
+          incomingCall.playerId,
+          sub?.player_id,
+          existingCall?.playerId
+        );
+        const callServerId =
+          (typeof incomingCall.serverId === 'string' && incomingCall.serverId.trim()) ||
+          (typeof sub?.server_id === 'string' && sub.server_id.trim()) ||
+          (typeof existingCall?.serverId === 'string' && existingCall.serverId.trim()) ||
+          null;
+        const callPlayerNickname =
+          (typeof incomingCall.playerNickname === 'string' && incomingCall.playerNickname.trim()) ||
+          (typeof sub?.player_name === 'string' && sub.player_name.trim()) ||
+          (typeof existingCall?.playerNickname === 'string' && existingCall.playerNickname.trim()) ||
+          null;
+        const callCostUsd = resolveCallCost(incomingCall.costUsd, sub?.costo, existingCall?.costUsd);
         return {
           packageId: resolvedPkg,
           providerGameId:
@@ -899,10 +969,14 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
               : (typeof existingCall?.providerGameId === 'string' ? existingCall.providerGameId : providerGameId),
           index: incomingCall.index ?? idx,
           provider: 'centralone',
+          ...(callPlayerId ? { playerId: callPlayerId } : {}),
+          ...(callServerId ? { serverId: callServerId } : {}),
+          ...(callPlayerNickname ? { playerNickname: callPlayerNickname } : {}),
+          ...(callCostUsd != null ? { costUsd: callCostUsd } : {}),
           status: callStatus,
           providerOrderId: incomingCall.providerOrderId ?? existingCall?.providerOrderId ?? null,
           providerStatus: incomingCall.providerStatus ?? existingCall?.providerStatus ?? null,
-          playerName: incomingCall.playerName ?? existingCall?.playerName ?? null,
+          playerName: incomingCall.playerName ?? callPlayerNickname ?? existingCall?.playerName ?? null,
           providerReference: incomingCall.providerReference ?? existingCall?.providerReference ?? null,
           ...(incomingCall.idempotencyKey ? { idempotencyKey: incomingCall.idempotencyKey } : {}),
           error: callStatus === 'success' || callStatus === 'pending' ? null : (incomingCall.error ?? existingCall?.error ?? null),
@@ -927,6 +1001,22 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
             sub?.product_id ??
             existingCall?.packageId;
           const packageId = resolveWhatsappPackageId(rawPkgId, gameId) ?? String(rawPkgId ?? '');
+          const callPlayerId = resolveCallPlayerId(
+            idx,
+            totalCount,
+            null,
+            sub?.player_id,
+            existingCall?.playerId
+          );
+          const callServerId =
+            (typeof sub?.server_id === 'string' && sub.server_id.trim()) ||
+            (typeof existingCall?.serverId === 'string' && existingCall.serverId.trim()) ||
+            null;
+          const callPlayerNickname =
+            (typeof sub?.player_name === 'string' && sub.player_name.trim()) ||
+            (typeof existingCall?.playerNickname === 'string' && existingCall.playerNickname.trim()) ||
+            null;
+          const callCostUsd = resolveCallCost(null, sub?.costo, existingCall?.costUsd);
 
           if (sub) {
             const isSuccess = sub.exito === true;
@@ -945,6 +1035,10 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
                   : (typeof existingCall?.providerGameId === 'string' ? existingCall.providerGameId : providerGameId),
               index: idx,
               provider: 'centralone',
+              ...(callPlayerId ? { playerId: callPlayerId } : {}),
+              ...(callServerId ? { serverId: callServerId } : {}),
+              ...(callPlayerNickname ? { playerNickname: callPlayerNickname } : {}),
+              ...(callCostUsd != null ? { costUsd: callCostUsd } : {}),
               status: subStatus,
               providerOrderId:
                 sub.order_id != null
@@ -952,7 +1046,7 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
                   : (existingCall?.providerOrderId ?? null),
               providerStatus:
                 sub.status ?? (isSuccess ? 'exitosa' : isPending ? null : 'fallida'),
-              playerName: existingCall?.playerName ?? null,
+              playerName: callPlayerNickname ?? existingCall?.playerName ?? null,
               providerReference: existingCall?.providerReference ?? null,
               error: isSuccess || isPending ? null : (sub.error ?? existingCall?.error ?? null),
               httpStatus: isPending
@@ -971,6 +1065,10 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
               providerGameId:
                 typeof existingCall.providerGameId === 'string' ? existingCall.providerGameId : providerGameId,
               provider: 'centralone',
+              ...(callPlayerId ? { playerId: callPlayerId } : {}),
+              ...(callServerId ? { serverId: callServerId } : {}),
+              ...(callPlayerNickname ? { playerNickname: callPlayerNickname } : {}),
+              ...(callCostUsd != null ? { costUsd: callCostUsd } : {}),
             });
           } else {
             dispatchCalls.push({
@@ -978,10 +1076,14 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
               providerGameId,
               index: idx,
               provider: 'centralone',
+              ...(callPlayerId ? { playerId: callPlayerId } : {}),
+              ...(callServerId ? { serverId: callServerId } : {}),
+              ...(callPlayerNickname ? { playerNickname: callPlayerNickname } : {}),
+              ...(callCostUsd != null ? { costUsd: callCostUsd } : {}),
               status: 'pending',
               providerOrderId: null,
               providerStatus: null,
-              playerName: null,
+              playerName: callPlayerNickname,
               providerReference: null,
               error: null,
               httpStatus: null,
@@ -1005,10 +1107,57 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
       }
     }
 
-    const subOrdenesTotalCosto = mergedSubOrdenes.reduce(
-      (sum, s) => sum + (typeof s.costo === 'number' && Number.isFinite(s.costo) ? s.costo : 0),
-      0
-    );
+    // Calcula el costo total de todas las llamadas/sub-órdenes de un combo.
+    // Si una llamada pendiente no trae costo pero comparte `packageId` con otra
+    // llamada que sí lo trae (ej. 2x Bolsa de la suerte donde falló la #1), se
+    // completa con ese costo unitario para no subestimar el costo del combo.
+    const unitCostByPackageId = new Map<string, number>();
+    const rawCallCount = Math.max(dispatchCalls.length, mergedSubOrdenes.length);
+    for (let idx = 0; idx < rawCallCount; idx++) {
+      const call = dispatchCalls[idx];
+      const sub = mergedSubOrdenes[idx];
+      const pkgKey = String(call?.packageId ?? sub?.package_id ?? sub?.product_id ?? '').trim();
+      const known =
+        (typeof call?.costUsd === 'number' && Number.isFinite(call.costUsd) && call.costUsd > 0
+          ? call.costUsd
+          : null) ??
+        (typeof sub?.costo === 'number' && Number.isFinite(sub.costo) && sub.costo > 0
+          ? sub.costo
+          : null);
+      if (pkgKey && known != null && !unitCostByPackageId.has(pkgKey)) {
+        unitCostByPackageId.set(pkgKey, round(known, 4));
+      }
+    }
+
+    let subOrdenesTotalCosto = 0;
+    let callsWithCostCount = 0;
+    for (let idx = 0; idx < rawCallCount; idx++) {
+      const call = dispatchCalls[idx];
+      const sub = mergedSubOrdenes[idx];
+      const pkgKey = String(call?.packageId ?? sub?.package_id ?? sub?.product_id ?? '').trim();
+      let itemCost: number | null =
+        (typeof call?.costUsd === 'number' && Number.isFinite(call.costUsd) && call.costUsd > 0
+          ? call.costUsd
+          : null) ??
+        (typeof sub?.costo === 'number' && Number.isFinite(sub.costo) && sub.costo > 0
+          ? sub.costo
+          : null);
+      if (itemCost == null && pkgKey && unitCostByPackageId.has(pkgKey)) {
+        itemCost = unitCostByPackageId.get(pkgKey) ?? null;
+      }
+      if (itemCost != null && itemCost > 0) {
+        const roundedItemCost = round(itemCost, 4);
+        subOrdenesTotalCosto = round(subOrdenesTotalCosto + roundedItemCost, 4);
+        callsWithCostCount += 1;
+        if (call && (call.costUsd == null || call.costUsd <= 0)) {
+          call.costUsd = roundedItemCost;
+        }
+      }
+    }
+
+    const effectiveUnits = Math.max(rawCallCount, input.quantity ?? 1);
+    const hasCompleteMultiCallCost =
+      rawCallCount > 1 && callsWithCostCount === rawCallCount && subOrdenesTotalCosto > 0;
 
     let finalCostoProveedorUsd = 0;
     let finalGananciaNetaUsd = 0;
@@ -1019,7 +1168,19 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
     });
 
     if (costoProveedorUsd > 0) {
-      finalCostoProveedorUsd = round(costoProveedorUsd, 4);
+      // Si el bot envió explícitamente el costo de 1 sola unidad en un combo
+      // pero la suma real de todas las llamadas es estrictamente mayor, usa la suma.
+      if (hasCompleteMultiCallCost && costoProveedorUsd < subOrdenesTotalCosto - 0.01) {
+        log.warn('sync-whatsapp: costoProveedorUsd menor que la suma de llamadas del combo; usando suma real', {
+          referencia: cleanRef,
+          costoPayload: costoProveedorUsd,
+          costoCalculado: subOrdenesTotalCosto,
+          calls: rawCallCount,
+        });
+        finalCostoProveedorUsd = round(subOrdenesTotalCosto, 4);
+      } else {
+        finalCostoProveedorUsd = round(costoProveedorUsd, 4);
+      }
       finalGananciaNetaUsd = round(montoUsd - finalCostoProveedorUsd, 4);
     } else if (subOrdenesTotalCosto > 0) {
       finalCostoProveedorUsd = round(subOrdenesTotalCosto, 4);
@@ -1036,7 +1197,11 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
       finalCostoProveedorUsd = round(montoUsd - finalGananciaNetaUsd, 4);
     } else if (manualCatalog) {
       // Costo real de tabla (Roblox / TikTok) cuando no hay costo de API.
-      finalCostoProveedorUsd = round(manualCatalog.costUsd, 4);
+      const scaledManualCost =
+        input.quantity && input.quantity > 1 && manualCatalog.costUsd * effectiveUnits <= montoUsd
+          ? manualCatalog.costUsd * effectiveUnits
+          : manualCatalog.costUsd;
+      finalCostoProveedorUsd = round(scaledManualCost, 4);
       finalGananciaNetaUsd = round(montoUsd - finalCostoProveedorUsd, 4);
     } else {
       // Regla de ganancia neta fija de 20% para WhatsApp cuando no hay costo de API registrado

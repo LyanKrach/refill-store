@@ -470,6 +470,9 @@ export interface OrderSubOrden {
   provider_game_id?: number | string | null;
   is_fallback?: boolean;
   costo?: number | null;
+  player_id?: string | null;
+  server_id?: string | null;
+  player_name?: string | null;
   exito: boolean;
   pendiente?: boolean;
   intentos?: number;
@@ -486,6 +489,12 @@ export interface DispatchCallResult {
   /** Juego del proveedor con el que se envió. `null` = el del juego. */
   providerGameId?: number | string | null;
   provider?: 'inefable' | 'fazercards' | 'centralone' | 'manual';
+  /** Player ID / Server ID / Nickname individual de esta llamada (combos multi-cuenta). */
+  playerId?: string | null;
+  serverId?: string | null;
+  playerNickname?: string | null;
+  /** Costo unitario/de llamada en USD (usado para sumar el costo real de combos). */
+  costUsd?: number | null;
   /**
    * `targetFields` congelados al crear la orden (del call o del producto), para
    * que una edición posterior del catálogo no cambie lo que se manda.

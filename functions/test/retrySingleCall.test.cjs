@@ -636,3 +636,109 @@ test('Single-call retry on combo orders', async (t) => {
     }
   );
 });
+
+test('retryDispatchCall usa call.playerId independiente en combos multi-ID', async () => {
+  const orderId = 'wa-multi-id-ok';
+  const order = makeComboOrder({
+    id: orderId,
+    code: 'WA-043557',
+    gameId: 'blood-strike',
+    providerGameId: 'blood-strike',
+    playerId: '827608062492, 827612438819',
+    playerFields: { playerId: '827608062492, 827612438819' },
+    productIds: ['pkg-1', 'pkg-2'],
+  });
+  order.dispatch.calls = order.dispatch.calls.slice(0, 2).map((c, idx) => ({
+    ...c,
+    index: idx,
+    status: idx === 0 ? 'error' : 'pending',
+    playerId: idx === 0 ? '827608062492' : '827612438819',
+    providerOrderId: null,
+    providerStatus: idx === 0 ? 'failed' : null,
+    completedAt: null,
+    attempts: idx === 0 ? 1 : 0,
+    error: idx === 0 ? 'Error previo' : null,
+  }));
+  store.set(`orders/${orderId}`, order);
+
+  const sentPlayerIds = [];
+  global.fetch = async (url, options = {}) => {
+    const urlStr = String(url);
+    if (options.method === 'POST' && urlStr.includes('/orders')) {
+      const body = JSON.parse(String(options.body));
+      const tp = body.items?.[0]?.target_payload ?? body.target_payload ?? body.target ?? {};
+      sentPlayerIds.push(tp.game_user_id ?? tp.player_id);
+      const idx = sentPlayerIds.length;
+      return {
+        ok: true,
+        status: 201,
+        json: async () => ({
+          order: {
+            id: `co-mid-${idx}`,
+            reference_code: `REF-MID-${idx}`,
+            status: 'confirmed',
+            pricing: { total_sale_amount: '0.81', balance_after: '49.00' },
+          },
+        }),
+      };
+    }
+    if (options.method === 'GET' && urlStr.includes('/orders/co-mid-')) {
+      const id = urlStr.split('/orders/')[1].split('?')[0];
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          order: {
+            id,
+            reference_code: `REF-${id}`,
+            status: 'completed',
+            items: [{ id: `item-${id}`, status: 'completed', delivery_status: 'delivered' }],
+          },
+        }),
+      };
+    }
+    throw new Error(`Unexpected fetch: ${options.method} ${urlStr}`);
+  };
+
+  const res1 = await ordersService.retryDispatchCall(ADMIN_ACTOR, orderId, 0);
+  assert.equal(res1.call.status, 'success');
+  const res2 = await ordersService.retryDispatchCall(ADMIN_ACTOR, orderId, 1);
+  assert.equal(res2.call.status, 'success');
+  assert.deepEqual(sentPlayerIds, ['827608062492', '827612438819']);
+});
+
+test('retryDispatchCall bloquea con HTTP 400 si targetPlayerId contiene comas sin llamar al proveedor', async () => {
+  const orderId = 'wa-multi-id-blocked';
+  const order = makeComboOrder({
+    id: orderId,
+    code: 'WA-043559',
+    gameId: 'blood-strike',
+    providerGameId: 'blood-strike',
+    playerId: '827608062492, 827612438819',
+    playerFields: { playerId: '827608062492, 827612438819' },
+    productIds: ['pkg-1', 'pkg-2'],
+  });
+  order.dispatch.calls = order.dispatch.calls.slice(0, 2).map((c, idx) => ({
+    ...c,
+    index: idx,
+    status: idx === 0 ? 'error' : 'pending',
+    providerOrderId: null,
+  }));
+  store.set(`orders/${orderId}`, order);
+
+  let fetchCalls = 0;
+  global.fetch = async () => {
+    fetchCalls += 1;
+    throw new Error('No debería llamar al proveedor');
+  };
+
+  await assert.rejects(
+    () => ordersService.retryDispatchCall(ADMIN_ACTOR, orderId, 0),
+    (err) => {
+      assert.equal(err.status, 400);
+      assert.match(err.message, /múltiples IDs separados por coma/i);
+      return true;
+    }
+  );
+  assert.equal(fetchCalls, 0);
+});
