@@ -11,6 +11,8 @@ export interface OrderItemLike {
   productAmount?: number | null;
   productBonus?: number | null;
   pricing: { quantity: number };
+  isCartOrder?: boolean;
+  items?: Array<{ productName: string; quantity: number }>;
 }
 
 /**
@@ -23,6 +25,16 @@ export interface OrderItemLike {
  * anteriores a ese campo se quedan en el «2×», que ya evita la confusión.
  */
 export function describeOrderItem(order: OrderItemLike): string {
+  if (order.isCartOrder && Array.isArray(order.items) && order.items.length > 0) {
+    if (order.items.length === 1) {
+      const only = order.items[0];
+      return only.quantity > 1 ? `${only.quantity}× ${only.productName}` : only.productName;
+    }
+    return order.items
+      .map((item) => (item.quantity > 1 ? `${item.quantity}× ${item.productName}` : item.productName))
+      .join(' + ');
+  }
+
   const quantity = order.pricing?.quantity ?? 1;
   if (quantity <= 1) return order.productName;
 
@@ -40,6 +52,14 @@ export function describeOrderItem(order: OrderItemLike): string {
 
 /** Versión corta para listas apretadas: sólo «2× nombre». */
 export function shortOrderItem(order: OrderItemLike): string {
+  if (order.isCartOrder && Array.isArray(order.items) && order.items.length > 0) {
+    const label = (item: { productName: string; quantity: number }) =>
+      item.quantity > 1 ? `${item.quantity}× ${item.productName}` : item.productName;
+    if (order.items.length === 1) return label(order.items[0]);
+    if (order.items.length === 2) return `${label(order.items[0])} + ${label(order.items[1])}`;
+    return `${label(order.items[0])} + ${label(order.items[1])} (+${order.items.length - 2} más)`;
+  }
+
   const quantity = order.pricing?.quantity ?? 1;
   return quantity > 1 ? `${quantity}× ${order.productName}` : order.productName;
 }

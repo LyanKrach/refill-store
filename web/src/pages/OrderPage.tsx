@@ -23,6 +23,7 @@ import { DeliveredAccountCard } from '@/components/common/DeliveredAccountCard';
 import { ROUTES } from '@/lib/constants';
 import { formatBs, formatDateTime, formatOrderPaymentMethod, formatUsd, formatRefillCoins, statusMeta, toMillis } from '@/lib/format';
 import { describeOrder } from '@/lib/orderItem';
+import { cartItemStatusMeta } from '@/lib/cartProductRules';
 import { cn, errorMessage, openWhatsapp } from '@/lib/utils';
 import { buildTelegramOrderUrl, getActiveSupportChannels, resolveManualWhatsappUrl } from '@/lib/support';
 import type { OrderEvent } from '@/types/models';
@@ -250,7 +251,9 @@ export function OrderPage() {
                   ? `/cuenta/saldo?orden=${order.id}`
                   : order.orderType === 'steam_gift'
                     ? `${ROUTES.steam}?orden=${order.id}`
-                    : `${ROUTES.checkout(order.productId)}?orden=${order.id}`
+                    : order.isCartOrder
+                      ? `${ROUTES.cart}?orden=${order.id}`
+                      : `${ROUTES.checkout(order.productId)}?orden=${order.id}`
               }
               fullWidth
               size="lg"
@@ -269,6 +272,65 @@ export function OrderPage() {
           </>
         )}
       </div>
+
+      {order.isCartOrder && Array.isArray(order.items) && order.items.length > 0 && (
+        <div className="card mt-4">
+          <h2 className="mb-3 text-sm font-semibold text-white">
+            Productos en esta orden ({order.items.length})
+          </h2>
+          <ul className="divide-y divide-base-600/70">
+            {order.items.map((item) => {
+              const st = cartItemStatusMeta(item.status);
+              return (
+                <li
+                  key={item.itemId}
+                  className="flex flex-wrap items-start justify-between gap-3 py-3 first:pt-0 last:pb-0"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-sm font-semibold text-white">
+                        {item.quantity > 1 ? `${item.quantity}× ` : ''}
+                        {item.productName}
+                      </p>
+                      <span
+                        className={cn(
+                          'inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold',
+                          st.className
+                        )}
+                      >
+                        {st.label}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-xs text-slate-400">
+                      {item.gameName}
+                      {item.fulfillmentType === 'manual' ? ' · Entrega manual' : ' · Automático'}
+                      {item.playerId
+                        ? ` · ID ${item.playerId}${item.serverId ? ` (${item.serverId})` : ''}`
+                        : item.deliveryEmail
+                          ? ` · ${item.deliveryEmail}`
+                          : ''}
+                    </p>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <p className="text-sm font-bold tabular text-white">
+                      {formatUsd(item.totalUsd)}
+                    </p>
+                    {item.discountUsd > 0 ? (
+                      <p className="text-[11px] tabular text-emerald-400">
+                        Desc. −{formatUsd(item.discountUsd)}
+                      </p>
+                    ) : (
+                      <p className="text-[11px] tabular text-slate-500">
+                        {formatUsd(item.subtotalUsd)}
+                      </p>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
 
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
         <div className="card">

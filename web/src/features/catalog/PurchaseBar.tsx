@@ -7,7 +7,7 @@
  */
 import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ArrowRight, Loader2, Minus, Plus } from 'lucide-react';
+import { ArrowRight, Loader2, Minus, Plus, ShoppingCart } from 'lucide-react';
 import { formatBs, formatUsd } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type { PublicProduct } from '@/types/models';
@@ -21,6 +21,7 @@ interface PurchaseBarProps {
   totalUsd: number | null;
   discountUsd: number;
   onContinue: () => void;
+  onAddToCart?: () => void;
   loading: boolean;
   disabled: boolean;
   disabledReason?: string;
@@ -41,6 +42,7 @@ export function PurchaseBar({
   totalUsd,
   discountUsd,
   onContinue,
+  onAddToCart,
   loading,
   disabled,
   disabledReason,
@@ -123,7 +125,7 @@ export function PurchaseBar({
                 </div>
               </div>
 
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="flex shrink-0 flex-wrap items-center gap-2 sm:flex-nowrap">
                 <div className="flex items-center gap-1 rounded-xl border border-base-600 bg-base-800 p-1">
                   <button
                     type="button"
@@ -148,6 +150,22 @@ export function PurchaseBar({
                   </button>
                 </div>
 
+                {onAddToCart && (
+                  <button
+                    type="button"
+                    onClick={onAddToCart}
+                    className={cn(
+                      'inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl border border-base-500 bg-base-800 px-3 text-sm font-semibold text-white transition sm:flex-none sm:px-4',
+                      'hover:border-neon-red/60 hover:bg-base-700 active:scale-[0.98]'
+                    )}
+                    aria-label="Agregar al carrito"
+                  >
+                    <ShoppingCart className="h-4 w-4 text-neon-crimson" aria-hidden />
+                    <span className="sm:hidden">Agregar</span>
+                    <span className="hidden sm:inline">Agregar al carrito</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   data-tour-action="continue"
@@ -155,7 +173,7 @@ export function PurchaseBar({
                   disabled={disabled || loading}
                   title={disabled ? disabledReason : undefined}
                   className={cn(
-                    'inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-xl px-5 text-sm font-bold text-white transition sm:flex-none',
+                    'inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold text-white transition sm:flex-none sm:px-5',
                     'bg-brand-gradient shadow-glow active:scale-[0.98]',
                     'disabled:opacity-40 disabled:shadow-none'
                   )}

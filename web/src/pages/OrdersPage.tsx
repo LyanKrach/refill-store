@@ -93,6 +93,11 @@ export function OrdersPage() {
                     <h2 className="truncate text-sm font-semibold text-white">
                       {shortOrderItem(order)}
                     </h2>
+                    {order.isCartOrder && Array.isArray(order.items) && order.items.length > 0 && (
+                      <span className="inline-flex items-center rounded-full border border-neon-red/30 bg-neon-red/15 px-2 py-0.5 text-[10px] font-semibold text-neon-crimson">
+                        Carrito ({order.items.length})
+                      </span>
+                    )}
                     <OrderStatusBadge status={order.status} />
                   </div>
 
@@ -123,7 +128,9 @@ export function OrdersPage() {
                     to={
                       order.gameId === 'wallet'
                         ? `${ROUTES.wallet}?orden=${order.id}`
-                        : `${ROUTES.checkout(order.productId)}?orden=${order.id}`
+                        : order.isCartOrder
+                          ? `${ROUTES.cart}?orden=${order.id}`
+                          : `${ROUTES.checkout(order.productId)}?orden=${order.id}`
                     }
                     size="sm"
                     className="flex-1"

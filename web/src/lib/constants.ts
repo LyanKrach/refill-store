@@ -9,6 +9,7 @@ export const ROUTES = {
   family: (family: 'topup' | 'gift_card' | 'game_key' | 'streaming' | 'ia') => `/familia/${family}`,
   game: (slug: string) => `/juego/${slug}`,
   checkout: (productId: string) => `/comprar/${productId}`,
+  cart: '/carrito',
   order: (orderId: string) => `/orden/${orderId}`,
   orders: '/mis-ordenes',
   account: '/cuenta',

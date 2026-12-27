@@ -24,6 +24,7 @@ import {
   useCheckOrderProviderStatus,
   type CheckProviderStatusResponse,
   useCompleteOrder,
+  useCompleteCartItem,
   useRefundOrder,
   useRetryDispatch,
   useRetryDispatchCall,
@@ -41,6 +42,7 @@ import { FullPageLoader, ErrorState, OrderStatusBadge, Badge } from '@/component
 import { ROUTES } from '@/lib/constants';
 import { formatBs, formatDateTime, formatOrderPaymentMethod, formatUsd, formatRefillCoins } from '@/lib/format';
 import { describeOrder } from '@/lib/orderItem';
+import { cartItemStatusMeta } from '@/lib/cartProductRules';
 import { cn, errorMessage, openWhatsapp } from '@/lib/utils';
 import type { DispatchCallResult, Order } from '@/types/models';
 
@@ -124,6 +126,7 @@ export function AdminOrderDetail() {
   const retry = useRetryDispatch();
   const retryCall = useRetryDispatchCall();
   const complete = useCompleteOrder();
+  const completeCartItem = useCompleteCartItem();
   const refund = useRefundOrder();
   const setNote = useSetOrderNote();
   const checkProvider = useCheckOrderProviderStatus();
@@ -135,6 +138,8 @@ export function AdminOrderDetail() {
   const [refundOpen, setRefundOpen] = useState(false);
   const [refundToWallet, setRefundToWallet] = useState(true);
   const [completeOpen, setCompleteOpen] = useState(false);
+  const [completeItemTarget, setCompleteItemTarget] = useState<{ itemId: string; label: string } | null>(null);
+  const [completeItemNote, setCompleteItemNote] = useState('');
   // Las contraseñas de las cuentas se ocultan por defecto: quedan a la vista de
   // cualquiera que mire la pantalla del panel.
   const [revealSensitive, setRevealSensitive] = useState(false);
@@ -664,6 +669,120 @@ export function AdminOrderDetail() {
         </Card>
       </div>
 
+      {order.isCartOrder && Array.isArray(order.items) && order.items.length > 0 && (
+        <Card>
+          <CardHeader
+            title={`Ítems del carrito (${order.items.length})`}
+            description="Estado individual, costos, ganancia y cierre por línea para productos manuales."
+          />
+          <ul className="divide-y divide-base-600/70">
+            {order.items.map((item) => {
+              const st = cartItemStatusMeta(item.status);
+              const canCompleteItem =
+                item.status === 'manual_pending' &&
+                !alreadyRefunded &&
+                ['awaiting_manual', 'in_review', 'failed', 'dispatching', 'paid'].includes(order.status);
+              return (
+                <li
+                  key={item.itemId}
+                  className="flex flex-wrap items-start justify-between gap-3 py-3 first:pt-0 last:pb-0"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold text-white">
+                        {item.quantity > 1 ? `${item.quantity}× ` : ''}
+                        {item.productName}
+                      </span>
+                      <Badge variant={item.fulfillmentType === 'manual' ? 'warning' : 'info'}>
+                        {item.fulfillmentType === 'manual' ? 'Manual' : 'Auto'}
+                      </Badge>
+                      <span
+                        className={cn(
+                          'inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold',
+                          st.className
+                        )}
+                      >
+                        {st.label}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-400">
+                      <span className="text-slate-200">{item.gameName}</span>
+                      {' · '}
+                      <span className="font-mono text-slate-500">{item.itemId}</span>
+                      {item.playerId && (
+                        <>
+                          {' · ID: '}
+                          <span className="font-mono text-slate-200">
+                            {item.playerId}
+                            {item.serverId ? ` (${item.serverId})` : ''}
+                          </span>
+                        </>
+                      )}
+                      {item.deliveryEmail && (
+                        <>
+                          {' · Correo: '}
+                          <span className="font-mono text-slate-200">{item.deliveryEmail}</span>
+                        </>
+                      )}
+                      {item.contactPhone && ` · Tel: ${item.contactPhone}`}
+                    </p>
+                    {item.manualData && Object.keys(item.manualData).length > 0 && (
+                      <p className="text-[11px] text-amber-200/90">
+                        Extra:{' '}
+                        {Object.entries(item.manualData)
+                          .map(([k, v]) => `${k}: ${v}`)
+                          .join(' · ')}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex shrink-0 flex-wrap items-center gap-3">
+                    <div className="text-right text-xs">
+                      <p className="text-sm font-bold tabular text-white">
+                        {formatUsd(item.totalUsd)}
+                      </p>
+                      {item.costUsd !== undefined && (
+                        <p className="tabular text-slate-400">
+                          Costo {formatUsd(item.costUsd)}
+                          {item.profitUsd !== undefined && (
+                            <span className="text-emerald-400">
+                              {' '}
+                              · Gan. {formatUsd(item.profitUsd)}
+                            </span>
+                          )}
+                        </p>
+                      )}
+                    </div>
+
+                    {canCompleteItem && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="success"
+                        loading={
+                          completeCartItem.isPending &&
+                          completeItemTarget?.itemId === item.itemId
+                        }
+                        leftIcon={<CheckCircle2 className="h-3.5 w-3.5" aria-hidden />}
+                        onClick={() => {
+                          setCompleteItemNote('');
+                          setCompleteItemTarget({
+                            itemId: item.itemId,
+                            label: `${item.quantity > 1 ? `${item.quantity}× ` : ''}${item.productName} (${item.gameName})`,
+                          });
+                        }}
+                      >
+                        Completar ítem
+                      </Button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </Card>
+      )}
+
       {order.fulfillment === 'auto' && (
         <Card>
           <CardHeader
@@ -754,12 +873,13 @@ export function AdminOrderDetail() {
                       {/* Una orden puede mezclar proveedores (p. ej. un pase de
                           Central One en un Free Fire de Inefable). */}
                       <span className="text-slate-500"> · {providerLabel(call.provider ?? order.provider)}</span>
-                      {call.playerId && call.playerId !== order.playerId && (
+                      {(call.playerId && call.playerId !== order.playerId) || (order.isCartOrder && (call.gameId || call.playerId)) ? (
                         <span className="ml-2 inline-flex items-center rounded-md bg-brand-500/15 px-2 py-0.5 font-mono text-xs text-brand-300">
-                          ID: {call.playerId}
+                          {call.gameId ? `${call.gameId} · ` : ''}
+                          {call.playerId ? `ID: ${call.playerId}` : ''}
                           {call.serverId ? ` (${call.serverId})` : ''}
                         </span>
-                      )}
+                      ) : null}
                     </span>
                   </div>
 
@@ -1004,6 +1124,54 @@ export function AdminOrderDetail() {
         confirmLabel="Sí, reintentar"
         destructive
         loading={retryCall.isPending}
+      />
+
+      <ConfirmDialog
+        open={Boolean(completeItemTarget)}
+        onClose={() => {
+          if (!completeCartItem.isPending) setCompleteItemTarget(null);
+        }}
+        onConfirm={() => {
+          if (!completeItemTarget) return;
+          completeCartItem.mutate(
+            {
+              orderId: order.id,
+              itemId: completeItemTarget.itemId,
+              note: completeItemNote.trim() || undefined,
+            },
+            {
+              onSuccess: (res) => {
+                toast.success(
+                  res.order.status === 'completed'
+                    ? 'Ítem completado y orden cerrada.'
+                    : 'Ítem marcado como entregado.'
+                );
+                setCompleteItemTarget(null);
+                setCompleteItemNote('');
+              },
+              onError: (mutationError) => toast.error(errorMessage(mutationError)),
+            }
+          );
+        }}
+        title="Completar ítem manual"
+        message={
+          <div className="space-y-3">
+            <p>
+              Confirma que ya entregaste{' '}
+              <strong className="text-white">{completeItemTarget?.label}</strong>. Si no quedan
+              más ítems pendientes, la orden completa se cerrará.
+            </p>
+            <Textarea
+              label="Nota de entrega (opcional)"
+              placeholder="Ej: Perfil enviado por WhatsApp"
+              value={completeItemNote}
+              onChange={(e) => setCompleteItemNote(e.target.value)}
+              rows={2}
+            />
+          </div>
+        }
+        confirmLabel="Confirmar entrega"
+        loading={completeCartItem.isPending}
       />
     </div>
   );

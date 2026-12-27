@@ -31,6 +31,7 @@ import { useSavedPlayerIds, useWallet } from '@/hooks/useAccount';
 import { WalletMixControl } from '@/features/checkout/WalletMixControl';
 import { useDocumentTitle } from '@/hooks/useMisc';
 import { useAuth } from '@/providers/AuthProvider';
+import { useCart } from '@/providers/CartProvider';
 import { useConfig } from '@/providers/ConfigProvider';
 import { GameSelector } from '@/features/catalog/GameSelector';
 import { MuseInfoTooltip } from '@/components/common/MuseInfoTooltip';
@@ -61,6 +62,7 @@ import { cn, hexToRgb } from '@/lib/utils';
 import { playUiPop } from '@/lib/uiSounds';
 import { getLevelUpEligibility } from '@/lib/freeFireLevelUp';
 import { resolveRegionInfo, extractPackageRegionNotice, compareCatalogGames } from '@/lib/regions';
+import { isNonRepeatableCartProduct, resolveMaxCartQuantity } from '@/lib/cartProductRules';
 import type { PricePreview, PublicProduct } from '@/types/models';
 
 type Tab = 'auto' | 'evo' | 'manual' | 'level_up';
@@ -86,38 +88,11 @@ function writeRobloxRulesAck(): void {
 /**
  * Determina si un producto es un pase único de temporada o una subida de nivel
  * no repetible (se limitan a 1 unidad por cuenta/temporada en la UI).
- * Los paquetes de moneda (diamantes, oro) y las tarjetas semanales/mensuales
- * permiten elegir hasta 10 unidades.
  */
-function isNonRepeatablePass(product: { id: string; name?: string; kind?: string } | null | undefined): boolean {
-  if (!product) return false;
-  if (product.kind === 'level_up' || (product.kind as string) === 'pass') {
-    return true;
-  }
-
-  const id = product.id.toLowerCase();
-  const name = (product.name || '').toLowerCase();
-
-  // Las tarjetas semanales y mensuales son acumulables (extienden días de suscripción)
-  if (name.includes('tarjeta') || id.includes('tarjeta')) {
-    return false;
-  }
-  if (name.includes('semanal') || id.includes('semanal') || name.includes('mensual') || id.includes('mensual')) {
-    return false;
-  }
-
-  // Pases únicos por temporada (Pase Booyah, Pase Elite, Pase Premium, Battle Pass, etc.)
-  if (id.includes('booyah') || name.includes('booyah')) {
-    return true;
-  }
-  if (id.includes('pase') || name.includes('pase')) {
-    return true;
-  }
-  if (id.includes('battle-pass') || name.includes('battle pass') || id.includes('battle_pass')) {
-    return true;
-  }
-
-  return false;
+function isNonRepeatablePass(
+  product: { id: string; name?: string; kind?: string; isUnique?: boolean; stackable?: boolean; maxOrderQuantity?: number | null } | null | undefined
+): boolean {
+  return isNonRepeatableCartProduct(product);
 }
 
 function robloxAgeVariantKey(product: Pick<PublicProduct, 'id' | 'name'>): string {
@@ -161,6 +136,7 @@ export function GamePage() {
   const savedIds = useSavedPlayerIds();
   const wallet = useWallet();
   const pricePreview = usePricePreview();
+  const cart = useCart();
 
   const [playerValues, setPlayerValues] = useState<Record<string, string>>({});
   const [touched, setTouched] = useState(false);
@@ -722,6 +698,90 @@ export function GamePage() {
         ...(useWalletChecked && walletAmountUsd !== undefined ? { walletAmountUsd } : {}),
       },
     });
+  };
+
+  const handleAddToCart = () => {
+    if (!selected || !game) return;
+    if (selected.fulfillment === 'instant_inventory') {
+      toast.error('Este producto de entrega instantánea se compra directo con "Continuar".');
+      return;
+    }
+    const cleaned = requiresPlayerData ? cleanValues(fields, playerValues) : {};
+    const primaryKey =
+      fields.find((f) => f.providerField === 'player_id')?.key ?? fields[0]?.key ?? 'playerId';
+    const secondaryKey = fields.find((f) => f.providerField === 'player_id2')?.key ?? null;
+    const deliveryEmailVal = (
+      cleaned.deliveryEmail ??
+      cleaned.targetEmail ??
+      playerValues.deliveryEmail ??
+      playerValues.targetEmail ??
+      ''
+    ).trim();
+
+    const accountPatch = {
+      ...(cleaned[primaryKey] ? { playerId: cleaned[primaryKey] } : {}),
+      ...(secondaryKey && cleaned[secondaryKey] ? { serverId: cleaned[secondaryKey] } : {}),
+      ...(Object.keys(cleaned).length > 0 ? { playerFields: cleaned } : {}),
+      ...(playerValidation?.playerName ? { playerNickname: playerValidation.playerName } : {}),
+      ...(playerIdVerified ? { verified: true } : {}),
+      ...(deliveryEmailVal ? { deliveryEmail: deliveryEmailVal } : {}),
+    };
+
+    const maxQty = resolveMaxCartQuantity(selected);
+    const result = cart.addItem(
+      {
+        gameId: game.id,
+        gameName: game.name,
+        gameSlug: slug ?? game.id,
+        gameImage: game.logoUrl || game.coverUrl || '',
+        productId: selected.id,
+        productName: selected.name,
+        unitPriceUsd: selected.priceUsd,
+        quantity: Math.min(quantity, maxQty),
+        maxQuantity: maxQty,
+        fulfillmentType: selected.fulfillment,
+        manualFlow: selected.manualFlow ?? null,
+        providerFamily: game.providerFamily ?? 'topup',
+        requiresDeliveryEmail: selected.requiresDeliveryEmail,
+        requiresPlayerData,
+      },
+      Object.keys(accountPatch).length > 0 ? accountPatch : undefined
+    );
+
+    if (!result.ok) {
+      if (result.reason === 'max_one') {
+        toast.error(`«${selected.name}» ya está en tu carrito (máx. 1 por orden).`);
+      } else if (result.reason === 'max_lines') {
+        toast.error('Tu carrito alcanzó el máximo de 15 líneas.');
+      } else {
+        toast.error(`Alcanzaste el máximo permitido para «${selected.name}».`);
+      }
+      return;
+    }
+
+    playUiPop();
+    toast.success(
+      (t) => (
+        <div className="flex items-center gap-3">
+          <span className="text-sm">
+            {result.merged
+              ? `Cantidad actualizada (${result.quantity}×) en el carrito.`
+              : `«${selected.name}» agregado al carrito.`}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              toast.dismiss(t.id);
+              cart.openDrawer();
+            }}
+            className="shrink-0 rounded-lg bg-neon-red px-2.5 py-1 text-xs font-bold text-white transition hover:brightness-110"
+          >
+            Ver carrito
+          </button>
+        </div>
+      ),
+      { duration: 4000 }
+    );
   };
 
   const confirmRobloxRules = () => {
@@ -1612,6 +1672,7 @@ export function GamePage() {
         totalUsd={preview?.amountDueUsd ?? preview?.totalUsd ?? null}
         discountUsd={preview?.discountUsd ?? 0}
         onContinue={goToPayment}
+        onAddToCart={handleAddToCart}
         loading={false}
         disabled={continueDisabled}
         disabledReason={disabledReason}

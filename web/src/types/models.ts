@@ -222,6 +222,9 @@ export interface Product {
   /** Precio fijado a mano: la sincronización sólo actualiza el costo. */
   priceLocked?: boolean;
   requiresDeliveryEmail?: boolean;
+  isUnique?: boolean;
+  stackable?: boolean;
+  maxOrderQuantity?: number | null;
   /** El proveedor ya no lo ofrece; oculto por la sincronización. */
   providerRemoved?: boolean;
   providerSyncedAt?: TimestampLike;
@@ -276,6 +279,9 @@ export interface PublicProduct {
   availability?: 'in_stock' | 'out_of_stock';
   deliveryEtaMinutes: number;
   requiresDeliveryEmail?: boolean;
+  isUnique?: boolean;
+  stackable?: boolean;
+  maxOrderQuantity?: number | null;
   availableStock?: number | null;
 }
 
@@ -331,12 +337,59 @@ export interface OrderSubOrden {
   timestamp: string;
 }
 
+export type OrderCartItemStatus =
+  | 'pending'
+  | 'processing'
+  | 'manual_pending'
+  | 'completed'
+  | 'failed'
+  | 'refunded';
+
+export interface OrderCartItem {
+  itemId: string;
+  gameId: string;
+  gameName: string;
+  productId: string;
+  productName: string;
+  productSku?: string;
+  productAmount?: number | null;
+  productBonus?: number | null;
+  packageId: number | string | null;
+  packageIds?: Array<number | string>;
+  providerGameId?: number | string | null;
+  providerFamily?: 'topup' | 'gift_card' | 'game_key' | 'streaming' | 'ia';
+  quantity: number;
+  unitPriceUsd: number;
+  unitCostUsd?: number;
+  subtotalUsd: number;
+  discountUsd: number;
+  totalUsd: number;
+  costUsd?: number;
+  profitUsd?: number;
+  fulfillmentType: 'auto' | 'manual';
+  provider: 'inefable' | 'fazercards' | 'centralone' | 'manual';
+  manualFlow?: ManualFlow | null;
+  playerId: string;
+  serverId: string | null;
+  playerNickname: string | null;
+  playerFields?: Record<string, string>;
+  deliveryEmail?: string | null;
+  contactPhone?: string | null;
+  manualData?: Record<string, string> | null;
+  status: OrderCartItemStatus;
+  completedAt?: TimestampLike | null;
+}
+
 export interface DispatchCallResult {
   packageId: number | string;
   quantity?: number;
+  itemId?: string | null;
+  gameId?: string | null;
+  productId?: string | null;
+  providerFamily?: 'topup' | 'gift_card' | 'game_key' | 'streaming' | 'ia' | null;
   /** Juego del proveedor con el que se envió. `null` = el del juego. */
   providerGameId?: number | string | null;
-  provider?: 'inefable' | 'fazercards' | 'centralone';
+  provider?: 'inefable' | 'fazercards' | 'centralone' | 'manual';
   /** `targetFields` congelados al crear la orden. */
   targetFields?: string[];
   /** Player ID / Server ID / Nickname individual de esta llamada (combos multi-cuenta). */
@@ -423,6 +476,8 @@ export interface OrderPayment {
 
 export interface Order {
   id: string;
+  isCartOrder?: boolean;
+  items?: OrderCartItem[];
   code: string;
   uid: string;
   user: {
@@ -1064,6 +1119,9 @@ export interface PricePreview {
   couponError: string | null;
   creatorCode: string | null;
   creatorError: string | null;
+  eligibleCouponItemIds?: string[];
+  eligibleCouponGameIds?: string[];
+  eligibleCouponSubtotalUsd?: number;
 }
 
 export interface MeResponse {

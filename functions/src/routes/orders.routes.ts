@@ -537,9 +537,17 @@ ordersRouter.post(
 // ---------------------------------------------------------------------------
 
 /** Previsualiza el precio final con cupón y descuento por nivel, sin crear orden. */
-const previewSchema = z.object({
+const previewCartItemSchema = z.object({
   productId: z.string().min(1),
+  gameId: z.string().min(1).optional(),
   quantity: z.coerce.number().int().min(1).max(10).default(1),
+  playerId: z.string().trim().max(120).optional().nullable(),
+});
+
+const previewSchema = z.object({
+  productId: z.string().min(1).optional(),
+  quantity: z.coerce.number().int().min(1).max(10).default(1),
+  items: z.array(previewCartItemSchema).min(1).max(15).optional(),
   couponCode: z.string().trim().max(32).optional().nullable(),
   clientPlatform: z.enum(['web', 'app']).default('web'),
   creatorCode: z.string().trim().max(32).optional().nullable(),
@@ -561,6 +569,170 @@ ordersRouter.post(
   asyncHandler(async (req, res) => {
     const user = currentUser(req);
     const body = parseBody(req, previewSchema);
+
+    if (Array.isArray(body.items) && body.items.length > 0) {
+      const [config, profile] = await Promise.all([
+        getConfig(),
+        usersService.ensureProfile(user, {
+          ip: clientIp(req),
+          userAgent: userAgent(req),
+        }),
+      ]);
+      if (isEffectiveMaintenanceActive(config) && !user.isStaff) {
+        throw maintenance(config.features.maintenanceMessage);
+      }
+
+      const uniqueProductIds = [...new Set(body.items.map((item) => item.productId))];
+      const productList = await Promise.all(uniqueProductIds.map((pid) => catalog.getProduct(pid)));
+      const productMap = new Map(productList.map((p) => [p.id, p]));
+      const uniqueGameIds = [...new Set(productList.map((p) => p.gameId))];
+      const gameList = await Promise.all(uniqueGameIds.map((gid) => catalog.getGame(gid)));
+      const gameMap = new Map(gameList.map((g) => [g.id, g]));
+
+      for (const game of gameList) {
+        assertStorefrontGame(req, game);
+      }
+
+      const anyUsesCentralOne = productList.some((p) => centralOne.productUsesCentralOne(p));
+      const stockMap = anyUsesCentralOne ? await centralOne.getLiveCatalogStockMap() : null;
+
+      const totalQtyByProduct = new Map<string, number>();
+      for (const item of body.items) {
+        totalQtyByProduct.set(
+          item.productId,
+          (totalQtyByProduct.get(item.productId) ?? 0) + item.quantity
+        );
+      }
+
+      const couponLineItems: Array<{
+        itemId: string;
+        gameId: string;
+        productId: string;
+        subtotalUsd: number;
+        playerId: string | null;
+      }> = [];
+
+      for (let i = 0; i < body.items.length; i += 1) {
+        const line = body.items[i];
+        const product = productMap.get(line.productId)!;
+        const game = gameMap.get(product.gameId)!;
+        if (line.gameId && line.gameId !== game.id) {
+          throw invalidArgument(`El paquete «${product.name}» no corresponde al juego seleccionado.`);
+        }
+        const availability = centralOne.productUsesCentralOne(product)
+          ? centralOne.resolveProductLiveAvailability(product, stockMap)
+          : { checked: false, available: product.active, stock: product.stock };
+        const effectiveProduct = availability.checked
+          ? { ...product, active: availability.available, stock: availability.stock }
+          : product;
+        const effectiveGame =
+          availability.available && catalog.isTemporarilyOutOfStockCentralOneGame(game)
+            ? { ...game, active: true, hiddenReason: null }
+            : game;
+        catalog.assertPurchasable(effectiveProduct, effectiveGame);
+        assertOrderQuantity(effectiveProduct, effectiveGame, totalQtyByProduct.get(product.id) ?? line.quantity);
+
+        couponLineItems.push({
+          itemId: `item-${i + 1}`,
+          gameId: game.id,
+          productId: product.id,
+          subtotalUsd: round(product.priceUsd * line.quantity, 2),
+          playerId: line.playerId ?? null,
+        });
+      }
+
+      const subtotalUsd = round(couponLineItems.reduce((sum, i) => sum + i.subtotalUsd, 0), 2);
+      const tierPercent = await usersService.tierDiscountPercent(profile.tier);
+      let discountUsd = Number(((subtotalUsd * tierPercent) / 100).toFixed(2));
+      let couponError: string | null = null;
+      let couponCode: string | null = null;
+      let eligibleCouponItemIds: string[] | undefined;
+      let eligibleCouponGameIds: string[] | undefined;
+      let eligibleCouponSubtotalUsd: number | undefined;
+
+      if (body.couponCode && config.features.couponsEnabled) {
+        try {
+          const evaluation = await couponsService.evaluate({
+            code: body.couponCode,
+            uid: user.uid,
+            subtotalUsd,
+            gameId: couponLineItems[0].gameId,
+            productId: couponLineItems[0].productId,
+            playerId: couponLineItems[0].playerId,
+            clientPlatform: body.clientPlatform,
+            items: couponLineItems,
+          });
+          discountUsd = Number((discountUsd + evaluation.discountUsd).toFixed(2));
+          couponCode = evaluation.coupon.code;
+          eligibleCouponItemIds = evaluation.eligibleItemIds;
+          eligibleCouponSubtotalUsd = evaluation.eligibleSubtotalUsd;
+          if (evaluation.eligibleItemIds) {
+            const idSet = new Set(evaluation.eligibleItemIds);
+            eligibleCouponGameIds = [
+              ...new Set(couponLineItems.filter((i) => idSet.has(i.itemId)).map((i) => i.gameId)),
+            ];
+          }
+        } catch (error) {
+          couponError = error instanceof Error ? error.message : 'Cupón inválido.';
+        }
+      }
+
+      let creatorError: string | null = null;
+      let creatorCode: string | null = null;
+      if (body.creatorCode && config.features.creatorsEnabled) {
+        try {
+          const resolved = await creatorsService.resolveForPurchase(body.creatorCode, user.uid);
+          creatorCode = resolved.ref.code;
+          if (resolved.creator.discountPercent > 0) {
+            discountUsd = Number(
+              (discountUsd + (subtotalUsd * resolved.creator.discountPercent) / 100).toFixed(2)
+            );
+          }
+        } catch (error) {
+          creatorError = error instanceof Error ? error.message : 'Código de creador inválido.';
+        }
+      }
+
+      discountUsd = Math.min(discountUsd, round(subtotalUsd - 0.01, 2));
+      const totalUsd = round(subtotalUsd - discountUsd, 2);
+
+      const walletEnabled = config.checkout.walletEnabled !== false;
+      const walletBalanceUsd = Number((profile.walletBalanceUsd ?? 0).toFixed(2));
+      const { walletAppliedUsd, amountDueUsd } = ordersService.computeWalletSplit({
+        useWallet: body.useWallet,
+        walletEnabled,
+        walletBalanceUsd,
+        totalUsd,
+        walletAmountUsd: body.walletAmountUsd,
+      });
+
+      ok(res, {
+        subtotalUsd,
+        discountUsd,
+        totalUsd,
+        walletEnabled,
+        walletBalanceUsd,
+        walletAppliedUsd,
+        amountDueUsd,
+        totalBs: usdToBs(amountDueUsd, config.rate.value, config.pricing.roundToBs),
+        rate: config.rate.value,
+        tierPercent,
+        tier: profile.tier,
+        couponCode,
+        couponError,
+        creatorCode,
+        creatorError,
+        ...(eligibleCouponItemIds ? { eligibleCouponItemIds } : {}),
+        ...(eligibleCouponGameIds ? { eligibleCouponGameIds } : {}),
+        ...(eligibleCouponSubtotalUsd !== undefined ? { eligibleCouponSubtotalUsd } : {}),
+      });
+      return;
+    }
+
+    if (!body.productId) {
+      throw invalidArgument('Debes indicar productId o items[].');
+    }
+
     const [config, profile, product] = await Promise.all([
       getConfig(),
       usersService.ensureProfile(user, {

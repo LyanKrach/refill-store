@@ -385,6 +385,18 @@ export function useCompleteOrder() {
   });
 }
 
+export function useCompleteCartItem() {
+  const invalidate = useOrderInvalidator();
+
+  return useMutation({
+    mutationFn: ({ orderId, itemId, note }: { orderId: string; itemId: string; note?: string }) =>
+      api.post<{ order: Order }>(`/admin/orders/${orderId}/items/${encodeURIComponent(itemId)}/complete`, {
+        note,
+      }),
+    onSuccess: (_data, variables) => invalidate(variables.orderId),
+  });
+}
+
 export function useRefundOrder() {
   const invalidate = useOrderInvalidator();
 

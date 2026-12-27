@@ -15,6 +15,7 @@ import { SteamPage } from '@/pages/SteamPage';
 import { GamePage } from '@/pages/GamePage';
 import { FamilyPage } from '@/pages/FamilyPage';
 import { CheckoutPage } from '@/pages/CheckoutPage';
+import { CartCheckoutPage } from '@/pages/CartCheckoutPage';
 import { OrderPage } from '@/pages/OrderPage';
 import { OrdersPage } from '@/pages/OrdersPage';
 import { LoginPage } from '@/pages/LoginPage';
@@ -106,6 +107,8 @@ export function App() {
           {/* El checkout es público hasta el momento de pagar: así el usuario
               ve el precio antes de que se le pida iniciar sesión. */}
           <Route path="comprar/:productId" element={<CheckoutPage />} />
+          <Route path="carrito" element={<CartCheckoutPage />} />
+          <Route path="checkout/carrito" element={<CartCheckoutPage />} />
           <Route path="entrar" element={<LoginPage />} />
           <Route path="login" element={<LoginPage />} />
           <Route path="ayuda" element={<FaqPage />} />

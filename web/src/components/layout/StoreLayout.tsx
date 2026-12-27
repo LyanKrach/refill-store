@@ -16,6 +16,7 @@ import {
   Moon,
   Receipt,
   ShieldCheck,
+  ShoppingCart,
   Sparkles,
   Sun,
   Tv,
@@ -39,6 +40,8 @@ import toast from 'react-hot-toast';
 import { authErrorMessage, useAuth } from '@/providers/AuthProvider';
 import { useConfig } from '@/providers/ConfigProvider';
 import { useTheme } from '@/context/ThemeContext';
+import { useCart } from '@/providers/CartProvider';
+import { CartDrawer } from '@/components/cart/CartDrawer';
 import { BrandMark, BrandLockup } from '@/components/common/Brand';
 import {
   isChristmasSeason,
@@ -98,6 +101,7 @@ function RateChip() {
 
 function Header({ onOpenMenu }: { onOpenMenu: () => void }) {
   const { user, me, isStaff } = useAuth();
+  const { totalUnits, openDrawer } = useCart();
   const tour = useRechargeTour();
   const [soundOn, setSoundOn] = useState(() => isUiSoundEnabled());
 
@@ -149,6 +153,21 @@ function Header({ onOpenMenu }: { onOpenMenu: () => void }) {
           </button>
 
           <RateChip />
+
+          <button
+            type="button"
+            onClick={openDrawer}
+            className="relative flex h-9 w-9 items-center justify-center rounded-xl text-slate-300 transition hover:bg-base-700 hover:text-white"
+            aria-label={`Abrir carrito (${totalUnits})`}
+            title="Carrito"
+          >
+            <ShoppingCart className="h-5 w-5" aria-hidden />
+            {totalUnits > 0 && (
+              <span className="absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-neon-red px-1 text-[10px] font-bold text-white">
+                {totalUnits > 99 ? '99+' : totalUnits}
+              </span>
+            )}
+          </button>
 
           {user ? (
             <>
@@ -1180,6 +1199,7 @@ export function StoreLayout() {
       <MobileCategoryDock />
       <RefillChatbot />
       <AccountDrawer open={menuOpen} onClose={closeMenu} onNavigate={closeMenuForNavigation} />
+      <CartDrawer />
     </div>
   );
 }

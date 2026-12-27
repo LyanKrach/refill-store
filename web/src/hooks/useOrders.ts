@@ -144,6 +144,59 @@ export function useCreateOrder() {
   });
 }
 
+export function useCreateCartOrder() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (input: {
+      items: Array<{
+        gameId: string;
+        productId: string;
+        quantity: number;
+        playerFields?: Record<string, string>;
+        playerId?: string;
+        serverId?: string | null;
+        playerNickname?: string | null;
+        deliveryEmail?: string | null;
+        targetEmail?: string | null;
+        contactPhone?: string | null;
+        manualData?: Record<string, string> | null;
+      }>;
+      couponCode?: string | null;
+      clientPlatform?: 'web' | 'app';
+      creatorCode?: string | null;
+      paymentMethod?: 'pagomovil_bdv' | 'transfer' | 'binance_pay';
+      contactPhone?: string | null;
+      deliveryEmail?: string | null;
+      targetEmail?: string | null;
+      useWallet?: boolean;
+      walletAmountUsd?: number;
+      customerNote?: string | null;
+    }) => api.post<CreateOrderResponse>('/orders', input),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['orders'] });
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.me });
+    },
+  });
+}
+
+export function useCartPricePreview() {
+  return useMutation({
+    mutationFn: (input: {
+      items: Array<{
+        productId: string;
+        gameId?: string;
+        quantity: number;
+        playerId?: string | null;
+      }>;
+      couponCode?: string | null;
+      creatorCode?: string | null;
+      useWallet?: boolean;
+      walletAmountUsd?: number;
+    }) => api.post<PricePreview>('/orders/preview', { ...input, clientPlatform: 'web' }),
+  });
+}
+
 export function useVerifyPayment(orderId: string | undefined) {
   const queryClient = useQueryClient();
 

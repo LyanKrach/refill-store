@@ -5,6 +5,7 @@ import { Toaster } from 'react-hot-toast';
 import { App } from './App';
 import { ThemeProvider } from '@/context/ThemeContext';
 import { AuthProvider } from '@/providers/AuthProvider';
+import { CartProvider } from '@/providers/CartProvider';
 import { ConfigProvider } from '@/providers/ConfigProvider';
 import { ApiError } from '@/lib/api';
 import './styles/index.css';
@@ -66,8 +67,9 @@ createRoot(document.getElementById('root')!).render(
       <QueryClientProvider client={queryClient}>
         <AuthProvider>
           <ConfigProvider>
-            <App />
-            <Toaster
+            <CartProvider>
+              <App />
+              <Toaster
               position="top-center"
               containerStyle={{ top: 70 }}
               toastOptions={{
@@ -85,6 +87,7 @@ createRoot(document.getElementById('root')!).render(
                 error: { iconTheme: { primary: '#EF4444', secondary: '#FFFFFF' }, duration: 6000 },
               }}
             />
+            </CartProvider>
           </ConfigProvider>
         </AuthProvider>
       </QueryClientProvider>
