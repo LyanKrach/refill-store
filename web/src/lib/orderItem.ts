@@ -4,7 +4,7 @@
  * El nombre del producto por sí solo miente cuando se compra más de una unidad:
  * dos veces «100 + 10 Diamantes» son 220, no 110.
  */
-import type { Order } from '@/types/models';
+import type { Game, Order } from '@/types/models';
 
 export interface OrderItemLike {
   productName: string;
@@ -66,4 +66,47 @@ export function shortOrderItem(order: OrderItemLike): string {
 
 export function describeOrder(order: Order): string {
   return describeOrderItem(order);
+}
+
+type OrderCodeLike = Pick<
+  Order,
+  'providerFamily' | 'fulfillment' | 'playerId' | 'deliveredCodes' | 'isCartOrder' | 'items'
+>;
+
+function isNonDirectFamily(family: string | null | undefined): boolean {
+  return family === 'gift_card' || family === 'game_key' || family === 'streaming' || family === 'ia';
+}
+
+/**
+ * Espejo de `functions/src/lib/orderDelivery.ts`: identifica órdenes que solo
+ * contienen recargas directas (`topup` / por ID o usuario) para no confundir
+ * comprobantes del proveedor con PINs canjeables.
+ */
+export function isDirectRechargeOrder(
+  order: OrderCodeLike,
+  game?: Pick<Game, 'providerFamily' | 'requiresPlayerData'> | null
+): boolean {
+  if (order.fulfillment === 'instant_inventory') return false;
+
+  if (order.isCartOrder && Array.isArray(order.items) && order.items.length > 0) {
+    return order.items.every((item) => {
+      if (isNonDirectFamily(item.providerFamily)) return false;
+      if (item.providerFamily === 'topup') return true;
+      return Boolean(item.playerId?.trim());
+    });
+  }
+
+  const family = order.providerFamily ?? game?.providerFamily;
+  if (isNonDirectFamily(family)) return false;
+  if (family === 'topup') return true;
+  if (game?.requiresPlayerData === false) return false;
+  return game?.requiresPlayerData === true || Boolean(order.playerId?.trim());
+}
+
+/** Solo muestra «Tus códigos digitales» si no es una recarga directa por ID/usuario. */
+export function orderShowsDigitalCodes(
+  order: OrderCodeLike,
+  game?: Pick<Game, 'providerFamily' | 'requiresPlayerData'> | null
+): boolean {
+  return Boolean(order.deliveredCodes && order.deliveredCodes.length > 0 && !isDirectRechargeOrder(order, game));
 }

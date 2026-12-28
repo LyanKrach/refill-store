@@ -41,7 +41,7 @@ import { ConfirmDialog } from '@/components/ui/Modal';
 import { FullPageLoader, ErrorState, OrderStatusBadge, Badge } from '@/components/ui/Feedback';
 import { ROUTES } from '@/lib/constants';
 import { formatBs, formatDateTime, formatOrderPaymentMethod, formatUsd, formatRefillCoins } from '@/lib/format';
-import { describeOrder } from '@/lib/orderItem';
+import { describeOrder, isDirectRechargeOrder } from '@/lib/orderItem';
 import { cartItemStatusMeta } from '@/lib/cartProductRules';
 import { cn, errorMessage, openWhatsapp } from '@/lib/utils';
 import type { DispatchCallResult, Order } from '@/types/models';
@@ -197,10 +197,27 @@ export function AdminOrderDetail() {
   };
   // Los de la orden si ya se completó; si no, los que ya trajo cada llamada
   // (un combo de gift cards puede quedar a medias con códigos ya entregados).
-  const deliveredCodes =
+  // En recargas directas (`topup`), los comprobantes del proveedor se muestran aparte.
+  const isDirectOrder = isDirectRechargeOrder(order);
+  const rawOrderCodes =
     order.deliveredCodes && order.deliveredCodes.length > 0
       ? order.deliveredCodes
       : order.dispatch.calls.flatMap((call) => call.deliveredCodes ?? []);
+  const deliveredCodes = isDirectOrder ? [] : rawOrderCodes;
+  const providerReceipts = Array.from(
+    new Set([
+      ...(order.providerReceipts ?? []),
+      ...order.dispatch.calls.flatMap((call) =>
+        call.providerReceipt
+          ? call.providerReceipt
+              .split(',')
+              .map((part) => part.trim())
+              .filter(Boolean)
+          : []
+      ),
+      ...(isDirectOrder ? rawOrderCodes : []),
+    ])
+  );
 
   const canRetry =
     order.fulfillment === 'auto' &&
@@ -893,6 +910,11 @@ export function AdminOrderDetail() {
                           )}
                         </p>
                       )}
+                      {call.providerReceipt && (
+                        <p className="font-mono text-slate-300">
+                          Comprobante: {call.providerReceipt}
+                        </p>
+                      )}
                       {(call.playerName || call.playerNickname) && (
                         <p className="text-slate-300">Jugador: {call.playerName || call.playerNickname}</p>
                       )}
@@ -964,6 +986,35 @@ export function AdminOrderDetail() {
             <p className="mt-3 rounded-xl bg-red-500/10 px-3 py-2 text-xs text-red-300">
               Último error: {order.providerError ?? order.dispatch.lastError}
             </p>
+          )}
+
+          {providerReceipts.length > 0 && (
+            <div className="mt-4 rounded-xl border border-base-600 bg-base-900/40 p-3">
+              <p className="mb-2 text-sm font-semibold text-slate-200">
+                Comprobante del proveedor ({providerReceipts.length})
+              </p>
+              <p className="mb-2 text-xs text-slate-400">
+                Referencia interna de la recarga directa (no es un PIN canjeable para el cliente).
+              </p>
+              <ul className="space-y-1.5">
+                {providerReceipts.map((receipt, index) => (
+                  <li
+                    key={`${index}-${receipt}`}
+                    className="flex items-center justify-between gap-2 rounded-lg bg-base-900/60 px-3 py-2"
+                  >
+                    <span className="min-w-0 break-all font-mono text-xs text-slate-200">{receipt}</span>
+                    <button
+                      type="button"
+                      onClick={() => void copy(receipt, `receipt-${index}`)}
+                      className="rounded p-1 text-slate-500 hover:text-white"
+                      aria-label={`Copiar comprobante ${index + 1}`}
+                    >
+                      <Copy className="h-3.5 w-3.5" aria-hidden />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
 
           {/* Códigos de gift cards: Central One no los manda en la respuesta

@@ -22,7 +22,7 @@ import { CopyField } from '@/components/common/CopyField';
 import { DeliveredAccountCard } from '@/components/common/DeliveredAccountCard';
 import { ROUTES } from '@/lib/constants';
 import { formatBs, formatDateTime, formatOrderPaymentMethod, formatUsd, formatRefillCoins, statusMeta, toMillis } from '@/lib/format';
-import { describeOrder } from '@/lib/orderItem';
+import { describeOrder, orderShowsDigitalCodes } from '@/lib/orderItem';
 import { cartItemStatusMeta } from '@/lib/cartProductRules';
 import { cn, errorMessage, openWhatsapp } from '@/lib/utils';
 import { buildTelegramOrderUrl, getActiveSupportChannels, resolveManualWhatsappUrl } from '@/lib/support';
@@ -191,11 +191,11 @@ export function OrderPage() {
           </div>
         )}
 
-        {order.status === 'completed' && order.deliveredCodes && order.deliveredCodes.length > 0 && (
+        {order.status === 'completed' && orderShowsDigitalCodes(order) && (
           <div className="mt-4 rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-4 text-left">
             <h2 className="mb-3 text-sm font-bold text-emerald-100">Tus códigos digitales</h2>
             <div className="space-y-2">
-              {order.deliveredCodes.map((code, index) => (
+              {(order.deliveredCodes ?? []).map((code, index) => (
                 <CopyField key={`${index}-${code}`} label={`Código ${index + 1}`} value={code} emphasis />
               ))}
             </div>

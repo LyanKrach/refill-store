@@ -11,6 +11,7 @@
  */
 import { formatBs, formatUsd } from '../lib/money';
 import { describeOrder } from '../lib/orderItem';
+import { orderDeliversCodes, type OrderCodeClassificationOrder } from '../lib/orderDelivery';
 import type { AppConfig, Order, PlayerField } from '../types/models';
 
 /** Los tres momentos en que se le escribe al cliente. */
@@ -67,12 +68,8 @@ interface Contenido {
  * (un correo reenviado o leído por otro los regalaría): se ven en el detalle
  * de la orden, con la sesión del cliente.
  */
-export function deliversCodes(order: Pick<Order, 'providerFamily' | 'deliveredCodes'>): boolean {
-  return (
-    order.providerFamily === 'gift_card' ||
-    order.providerFamily === 'game_key' ||
-    (order.deliveredCodes?.length ?? 0) > 0
-  );
+export function deliversCodes(order: OrderCodeClassificationOrder): boolean {
+  return orderDeliversCodes(order);
 }
 
 /** Enlace al detalle de la orden, donde el cliente ve sus códigos. */

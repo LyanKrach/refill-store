@@ -38,6 +38,7 @@ import {
 } from '../lib/ids';
 import { paginate, type Page } from '../lib/pagination';
 import { describeOrder } from '../lib/orderItem';
+import { isDirectRechargeOrder } from '../lib/orderDelivery';
 import { checkAmount, round, usdToBs } from '../lib/money';
 import * as tiers from '../lib/tiers';
 import { log } from '../lib/logger';
@@ -240,6 +241,7 @@ export function toCustomerOrder(order: Order): CustomerOrder {
     creator: _creator,
     costoProveedorUsd: _costoProveedorUsd,
     gananciaNetaUsd: _gananciaNetaUsd,
+    providerReceipts: _providerReceipts,
     pricing: fullPricing,
     ...rest
   } = order;
@@ -247,10 +249,13 @@ export function toCustomerOrder(order: Order): CustomerOrder {
   // Los códigos se entregan sólo por `deliveredCodes` y sólo con la orden
   // completada. Las órdenes viejas los tienen también por llamada: una
   // entregada a medias y luego reembolsada los dejaba leer igual.
+  // Los comprobantes internos (`providerReceipt`) tampoco salen en la vista cliente.
   const dispatch = rest.dispatch
     ? {
         ...rest.dispatch,
-        calls: (rest.dispatch.calls ?? []).map(({ deliveredCodes: _codes, ...call }) => call),
+        calls: (rest.dispatch.calls ?? []).map(
+          ({ deliveredCodes: _codes, providerReceipt: _receipt, ...call }) => call
+        ),
       }
     : rest.dispatch;
   return {
@@ -264,7 +269,10 @@ export function toCustomerOrder(order: Order): CustomerOrder {
         }
       : {}),
     dispatch,
-    deliveredCodes: order.status === 'completed' ? order.deliveredCodes ?? [] : [],
+    deliveredCodes:
+      order.status === 'completed' && !isDirectRechargeOrder(order)
+        ? order.deliveredCodes ?? []
+        : [],
     deliveredAccount: order.status === 'completed' ? order.deliveredAccount ?? null : null,
     pricing,
   };

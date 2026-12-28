@@ -566,6 +566,8 @@ export interface DispatchCallResult {
   targetFields?: string[];
   /** Códigos digitales devueltos para ESTA llamada; se preservan al cliente al finalizar. */
   deliveredCodes?: string[];
+  /** Comprobante/serial interno devuelto por el proveedor en recargas directas (`topup`). No se entrega como PIN. */
+  providerReceipt?: string | null;
   index: number;
   status: DispatchCallStatus;
   /** ID de orden devuelto por el proveedor. Ojo: también viene en los fallos. */
@@ -774,6 +776,8 @@ export interface Order {
   };
   /** Gift cards / keys listas para mostrar al comprador al completar la orden. */
   deliveredCodes?: string[];
+  /** Comprobantes/seriales internos del proveedor en recargas directas (auditoría y soporte). */
+  providerReceipts?: string[];
   /** Cuenta entregada automáticamente desde `accountInventory` (ej. Muse IA). */
   deliveredAccount?: DeliveredAccount | null;
   /** Enlace precargado de WhatsApp para productos manuales. */

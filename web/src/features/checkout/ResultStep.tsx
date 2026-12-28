@@ -11,7 +11,7 @@ import { OrderStatusBadge } from '@/components/ui/Feedback';
 import { useSavePlayerId } from '@/hooks/useAccount';
 import { ROUTES } from '@/lib/constants';
 import { statusMeta, formatBs } from '@/lib/format';
-import { describeOrder } from '@/lib/orderItem';
+import { describeOrder, orderShowsDigitalCodes } from '@/lib/orderItem';
 import { copyToClipboard, openWhatsapp } from '@/lib/utils';
 import { useConfig } from '@/providers/ConfigProvider';
 import {
@@ -215,11 +215,11 @@ export function ResultStep({
         <DeliveredAccountCard account={order.deliveredAccount} />
       )}
 
-      {isDone && order.deliveredCodes && order.deliveredCodes.length > 0 && (
+      {isDone && orderShowsDigitalCodes(order, game) && (
         <div className="card border-emerald-500/25">
           <h3 className="mb-3 text-sm font-bold text-emerald-100">Tus códigos digitales</h3>
           <div className="space-y-2">
-            {order.deliveredCodes.map((code, index) => (
+            {(order.deliveredCodes ?? []).map((code, index) => (
               <CopyField key={`${index}-${code}`} label={`Código ${index + 1}`} value={code} emphasis />
             ))}
           </div>

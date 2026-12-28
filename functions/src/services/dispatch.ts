@@ -38,6 +38,11 @@ import {
   refreshCentralOneGameSummaries,
 } from './catalog';
 import { describeOrder } from '../lib/orderItem';
+import {
+  isDirectRechargeCall,
+  isDirectRechargeOrder,
+  orderDeliversCodes,
+} from '../lib/orderDelivery';
 import { buildManualOrderUrl, buildWhatsappUrl, resolveOrderDeliveryEmail } from './whatsapp';
 import { resolveOrderLevelUpTiers } from '../lib/freeFireLevelUp';
 import { isGuestWhatsappOrder } from '../lib/phone';
@@ -514,23 +519,28 @@ function centralOneBalanceAfter(raw: Record<string, unknown>): number | null {
  *
  * Una gift card no se cierra sin códigos: si `GET /orders/{id}/codes` falla
  * (p. ej. la llave no tiene `codes:read`) o viene vacío, se devuelve `ok:false`
- * y la llamada sigue en curso. En una recarga a cuenta los códigos son un
- * extra: se guardan si los hay, pero no frenan la entrega. Los códigos nunca
- * se loguean.
+ * y la llamada sigue en curso. En una recarga directa (`topup`), lo que
+ * devuelva `/codes` se trata como comprobante interno del proveedor (`receipts`),
+ * nunca como PIN entregable al cliente, y nunca frena la entrega.
  */
 async function readCentralOneCodes(
   order: Order,
   call: DispatchCallResult,
   providerOrderId: string,
   deliveredCount: number
-): Promise<{ ok: true; codes: string[] } | { ok: false; message: string }> {
+): Promise<{ ok: true; codes: string[]; receipts: string[] } | { ok: false; message: string }> {
   const needsCodes = centralOneNeedsCodes(order, call);
-  if (!needsCodes && deliveredCount <= 0) return { ok: true, codes: [] };
+  const isDirect = isDirectRechargeCall(order, call);
+  if (!needsCodes && deliveredCount <= 0) return { ok: true, codes: [], receipts: [] };
 
   const result = await centralOne.getOrderCodes(providerOrderId).catch(() => null);
-  const codes = result && result.ok ? result.codes : [];
-  if (codes.length > 0) return { ok: true, codes };
-  if (!needsCodes) return { ok: true, codes: [] };
+  const values = result && result.ok ? result.codes : [];
+  if (values.length > 0) {
+    return isDirect
+      ? { ok: true, codes: [], receipts: values }
+      : { ok: true, codes: values, receipts: [] };
+  }
+  if (!needsCodes) return { ok: true, codes: [], receipts: [] };
 
   log.warn('Central One entregó una gift card sin códigos legibles; sigue en curso', {
     orderId: order.id,
@@ -542,6 +552,39 @@ async function readCentralOneCodes(
       ? result.message
       : 'Central One entregó el pedido pero todavía no devolvió los códigos.';
   return { ok: false, message: `${reason} Se vuelve a consultar sin comprar otro.` };
+}
+
+function applyCallCodesOrReceipt(
+  order: Order,
+  call: DispatchCallResult,
+  rawCodes: readonly string[] | undefined | null,
+  rawReceipts?: readonly string[] | undefined | null
+): void {
+  const cleanedCodes = (rawCodes ?? [])
+    .map((entry) => (typeof entry === 'string' ? entry.trim() : ''))
+    .filter(Boolean);
+  const cleanedReceipts = (rawReceipts ?? [])
+    .map((entry) => (typeof entry === 'string' ? entry.trim() : ''))
+    .filter(Boolean);
+
+  if (isDirectRechargeCall(order, call)) {
+    const receipts = [...new Set([...cleanedReceipts, ...cleanedCodes])];
+    if (receipts.length > 0) {
+      const existing = call.providerReceipt
+        ? call.providerReceipt
+            .split(',')
+            .map((part) => part.trim())
+            .filter(Boolean)
+        : [];
+      call.providerReceipt = [...new Set([...existing, ...receipts])].join(', ');
+    }
+    delete call.deliveredCodes;
+    return;
+  }
+
+  if (cleanedCodes.length > 0) {
+    call.deliveredCodes = cleanedCodes;
+  }
 }
 
 /**
@@ -1198,7 +1241,7 @@ export async function dispatchOrder(
               providerOrderId: call.providerOrderId,
               providerReference: existing.referenceCode,
             });
-            if (codes.codes.length) call.deliveredCodes = codes.codes;
+            applyCallCodesOrReceipt(order, call, codes.codes, codes.receipts);
             call.status = 'success';
             call.error = null;
             call.completedAt = now();
@@ -1356,11 +1399,17 @@ export async function dispatchOrder(
       call.providerReference = result.providerReference;
       call.httpStatus = result.httpStatus;
       // Central One: los códigos viajan sólo en `deliveredCodes`, nunca en la
-      // respuesta guardada (el cliente puede leer su orden).
+      // respuesta guardada (el cliente puede leer su orden). En recargas directas,
+      // cualquier serial/voucher se guarda aparte en `call.providerReceipt`.
       call.providerResponse = callProvider === 'centralone' ? stripCodes(result.raw) : result.raw;
-      if ('codes' in result && Array.isArray(result.codes) && result.codes.length) {
-        call.deliveredCodes = result.codes as string[];
-      }
+      applyCallCodesOrReceipt(
+        order,
+        call,
+        'codes' in result && Array.isArray(result.codes) ? (result.codes as string[]) : undefined,
+        'providerReceipts' in result && Array.isArray(result.providerReceipts)
+          ? (result.providerReceipts as string[])
+          : undefined
+      );
 
       // FazerCards avisa por su propio `order_id`, no por nuestro código. Se
       // indexa apenas responde para que el webhook resuelva en O(1), incluso
@@ -1510,6 +1559,7 @@ interface CentralOneCallOutcome {
   failureCode?: string | null;
   failureAction?: string | null;
   codes?: string[];
+  providerReceipts?: string[];
 }
 
 async function collectAffectedCentralOneProducts(
@@ -1973,6 +2023,7 @@ async function dispatchCentralOneCall(
         httpStatus: 200,
         message: 'Recarga completada exitosamente en Central One.',
         codes: codes.codes,
+        ...(codes.receipts.length > 0 ? { providerReceipts: codes.receipts } : {}),
       };
     }
 
@@ -2340,17 +2391,37 @@ export async function finalizeDispatch(
 
     // Códigos de todas las llamadas: los de esta pasada, los guardados aparte
     // en pasadas anteriores y los de órdenes viejas que aún viven en la llamada.
+    // En recargas directas (`topup`), cualquier serial/voucher va a `providerReceipts`
+    // y jamás entra en `deliveredCodes`.
     const savedCodes = storedCallCodes(deliverySnap.data());
     const legacyCodes = new Map(
       (current.dispatch?.calls ?? []).map((call) => [call.index, call.deliveredCodes ?? []])
     );
-    const allCodes = calls.flatMap((call) =>
-      call.deliveredCodes?.length
+    const allCodes: string[] = [];
+    const allReceipts: string[] = [];
+    for (const call of calls) {
+      const candidateCodes = call.deliveredCodes?.length
         ? call.deliveredCodes
         : savedCodes[String(call.index)]?.length
           ? savedCodes[String(call.index)]
-          : legacyCodes.get(call.index) ?? []
-    );
+          : legacyCodes.get(call.index) ?? [];
+      if (isDirectRechargeCall(current, call)) {
+        if (call.providerReceipt?.trim()) {
+          for (const part of call.providerReceipt.split(',')) {
+            const trimmed = part.trim();
+            if (trimmed) allReceipts.push(trimmed);
+          }
+        }
+        for (const entry of candidateCodes) {
+          if (typeof entry === 'string' && entry.trim()) allReceipts.push(entry.trim());
+        }
+        delete call.deliveredCodes;
+      } else {
+        allCodes.push(...candidateCodes);
+      }
+    }
+    const uniqueReceipts = [...new Set(allReceipts)];
+    const deliverDigitalCodes = allSucceeded && !isDirectRechargeOrder(current);
 
     const timestamp = now();
     const isWhatsappOrigin = current.origen === 'WHATSAPP' || current.canal === 'WHATSAPP';
@@ -2368,7 +2439,14 @@ export async function finalizeDispatch(
       estado: effectiveNextEstado,
       subOrdenes,
       ...(updatedItems ? { items: updatedItems } : {}),
-      deliveredCodes: allSucceeded ? allCodes : current.deliveredCodes ?? order.deliveredCodes ?? [],
+      deliveredCodes: allSucceeded
+        ? deliverDigitalCodes
+          ? allCodes
+          : []
+        : isDirectRechargeOrder(current)
+          ? []
+          : current.deliveredCodes ?? order.deliveredCodes ?? [],
+      ...(uniqueReceipts.length > 0 ? { providerReceipts: uniqueReceipts } : {}),
       updatedAt: timestamp,
     };
 
@@ -2572,11 +2650,16 @@ export async function finalizeDispatch(
     await sendOrderEmail('delivered', orderId);
 
     // Una gift card no se acredita a ninguna cuenta: lo entregado es un código
-    // que el cliente ve en el detalle de su orden.
-    const entregaCodigos =
-      order.providerFamily === 'gift_card' ||
-      order.providerFamily === 'game_key' ||
-      calls.some((call) => (call.deliveredCodes?.length ?? 0) > 0);
+    // que el cliente ve en el detalle de su orden. En recargas directas (`topup`),
+    // nunca se anuncia como código aunque el proveedor devuelva comprobante.
+    const entregaCodigos = orderDeliversCodes({
+      ...order,
+      deliveredCodes: isDirectRechargeOrder(order)
+        ? []
+        : calls
+            .filter((call) => !isDirectRechargeCall(order, call))
+            .flatMap((call) => call.deliveredCodes ?? []),
+    });
 
     await addEvent({
       orderId,
@@ -3218,7 +3301,7 @@ async function resolveCentralOneCall(order: Order, call: DispatchCallResult): Pr
       state.pendingReason = codes.message;
       return true;
     }
-    if (codes.codes.length) call.deliveredCodes = codes.codes;
+    applyCallCodesOrReceipt(order, call, codes.codes, codes.receipts);
     call.status = 'success';
     call.error = null;
     call.completedAt = now();
@@ -3296,7 +3379,7 @@ async function retryCentralOneCall(order: Order, state: CentralOneCallState): Pr
   }
 
   if (result.success) {
-    if (result.codes?.length) state.deliveredCodes = result.codes;
+    applyCallCodesOrReceipt(order, state, result.codes, result.providerReceipts);
     state.status = 'success';
     state.error = null;
     state.completedAt = now();
@@ -3403,7 +3486,7 @@ async function resolveOne(order: Order): Promise<boolean> {
       ? !fazerResult.success && !fazerResult.processing
       : inefable.isFailureStatus(normalizado);
     if (success) {
-      if (fazerResult?.codes?.length) call.deliveredCodes = fazerResult.codes;
+      applyCallCodesOrReceipt(order, call, fazerResult?.codes);
       call.status = 'success';
       call.error = null;
       call.completedAt = now();
@@ -3775,7 +3858,7 @@ export async function checkOrderProviderStatus(
           : null;
 
         if (coResult.isSuccess && codes?.ok) {
-          if (codes.codes.length) call.deliveredCodes = codes.codes;
+          applyCallCodesOrReceipt(order, call, codes.codes, codes.receipts);
           call.status = 'success';
           call.error = null;
           call.completedAt = now();
@@ -3901,7 +3984,7 @@ export async function checkOrderProviderStatus(
         const success = Boolean(fazerResult.success && (!requiresCode || Boolean(fazerResult.codes?.length)));
 
         if (success) {
-          if (fazerResult.codes?.length) call.deliveredCodes = fazerResult.codes;
+          applyCallCodesOrReceipt(order, call, fazerResult.codes);
           call.status = 'success';
           call.error = null;
           call.completedAt = now();

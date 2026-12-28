@@ -398,6 +398,7 @@ export interface DispatchCallResult {
   playerNickname?: string | null;
   costUsd?: number | null;
   deliveredCodes?: string[];
+  providerReceipt?: string | null;
   deliveredAccount?: DeliveredAccount | null;
   index: number;
   status: DispatchCallStatus;
@@ -508,6 +509,7 @@ export interface Order {
     lastError: string | null;
   };
   deliveredCodes?: string[];
+  providerReceipts?: string[];
   deliveredAccount?: DeliveredAccount | null;
   whatsappUrl: string | null;
   contactPhone: string | null;

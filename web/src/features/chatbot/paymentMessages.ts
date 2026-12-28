@@ -5,6 +5,7 @@
  */
 
 import { formatBs, formatUsd } from '@/lib/format';
+import { orderShowsDigitalCodes } from '@/lib/orderItem';
 import { onlyDigits } from '@/lib/utils';
 import type { Order, PaymentInstructions, PublicConfig } from '@/types/models';
 import type { ChatCopyField, ChatMessage, ChatOption, ChatPaymentMethod } from './types';
@@ -128,7 +129,7 @@ export function liveOrderMessages(
       return [{ text: 'Pago confirmado ✅. Estamos entregando tu recarga…', progress: true }];
 
     case 'completed': {
-      const codes = order.deliveredCodes ?? [];
+      const codes = orderShowsDigitalCodes(order) ? order.deliveredCodes ?? [] : [];
       return [
         {
           text: [

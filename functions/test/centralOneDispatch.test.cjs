@@ -1331,4 +1331,179 @@ test('Central One Dispatch & Post-Order Lifecycle', async (t) => {
     });
     assert.ok(!JSON.stringify(legacy).includes('VIEJO-123'), 'la API tampoco expone códigos por llamada');
   });
+
+  await t.test('20. Top-up directo (Roblox por usuario): receipt en /codes va a providerReceipt y NO a deliveredCodes', async () => {
+    seedCoOrder(
+      'ord-co-roblox-1',
+      {
+        code: 'RF-QGVGGL',
+        gameId: 'co-topup-roblox-por-usuario-global',
+        gameName: 'Roblox por usuario',
+        productName: '1000 Robux (18+)',
+        providerFamily: 'topup',
+        playerId: 'usuario_ejemplo',
+        playerId2: 'si',
+        playerFields: { player_id: 'usuario_ejemplo', additional_information: 'si' },
+      },
+      {
+        packageId: '14894dc4-f33f-4ef7-ba25-486219bdae8b',
+        targetFields: ['player_id', 'additional_information'],
+      }
+    );
+
+    global.fetch = async (url, options = {}) => {
+      const u = String(url);
+      if (options.method === 'POST' && u.endsWith('/orders')) {
+        return jsonResponse(201, { order: { id: 'co-rbx-1', reference_code: 'CO-ORD-RBX-1', status: 'confirmed' } });
+      }
+      if (u.endsWith('/orders/co-rbx-1/codes')) {
+        return jsonResponse(200, {
+          order: { items: [{ product_name: 'Roblox por usuario · 1000 Robux (18+)', status: 'completed', codes: ['MLO20261228ILAAUB8R'] }] },
+        });
+      }
+      if (u.endsWith('/orders/co-rbx-1')) {
+        return jsonResponse(200, {
+          order: {
+            id: 'co-rbx-1',
+            reference_code: 'CO-ORD-RBX-1',
+            status: 'completed',
+            items: [{ status: 'completed', product_type: 'game_topup', category: 'gaming_topup', delivered_count: 1 }],
+          },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${options.method} ${u}`);
+    };
+
+    const res = await dispatchService.dispatchOrder('ord-co-roblox-1');
+    assert.equal(res.status, 'completed');
+    const saved = store.get('orders/ord-co-roblox-1');
+    assert.deepEqual(saved.deliveredCodes, [], 'No debe guardarse en deliveredCodes');
+    assert.deepEqual(saved.providerReceipts, ['MLO20261228ILAAUB8R']);
+    assert.equal(saved.dispatch.calls[0].deliveredCodes, undefined);
+    assert.equal(saved.dispatch.calls[0].providerReceipt, 'MLO20261228ILAAUB8R');
+    assert.equal(store.get('orders/ord-co-roblox-1/private/delivery'), undefined);
+
+    const customer = ordersService.toCustomerOrder({
+      ...saved,
+      id: 'ord-co-roblox-1',
+      pricing: { totalUsd: 10.18, costUsd: 7.829, profitUsd: 2.351 },
+    });
+    assert.deepEqual(customer.deliveredCodes, []);
+    assert.ok(!JSON.stringify(customer).includes('MLO20261228ILAAUB8R'));
+  });
+
+  await t.test('21. Top-up directo resuelto por cron (resolveProcessingOrders): separa comprobante de códigos', async () => {
+    seedCoOrder(
+      'ord-co-roblox-2',
+      {
+        code: 'RF-RBX002',
+        gameId: 'co-topup-roblox-por-usuario-global',
+        gameName: 'Roblox por usuario',
+        productName: '1000 Robux (18+)',
+        providerFamily: 'topup',
+        playerId: 'usuario_ejemplo',
+        status: 'dispatching',
+        dispatch: { startedAt: Timestamp.now() },
+      },
+      {
+        status: 'processing',
+        attempts: 1,
+        providerOrderId: 'co-rbx-2',
+        providerReference: 'CO-ORD-RBX-2',
+        idempotencyKey: 'RF-RBX002-1',
+        targetFields: ['player_id', 'additional_information'],
+      }
+    );
+
+    global.fetch = async (url) => {
+      const u = String(url);
+      if (u.endsWith('/orders/co-rbx-2/codes')) {
+        return jsonResponse(200, {
+          order: { items: [{ status: 'completed', codes: ['MLO20261228ILAAUB8R'] }] },
+        });
+      }
+      if (u.endsWith('/orders/co-rbx-2')) {
+        return jsonResponse(200, {
+          order: {
+            id: 'co-rbx-2',
+            reference_code: 'CO-ORD-RBX-2',
+            status: 'completed',
+            items: [{ status: 'completed', product_type: 'game_topup', delivered_count: 1 }],
+          },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${u}`);
+    };
+
+    await dispatchService.resolveProcessingOrders();
+    const saved = store.get('orders/ord-co-roblox-2');
+    assert.equal(saved.status, 'completed');
+    assert.deepEqual(saved.deliveredCodes, []);
+    assert.deepEqual(saved.providerReceipts, ['MLO20261228ILAAUB8R']);
+    assert.equal(saved.dispatch.calls[0].providerReceipt, 'MLO20261228ILAAUB8R');
+    assert.equal(store.get('orders/ord-co-roblox-2/private/delivery'), undefined);
+  });
+
+  await t.test('22. Carrito mixto (topup + gift_card): sólo la gift card entra en deliveredCodes', async () => {
+    seedCoOrder(
+      'ord-co-mix-1',
+      {
+        code: 'RF-MIX001',
+        providerFamily: 'topup',
+        isCartOrder: true,
+        playerId: 'usuario_ejemplo',
+        items: [
+          { itemId: 'item-topup', gameId: 'co-topup-roblox-por-usuario-global', productId: 'p1', fulfillmentType: 'auto', providerFamily: 'topup', playerId: 'usuario_ejemplo', status: 'processing' },
+          { itemId: 'item-gc', gameId: 'co-gift_card-steam-us', productId: 'p2', fulfillmentType: 'auto', providerFamily: 'gift_card', playerId: '', status: 'processing' },
+        ],
+        status: 'dispatching',
+        dispatch: { startedAt: Timestamp.now() },
+      },
+      {
+        itemId: 'item-topup',
+        providerFamily: 'topup',
+        status: 'processing',
+        attempts: 1,
+        providerOrderId: 'co-mix-topup',
+        idempotencyKey: 'RF-MIX001-1',
+        targetFields: ['player_id', 'additional_information'],
+      }
+    );
+    const saved0 = store.get('orders/ord-co-mix-1');
+    saved0.dispatch.calls.push({
+      ...saved0.dispatch.calls[0],
+      index: 1,
+      itemId: 'item-gc',
+      providerFamily: 'gift_card',
+      providerOrderId: 'co-mix-gc',
+      idempotencyKey: 'RF-MIX001-2',
+      targetFields: [],
+    });
+    store.set('orders/ord-co-mix-1', saved0);
+
+    global.fetch = async (url) => {
+      const u = String(url);
+      if (u.endsWith('/orders/co-mix-topup/codes')) {
+        return jsonResponse(200, { order: { items: [{ status: 'completed', codes: ['MLO20261228ILAAUB8R'] }] } });
+      }
+      if (u.endsWith('/orders/co-mix-topup')) {
+        return jsonResponse(200, { order: { id: 'co-mix-topup', status: 'completed', items: [{ status: 'completed', delivered_count: 1 }] } });
+      }
+      if (u.endsWith('/orders/co-mix-gc/codes')) {
+        return jsonResponse(200, { order: { items: [{ status: 'completed', codes: ['STEAM-SECRET-9999'] }] } });
+      }
+      if (u.endsWith('/orders/co-mix-gc')) {
+        return jsonResponse(200, { order: { id: 'co-mix-gc', status: 'completed', items: [{ status: 'completed', delivered_count: 1 }] } });
+      }
+      throw new Error(`Unexpected fetch: ${u}`);
+    };
+
+    await dispatchService.resolveProcessingOrders();
+    const saved = store.get('orders/ord-co-mix-1');
+    assert.equal(saved.status, 'completed');
+    assert.deepEqual(saved.deliveredCodes, ['STEAM-SECRET-9999']);
+    assert.deepEqual(saved.providerReceipts, ['MLO20261228ILAAUB8R']);
+    assert.equal(saved.dispatch.calls[0].providerReceipt, 'MLO20261228ILAAUB8R');
+    assert.equal(saved.dispatch.calls[0].deliveredCodes, undefined);
+  });
 });
