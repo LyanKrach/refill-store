@@ -890,6 +890,35 @@ function activityOpaqueId(order: Order, docId: string): string {
     .slice(0, 16);
 }
 
+const ACTIVITY_BACKGROUND_HTML = `<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title></title>
+<style>html,body{margin:0;padding:0;min-height:100dvh;width:100%;overflow:hidden;background:#07070c;color-scheme:dark}body::before{content:"";position:fixed;inset:0;pointer-events:none;background:radial-gradient(60% 40% at 50% -10%,rgba(240,48,48,.16),transparent 70%),radial-gradient(40% 30% at 100% 10%,rgba(48,24,240,.1),transparent 70%)}</style>
+</head>
+<body></body>
+</html>`;
+
+/**
+ * Detecta si la petición viene de abrir `/api/activity` directamente en la
+ * barra del navegador (no de un `fetch` de la web ni de `Dio` en la app).
+ */
+function isBrowserNavigation(req: Request): boolean {
+  const secFetchMode = String(req.headers['sec-fetch-mode'] ?? '').toLowerCase().trim();
+  const secFetchDest = String(req.headers['sec-fetch-dest'] ?? '').toLowerCase().trim();
+  if (secFetchMode === 'navigate' || secFetchDest === 'document') {
+    return true;
+  }
+
+  const accept = String(req.headers.accept ?? '').toLowerCase();
+  const wantsHtml = accept.includes('text/html');
+  const wantsJson = accept.includes('application/json');
+  return wantsHtml && !wantsJson && secFetchMode !== 'cors';
+}
+
 /**
  * Últimas recargas entregadas, anonimizadas.
  *
@@ -897,10 +926,21 @@ function activityOpaqueId(order: Order, docId: string): string {
  * inventada. Sólo se exponen datos públicos (alias/primer nombre, juego,
  * paquete, fecha y estado visual); nunca id de orden, referencia, pago,
  * email ni playerId.
+ *
+ * Si se abre directamente en un navegador, devuelve únicamente el fondo visual
+ * de Refill Store sin consultar Firestore ni exponer JSON.
  */
 publicRouter.get(
   '/activity',
-  asyncHandler(async (_req, res) => {
+  asyncHandler(async (req, res) => {
+    res.vary('Accept, Sec-Fetch-Mode, Sec-Fetch-Dest');
+    res.set('Cache-Control', 'no-store');
+
+    if (isBrowserNavigation(req)) {
+      res.status(200).type('text/html; charset=utf-8').send(ACTIVITY_BACKGROUND_HTML);
+      return;
+    }
+
     const snap = await orders()
       .where('status', '==', 'completed')
       .orderBy('createdAt', 'desc')

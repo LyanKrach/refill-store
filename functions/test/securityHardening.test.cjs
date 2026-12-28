@@ -2132,4 +2132,162 @@ test('Security hardening suite', async (t) => {
         err.message === 'El código de pago debe tener entre 5 y 20 caracteres.'
     );
   });
+
+  await t.test('26. GET /api/activity: navegación directa devuelve solo fondo HTML sin consultar Firestore; API web y Dio devuelven JSON con Vary', async () => {
+    store.set('orders/activity_vis_1', {
+      code: 'RF-ACT01',
+      uid: 'u-act-1',
+      user: { email: 'act@example.com', displayName: 'Lucía Gómez' },
+      status: 'completed',
+      fulfillment: 'auto',
+      gameId: 'free-fire',
+      gameName: 'Free Fire',
+      productName: '310 Diamantes',
+      createdAt: Timestamp.now(),
+      updatedAt: Timestamp.now(),
+      expiresAt: Timestamp.fromMillis(Date.now() + 60_000),
+    });
+
+    const origCollection = mockDb.collection;
+    let ordersQueries = 0;
+    mockDb.collection = (colPath) => {
+      if (colPath === 'orders') ordersQueries += 1;
+      return origCollection.call(mockDb, colPath);
+    };
+
+    try {
+      const http = require('node:http');
+      const rawGet = (urlStr, headers) =>
+        new Promise((resolve, reject) => {
+          const req = http.request(urlStr, { method: 'GET', headers }, (res) => {
+            const chunks = [];
+            res.on('data', (chunk) => chunks.push(chunk));
+            res.on('end', () => {
+              resolve({
+                status: res.statusCode,
+                headers: res.headers,
+                text: () => Promise.resolve(Buffer.concat(chunks).toString('utf8')),
+                json: () => Promise.resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))),
+              });
+            });
+          });
+          req.on('error', reject);
+          req.end();
+        });
+
+      await withServer(async (baseUrl) => {
+        const assertVaryAndNoStore = (res) => {
+          const vary = String(res.headers.vary || '').toLowerCase();
+          assert.ok(vary.includes('accept'), `Vary debe incluir Accept (${vary})`);
+          assert.ok(vary.includes('sec-fetch-mode'), `Vary debe incluir Sec-Fetch-Mode (${vary})`);
+          assert.ok(vary.includes('sec-fetch-dest'), `Vary debe incluir Sec-Fetch-Dest (${vary})`);
+          assert.equal(res.headers['cache-control'], 'no-store');
+        };
+
+        const browserNavCases = [
+          {
+            label: 'Sec-Fetch-Mode: navigate',
+            headers: {
+              'user-agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+              accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+              'sec-fetch-mode': 'navigate',
+              'sec-fetch-dest': 'document',
+            },
+          },
+          {
+            label: 'Sec-Fetch-Dest: document sin navigate',
+            headers: {
+              'user-agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+              accept: '*/*',
+              'sec-fetch-dest': 'document',
+            },
+          },
+          {
+            label: 'Accept: text/html sin Sec-Fetch-*',
+            headers: {
+              'user-agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+              accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            },
+          },
+        ];
+
+        for (const c of browserNavCases) {
+          const res = await rawGet(`${baseUrl}/api/activity`, c.headers);
+          assert.equal(res.status, 200, c.label);
+          assert.match(String(res.headers['content-type'] || ''), /^text\/html;\s*charset=utf-8$/i, c.label);
+          assertVaryAndNoStore(res);
+          const html = await res.text();
+          assert.match(html, /^<!doctype html>/i, c.label);
+          assert.ok(html.includes('#07070c'), c.label);
+          assert.ok(html.includes('radial-gradient'), c.label);
+          assert.ok(html.includes('100dvh'), c.label);
+          assert.equal(html.includes('<script'), false, c.label);
+          assert.equal(html.includes('items'), false, c.label);
+          assert.equal(html.includes('Lucía'), false, c.label);
+          assert.equal(html.includes('310 Diamantes'), false, c.label);
+          assert.match(html, /<body><\/body>/, c.label);
+        }
+
+        assert.equal(ordersQueries, 0, 'Navegación directa no debe consultar Firestore orders');
+
+        const apiCases = [
+          {
+            label: 'Web fetch cors + application/json',
+            headers: {
+              'user-agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+              accept: 'application/json',
+              'sec-fetch-mode': 'cors',
+            },
+          },
+          {
+            label: 'Web fetch cors + */*',
+            headers: {
+              'user-agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+              accept: '*/*',
+              'sec-fetch-mode': 'cors',
+            },
+          },
+          {
+            label: 'refill-app Dio',
+            headers: {
+              'user-agent': 'Dart/3.5 (dart:io)',
+              accept: 'application/json',
+            },
+          },
+          {
+            label: 'cors con Accept text/html',
+            headers: {
+              'user-agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+              accept: 'text/html',
+              'sec-fetch-mode': 'cors',
+            },
+          },
+        ];
+
+        for (const c of apiCases) {
+          const res = await rawGet(`${baseUrl}/api/activity`, c.headers);
+          assert.equal(res.status, 200, c.label);
+          assert.match(String(res.headers['content-type'] || ''), /^application\/json/i, c.label);
+          assertVaryAndNoStore(res);
+          const body = await res.json();
+          assert.equal(body.ok, true, c.label);
+          assert.equal(Array.isArray(body.data.items), true, c.label);
+          assert.equal(body.data.items.length, 1, c.label);
+          assert.equal(body.data.items[0].who, 'Lucía', c.label);
+          assert.equal(body.data.items[0].product, '310 Diamantes', c.label);
+          assert.equal(body.data.items[0].status, 'entregado', c.label);
+        }
+
+        assert.equal(ordersQueries, apiCases.length);
+      });
+    } finally {
+      mockDb.collection = origCollection;
+    }
+  });
 });
