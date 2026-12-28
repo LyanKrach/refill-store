@@ -1,6 +1,6 @@
+import { lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { StoreLayout } from '@/components/layout/StoreLayout';
-import { AdminLayout } from '@/components/layout/AdminLayout';
 import { RechargeTourProvider } from '@/features/tour/RechargeTour';
 import { RequireAdmin, RequireAuth, RequireStaff, ScrollToTop } from '@/components/common/Guards';
 import { MaintenanceScreen } from '@/components/common/MaintenanceScreen';
@@ -28,29 +28,82 @@ import { NotificationsPage } from '@/pages/NotificationsPage';
 import { SupportPage, TicketPage } from '@/pages/SupportPage';
 import { FaqPage, NotFoundPage } from '@/pages/FaqPage';
 
-import { AdminDashboard } from '@/pages/admin/AdminDashboard';
-import { AdminOrders } from '@/pages/admin/AdminOrders';
-import { AdminOrderDetail } from '@/pages/admin/AdminOrderDetail';
-import { AdminProducts } from '@/pages/admin/AdminProducts';
-import { AdminInventory } from '@/pages/admin/AdminInventory';
-import { AdminGames } from '@/pages/admin/AdminGames';
-import { AdminUsers, AdminUserDetail } from '@/pages/admin/AdminUsers';
-import { AdminCoupons } from '@/pages/admin/AdminCoupons';
-import { AdminSettings } from '@/pages/admin/AdminSettings';
-import { AdminSupport, AdminLogs } from '@/pages/admin/AdminSupport';
-import { AdminTicketDetail } from '@/pages/admin/AdminTicketDetail';
-import { AdminTiers } from '@/pages/admin/AdminTiers';
-import { AdminModals } from '@/pages/admin/AdminModals';
-import { AdminCreators, AdminCreatorDetail } from '@/pages/admin/AdminCreators';
 import { CreatorPage } from '@/pages/CreatorPage';
-import { AdminAlerts } from '@/pages/admin/AdminAlerts';
-import { AdminPushNotifications } from '@/pages/admin/AdminPushNotifications';
-
-import { AdminChatbotPage } from '@/pages/admin/AdminChatbotPage';
-import { AdminBankLedger } from '@/pages/admin/AdminBankLedger';
-import { AdminPaymentVerifier } from '@/pages/admin/AdminPaymentVerifier';
 import { AccountDeletionPage, PrivacyPolicyPage } from '@/pages/PrivacyPolicyPage';
 import { TermsAndConditionsPage } from '@/pages/TermsAndConditionsPage';
+
+// Code splitting: el panel admin sale del chunk inicial público.
+const AdminLayout = lazy(() =>
+  import('@/components/layout/AdminLayout').then((m) => ({ default: m.AdminLayout }))
+);
+const AdminDashboard = lazy(() =>
+  import('@/pages/admin/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
+const AdminOrders = lazy(() =>
+  import('@/pages/admin/AdminOrders').then((m) => ({ default: m.AdminOrders }))
+);
+const AdminOrderDetail = lazy(() =>
+  import('@/pages/admin/AdminOrderDetail').then((m) => ({ default: m.AdminOrderDetail }))
+);
+const AdminProducts = lazy(() =>
+  import('@/pages/admin/AdminProducts').then((m) => ({ default: m.AdminProducts }))
+);
+const AdminInventory = lazy(() =>
+  import('@/pages/admin/AdminInventory').then((m) => ({ default: m.AdminInventory }))
+);
+const AdminGames = lazy(() =>
+  import('@/pages/admin/AdminGames').then((m) => ({ default: m.AdminGames }))
+);
+const AdminUsers = lazy(() =>
+  import('@/pages/admin/AdminUsers').then((m) => ({ default: m.AdminUsers }))
+);
+const AdminUserDetail = lazy(() =>
+  import('@/pages/admin/AdminUsers').then((m) => ({ default: m.AdminUserDetail }))
+);
+const AdminCoupons = lazy(() =>
+  import('@/pages/admin/AdminCoupons').then((m) => ({ default: m.AdminCoupons }))
+);
+const AdminSettings = lazy(() =>
+  import('@/pages/admin/AdminSettings').then((m) => ({ default: m.AdminSettings }))
+);
+const AdminSupport = lazy(() =>
+  import('@/pages/admin/AdminSupport').then((m) => ({ default: m.AdminSupport }))
+);
+const AdminLogs = lazy(() =>
+  import('@/pages/admin/AdminSupport').then((m) => ({ default: m.AdminLogs }))
+);
+const AdminTicketDetail = lazy(() =>
+  import('@/pages/admin/AdminTicketDetail').then((m) => ({ default: m.AdminTicketDetail }))
+);
+const AdminTiers = lazy(() =>
+  import('@/pages/admin/AdminTiers').then((m) => ({ default: m.AdminTiers }))
+);
+const AdminModals = lazy(() =>
+  import('@/pages/admin/AdminModals').then((m) => ({ default: m.AdminModals }))
+);
+const AdminCreators = lazy(() =>
+  import('@/pages/admin/AdminCreators').then((m) => ({ default: m.AdminCreators }))
+);
+const AdminCreatorDetail = lazy(() =>
+  import('@/pages/admin/AdminCreators').then((m) => ({ default: m.AdminCreatorDetail }))
+);
+const AdminAlerts = lazy(() =>
+  import('@/pages/admin/AdminAlerts').then((m) => ({ default: m.AdminAlerts }))
+);
+const AdminPushNotifications = lazy(() =>
+  import('@/pages/admin/AdminPushNotifications').then((m) => ({
+    default: m.AdminPushNotifications,
+  }))
+);
+const AdminChatbotPage = lazy(() =>
+  import('@/pages/admin/AdminChatbotPage').then((m) => ({ default: m.AdminChatbotPage }))
+);
+const AdminBankLedger = lazy(() =>
+  import('@/pages/admin/AdminBankLedger').then((m) => ({ default: m.AdminBankLedger }))
+);
+const AdminPaymentVerifier = lazy(() =>
+  import('@/pages/admin/AdminPaymentVerifier').then((m) => ({ default: m.AdminPaymentVerifier }))
+);
 
 /**
  * Gate global de mantenimiento para la tienda pública.
@@ -198,7 +251,9 @@ export function App() {
           path="admin"
           element={
             <RequireStaff>
-              <AdminLayout />
+              <Suspense fallback={<FullPageLoader label="Cargando panel…" />}>
+                <AdminLayout />
+              </Suspense>
             </RequireStaff>
           }
         >

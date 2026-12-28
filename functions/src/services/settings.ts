@@ -419,7 +419,6 @@ export function toPublicConfig(config: AppConfig): PublicConfig {
     checkout: config.checkout,
     features: {
       maintenanceMode: Boolean(config.features.maintenanceMode),
-      maintenanceSource: config.features.maintenanceSource ?? 'manual',
       autoSyncCentralOneMaintenance: config.features.autoSyncCentralOneMaintenance ?? true,
       effectiveMaintenanceMode: isEffectiveMaintenanceActive(config),
       maintenanceMessage: config.features.maintenanceMessage,
@@ -429,10 +428,6 @@ export function toPublicConfig(config: AppConfig): PublicConfig {
     },
     centralOneMaintenance: {
       active: Boolean(centralOneMaintenance.active),
-      lastCheckedAt: centralOneMaintenance.lastCheckedAt ?? null,
-      changedAt: centralOneMaintenance.changedAt ?? null,
-      reason: centralOneMaintenance.reason || 'operational',
-      httpStatus: centralOneMaintenance.httpStatus ?? null,
     },
     announcement: config.announcement,
     contact: config.contact,

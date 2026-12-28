@@ -374,7 +374,7 @@ test('toPublicProduct y normalizeRobloxProductDisplayName: normalizan U18 -> -18
   assert.equal(rbxU18.name, '200 Robux (-18)');
   assert.equal(rbxU18.id, 'co-topup-roblox-por-usuario-global--uuid-u18');
   assert.equal(rbxU18.sku, 'CO-TOP-uuid-u18');
-  assert.equal(rbxU18.providerOfferId, 'uuid-u18');
+  assert.equal('providerOfferId' in rbxU18, false);
 
   const rbxLower = catalog.toPublicProduct(
     product({

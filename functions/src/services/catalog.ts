@@ -381,8 +381,8 @@ export async function getProduct(productId: string): Promise<Product> {
 }
 
 /**
- * Quita del producto todo lo que el cliente no debe ver: el costo del proveedor
- * y la configuración de llamadas al API (que revelaría los `package_id`).
+ * Quita del producto todo lo que el cliente no debe ver: el costo del proveedor,
+ * la configuración de llamadas al API y metadatos internos/diagnósticos de proveedor.
  */
 export function toPublicProduct(product: Product, rate: number, roundToBs: number): PublicProduct {
   const {
@@ -390,8 +390,33 @@ export function toPublicProduct(product: Product, rate: number, roundToBs: numbe
     calls: _calls,
     createdAt: _createdAt,
     updatedAt: _updatedAt,
+    providerOfferId: _providerOfferId,
+    providerSku: _providerSku,
+    centralOneProductId: _centralOneProductId,
+    centralOneExtra: _centralOneExtra,
+    centralOneLinkedAt: _centralOneLinkedAt,
+    consecutiveDispatchFailures: _consecutiveDispatchFailures,
+    providerPauseReason: _providerPauseReason,
+    providerPausedUntil: _providerPausedUntil,
     ...rest
-  } = product;
+  } = product as Product & {
+    centralOneProductId?: unknown;
+    consecutiveDispatchFailures?: unknown;
+    providerPauseReason?: unknown;
+    providerPausedUntil?: unknown;
+  };
+  void _costUsd;
+  void _calls;
+  void _createdAt;
+  void _updatedAt;
+  void _providerOfferId;
+  void _providerSku;
+  void _centralOneProductId;
+  void _centralOneExtra;
+  void _centralOneLinkedAt;
+  void _consecutiveDispatchFailures;
+  void _providerPauseReason;
+  void _providerPausedUntil;
 
   const name = normalizeRobloxProductDisplayName(product.name ?? '', product.gameId);
   const notice = product.regionNotice || extractPackageRegionNotice(name) || undefined;
@@ -458,8 +483,33 @@ export function knownCurrencyFor(game: Pick<Game, 'id' | 'name' | 'provider' | '
 }
 
 export function toPublicGame(game: Game): Game {
-  const { liveOfferIds: _liveOfferIds, ...publicGame } = game;
+  const {
+    liveOfferIds: _liveOfferIds,
+    consecutiveDispatchFailures: _consecutiveDispatchFailures,
+    providerPauseReason: _providerPauseReason,
+    providerPausedUntil: _providerPausedUntil,
+    centralOneProductId: _centralOneProductId,
+    centralOneExtra: _centralOneExtra,
+    centralOneLinkedAt: _centralOneLinkedAt,
+    providerOfferId: _providerOfferId,
+    ...publicGame
+  } = game as Game & {
+    consecutiveDispatchFailures?: unknown;
+    providerPauseReason?: unknown;
+    providerPausedUntil?: unknown;
+    centralOneProductId?: unknown;
+    centralOneExtra?: unknown;
+    centralOneLinkedAt?: unknown;
+    providerOfferId?: unknown;
+  };
   void _liveOfferIds;
+  void _consecutiveDispatchFailures;
+  void _providerPauseReason;
+  void _providerPausedUntil;
+  void _centralOneProductId;
+  void _centralOneExtra;
+  void _centralOneLinkedAt;
+  void _providerOfferId;
   const known = knownCurrencyFor(publicGame);
   const currentIconUrl = publicGame.currencyIconUrl?.trim() ?? '';
   const expiredCanvaIcon = publicGame.id === INEFABLE_FREE_FIRE_ID && currentIconUrl.includes('media.canva.com');

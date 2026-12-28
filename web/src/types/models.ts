@@ -898,7 +898,8 @@ export interface PublicConfig {
     referralsEnabled: boolean;
     creatorsEnabled: boolean;
   };
-  centralOneMaintenance?: CentralOneMaintenanceState;
+  centralOneMaintenance?: Pick<CentralOneMaintenanceState, 'active'> &
+    Partial<Omit<CentralOneMaintenanceState, 'active'>>;
   announcement: {
     enabled: boolean;
     intervalSeconds: number;

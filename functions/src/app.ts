@@ -29,6 +29,22 @@ export function createApp() {
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
 
+  // Encabezados de seguridad y no-cache en TODAS las respuestas de la API,
+  // incluidos rechazos tempranos (401/403/429/404/500) que Firebase Hosting
+  // no siempre cubre con sus reglas `headers`.
+  app.use((_req, res, next) => {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    next();
+  });
+
   // Los scripts directos (python-requests, curl) y el User-Agent genérico
   // "Mozilla/5.0" se usaron para automatizar consultas de referencias. Los
   // webhooks, la sincronización del bot y el health check quedan excluidos.

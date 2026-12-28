@@ -1,6 +1,7 @@
 /** Cascarón del panel: barra lateral en escritorio, menú deslizante en móvil. */
-import { useState } from 'react';
+import { Suspense, useState } from 'react';
 import { Link, NavLink, Outlet } from 'react-router-dom';
+import { FullPageLoader } from '@/components/ui/Feedback';
 import {
   BadgeCheck,
   BellRing,
@@ -217,7 +218,9 @@ export function AdminLayout() {
         </header>
 
         <main className="min-w-0 flex-1 p-4 sm:p-6">
-          <Outlet />
+          <Suspense fallback={<FullPageLoader label="Cargando módulo…" />}>
+            <Outlet />
+          </Suspense>
         </main>
       </div>
     </div>

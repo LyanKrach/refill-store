@@ -357,7 +357,17 @@ export interface Product {
 }
 
 /** Producto tal como lo ve el cliente: sin costo ni configuración de llamadas. */
-export type PublicProduct = Omit<Product, 'costUsd' | 'calls' | 'createdAt' | 'updatedAt'> & {
+export type PublicProduct = Omit<
+  Product,
+  | 'costUsd'
+  | 'calls'
+  | 'createdAt'
+  | 'updatedAt'
+  | 'providerOfferId'
+  | 'providerSku'
+  | 'centralOneExtra'
+  | 'centralOneLinkedAt'
+> & {
   priceBs: number;
   /** Entero de stock instantáneo disponible (solo conteo, nunca credenciales). */
   availableStock?: number | null;
@@ -1428,7 +1438,6 @@ export interface PublicConfig {
   features: Pick<
     AppConfig['features'],
     | 'maintenanceMode'
-    | 'maintenanceSource'
     | 'autoSyncCentralOneMaintenance'
     | 'maintenanceMessage'
     | 'couponsEnabled'
@@ -1437,10 +1446,7 @@ export interface PublicConfig {
   > & {
     effectiveMaintenanceMode: boolean;
   };
-  centralOneMaintenance: Pick<
-    CentralOneMaintenanceState,
-    'active' | 'lastCheckedAt' | 'changedAt' | 'reason' | 'httpStatus'
-  >;
+  centralOneMaintenance: Pick<CentralOneMaintenanceState, 'active'>;
   announcement: AppConfig['announcement'];
   contact: AppConfig['contact'];
   chatbot: AppConfig['chatbot'];
