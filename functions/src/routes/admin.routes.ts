@@ -1862,9 +1862,10 @@ adminRouter.get(
 
     if (query.search) {
       const term = query.search.toLowerCase();
-      // Firestore no hace búsqueda parcial: se busca por igualdad de correo y,
-      // si no hay resultado, se filtra un lote reciente en memoria. La búsqueda
-      // no se pagina: devuelve las coincidencias más recientes y ya.
+      // Firestore no hace búsqueda parcial: se busca por igualdad de correo,
+      // teléfono (normalizado o variantes legacy) y UID; si no hay resultado,
+      // se filtra un lote reciente en memoria. La búsqueda no se pagina:
+      // devuelve las coincidencias más recientes y ya.
       const byEmail = await users().where('email', '==', term).limit(5).get();
       if (!byEmail.empty) {
         ok(res, {
@@ -1874,15 +1875,81 @@ adminRouter.get(
         return;
       }
 
+      const normalizedSearch = normalizeWhatsappPhoneE164(query.search);
+      if (normalizedSearch) {
+        const byPhoneNorm = await users()
+          .where('phoneNormalized', '==', normalizedSearch)
+          .limit(5)
+          .get();
+        if (!byPhoneNorm.empty) {
+          ok(res, {
+            users: byPhoneNorm.docs.map((doc) => ({ uid: doc.id, ...doc.data() }) as UserProfile),
+            nextCursor: null,
+          });
+          return;
+        }
+
+        const variants = getPhoneLookupVariants(query.search).slice(0, 10);
+        if (variants.length > 0) {
+          const byPhoneLegacy = await users()
+            .where('phone', 'in', variants)
+            .limit(5)
+            .get();
+          if (!byPhoneLegacy.empty) {
+            ok(res, {
+              users: byPhoneLegacy.docs.map((doc) => ({ uid: doc.id, ...doc.data() }) as UserProfile),
+              nextCursor: null,
+            });
+            return;
+          }
+        }
+      }
+
+      if (query.search.length >= 20 && !query.search.includes(' ') && !query.search.includes('@')) {
+        const byUid = await users().doc(query.search).get();
+        if (byUid.exists) {
+          ok(res, {
+            users: [{ uid: byUid.id, ...byUid.data() } as UserProfile],
+            nextCursor: null,
+          });
+          return;
+        }
+      }
+
+      const termDigits = query.search.replace(/\D/g, '');
+      const termDigitsVe =
+        termDigits.startsWith('0') && termDigits.length >= 4
+          ? '58' + termDigits.slice(1)
+          : '';
+
       const recent = await users().orderBy('createdAt', 'desc').limit(300).get();
       const filtered = recent.docs
         .map((doc) => ({ uid: doc.id, ...doc.data() }) as UserProfile)
-        .filter(
-          (profile) =>
+        .filter((profile) => {
+          if (
+            profile.uid.toLowerCase().includes(term) ||
             profile.email?.toLowerCase().includes(term) ||
             profile.displayName?.toLowerCase().includes(term) ||
-            profile.referralCode?.toLowerCase().includes(term)
-        )
+            profile.referralCode?.toLowerCase().includes(term) ||
+            profile.phone?.toLowerCase().includes(term) ||
+            profile.phoneNormalized?.toLowerCase().includes(term)
+          ) {
+            return true;
+          }
+          if (termDigits.length >= 3) {
+            const phoneDigits = profile.phone?.replace(/\D/g, '') ?? '';
+            const normDigits = profile.phoneNormalized?.replace(/\D/g, '') ?? '';
+            if (
+              phoneDigits.includes(termDigits) ||
+              normDigits.includes(termDigits) ||
+              (termDigitsVe &&
+                (phoneDigits.includes(termDigitsVe) || normDigits.includes(termDigitsVe)))
+            ) {
+              return true;
+            }
+          }
+          return false;
+        })
         .slice(0, query.limit);
 
       ok(res, { users: filtered, nextCursor: null });

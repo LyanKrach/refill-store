@@ -6,6 +6,9 @@ import {
   ChevronLeft,
   CheckCircle2,
   Clock,
+  Copy,
+  MessageCircle,
+  Phone,
   Search,
   ShieldBan,
   ShieldCheck,
@@ -47,8 +50,23 @@ import { LoadMore } from '@/components/common/LoadMore';
 import { ROUTES } from '@/lib/constants';
 import { TIER_META, formatBs, formatDateTime, formatRelative, formatUsd, formatRefillCoins } from '@/lib/format';
 import { shortOrderItem } from '@/lib/orderItem';
-import { errorMessage, initials } from '@/lib/utils';
+import { normalizePhone } from '@/lib/phone';
+import { copyToClipboard, errorMessage, initials } from '@/lib/utils';
 import type { UserProfile } from '@/types/models';
+
+function resolveUserPhone(profile: Pick<UserProfile, 'phone' | 'phoneNormalized'>): {
+  display: string | null;
+  waUrl: string | null;
+} {
+  const display = (profile.phoneNormalized || profile.phone || '').trim() || null;
+  if (!display) return { display: null, waUrl: null };
+  const e164 = normalizePhone(display);
+  const digits = e164.replace(/\D/g, '');
+  return {
+    display,
+    waUrl: digits.length >= 7 ? `https://wa.me/${digits}` : null,
+  };
+}
 
 export function AdminUsers() {
   useDocumentTitle('Panel · Usuarios');
@@ -219,7 +237,7 @@ export function AdminUsers() {
         <>
           <div className="grid gap-3 sm:grid-cols-[1fr,180px,180px]">
             <Input
-              placeholder="Buscar por correo, nombre o código de referido…"
+              placeholder="Buscar por correo, nombre, teléfono, UID o referido…"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
               leftIcon={<Search className="h-4 w-4" aria-hidden />}
@@ -262,56 +280,88 @@ export function AdminUsers() {
             />
           ) : (
             <Card className="p-0">
-              {list.map((profile) => (
-                <Link
-                  key={profile.uid}
-                  to={ROUTES.adminUser(profile.uid)}
-                  className="flex items-center gap-3 border-b border-base-700 px-4 py-3 transition last:border-b-0 hover:bg-base-700/40"
-                >
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-base-700 text-xs font-bold text-white">
-                    {profile.photoURL ? (
-                      <img
-                        src={profile.photoURL}
-                        alt=""
-                        className="h-full w-full object-cover"
-                        referrerPolicy="no-referrer"
-                      />
-                    ) : (
-                      initials(profile.displayName)
-                    )}
-                  </span>
+              {list.map((profile) => {
+                const { display: phoneDisplay } = resolveUserPhone(profile);
+                return (
+                  <Link
+                    key={profile.uid}
+                    to={ROUTES.adminUser(profile.uid)}
+                    className="flex items-center gap-3 border-b border-base-700 px-4 py-3 transition last:border-b-0 hover:bg-base-700/40"
+                  >
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-base-700 text-xs font-bold text-white">
+                      {profile.photoURL ? (
+                        <img
+                          src={profile.photoURL}
+                          alt=""
+                          className="h-full w-full object-cover"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        initials(profile.displayName)
+                      )}
+                    </span>
 
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="truncate text-sm font-semibold text-white">
-                        {profile.displayName ?? 'Sin nombre'}
-                      </span>
-                      {profile.role !== 'user' && (
-                        <Badge variant="brand">
-                          {profile.role === 'admin' ? 'Admin' : 'Staff'}
-                        </Badge>
-                      )}
-                      {profile.approvalStatus === 'pending' && (
-                        <Badge variant="warning">Pendiente</Badge>
-                      )}
-                      {profile.approvalStatus === 'rejected' && (
-                        <Badge variant="danger">Rechazado</Badge>
-                      )}
-                      {profile.banned && <Badge variant="danger">Bloqueado</Badge>}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="truncate text-sm font-semibold text-white">
+                          {profile.displayName ?? 'Sin nombre'}
+                        </span>
+                        {profile.role !== 'user' && (
+                          <Badge variant="brand">
+                            {profile.role === 'admin' ? 'Admin' : 'Staff'}
+                          </Badge>
+                        )}
+                        {profile.approvalStatus === 'pending' && (
+                          <Badge variant="warning">Pendiente</Badge>
+                        )}
+                        {profile.approvalStatus === 'rejected' && (
+                          <Badge variant="danger">Rechazado</Badge>
+                        )}
+                        {profile.banned && <Badge variant="danger">Bloqueado</Badge>}
+                      </div>
+                      <p className="truncate text-xs text-slate-400">{profile.email}</p>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
+                        {phoneDisplay ? (
+                          <>
+                            <span className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-300">
+                              <Phone className="h-3 w-3 text-slate-400" aria-hidden />
+                              {phoneDisplay}
+                            </span>
+                            {profile.phoneVerified === true ? (
+                              <span
+                                title={
+                                  profile.phoneVerifiedAt
+                                    ? `Verificado el ${formatDateTime(profile.phoneVerifiedAt)}`
+                                    : 'Verificado por WhatsApp'
+                                }
+                                className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300"
+                              >
+                                <CheckCircle2 className="h-3 w-3" aria-hidden />
+                                Verificado
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/25 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                                Sin verificar
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          <span className="text-[11px] text-slate-500">Sin teléfono</span>
+                        )}
+                      </div>
                     </div>
-                    <p className="truncate text-xs text-slate-400">{profile.email}</p>
-                  </div>
 
-                  <div className="shrink-0 text-right">
-                    <p className="text-sm font-bold tabular text-white">
-                      {formatUsd(profile.stats.totalSpentUsd)}
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      {profile.stats.completedOrders} recarga(s)
-                    </p>
-                  </div>
-                </Link>
-              ))}
+                    <div className="shrink-0 text-right">
+                      <p className="text-sm font-bold tabular text-white">
+                        {formatUsd(profile.stats.totalSpentUsd)}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        {profile.stats.completedOrders} recarga(s)
+                      </p>
+                    </div>
+                  </Link>
+                );
+              })}
             </Card>
           )}
 
@@ -526,6 +576,7 @@ export function AdminUserDetail() {
   const { profile, orders } = data;
   const tier = TIER_META[profile.tier];
   const isSelf = currentUser?.uid === profile.uid;
+  const { display: phoneDisplay, waUrl } = resolveUserPhone(profile);
 
   return (
     <div className="space-y-4">
@@ -569,6 +620,38 @@ export function AdminUserDetail() {
             <p className="mt-0.5 font-mono text-xs text-slate-500">
               {profile.uid} · {profile.referralCode}
             </p>
+            <div className="mt-1.5 flex flex-wrap items-center gap-2">
+              {phoneDisplay ? (
+                <>
+                  <span className="inline-flex items-center gap-1.5 font-mono text-xs text-slate-200">
+                    <Phone className="h-3.5 w-3.5 text-slate-400" aria-hidden />
+                    {phoneDisplay}
+                  </span>
+                  {profile.phoneVerified === true ? (
+                    <span
+                      title={
+                        profile.phoneVerifiedAt
+                          ? `Verificado el ${formatDateTime(profile.phoneVerifiedAt)}`
+                          : 'Verificado por WhatsApp'
+                      }
+                      className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300"
+                    >
+                      <CheckCircle2 className="h-3 w-3" aria-hidden />
+                      Verificado por WhatsApp
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-300">
+                      Sin verificar
+                    </span>
+                  )}
+                </>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
+                  <Phone className="h-3.5 w-3.5 text-slate-500" aria-hidden />
+                  Sin teléfono registrado
+                </span>
+              )}
+            </div>
             {profile.banned && profile.bannedReason && (
               <p className="mt-2 rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-300">
                 Motivo: {profile.bannedReason}
@@ -601,6 +684,34 @@ export function AdminUserDetail() {
         </div>
 
         <div className="mt-4 flex flex-wrap gap-2 border-t border-base-600 pt-4">
+          {phoneDisplay && (
+            <>
+              <Button
+                size="sm"
+                variant="secondary"
+                leftIcon={<Copy className="h-4 w-4" aria-hidden />}
+                onClick={async () => {
+                  const copied = await copyToClipboard(phoneDisplay);
+                  if (copied) toast.success('Teléfono copiado');
+                  else toast.error('No se pudo copiar el teléfono');
+                }}
+              >
+                Copiar
+              </Button>
+              {waUrl && (
+                <a
+                  href={waUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/25"
+                >
+                  <MessageCircle className="h-4 w-4" aria-hidden />
+                  WhatsApp
+                </a>
+              )}
+            </>
+          )}
+
           <Button
             size="sm"
             variant="secondary"
@@ -771,7 +882,7 @@ export function AdminUserDetail() {
           </div>
           <div className="flex justify-between gap-3">
             <dt className="text-slate-400">Teléfono</dt>
-            <dd className="text-white">{profile.phone ?? '—'}</dd>
+            <dd className="font-mono text-white">{phoneDisplay ?? '—'}</dd>
           </div>
           <div className="flex justify-between gap-3">
             <dt className="text-slate-400">Puntos</dt>
