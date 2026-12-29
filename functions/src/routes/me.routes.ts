@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { FieldValue } from 'firebase-admin/firestore';
 import { users, tickets, now } from '../config/firebase';
 import { asyncHandler, clientIp, ok, parseBody, parseParams, parseQuery, userAgent } from '../lib/http';
-import { failedPrecondition, forbidden, notFound } from '../lib/errors';
+import { failedPrecondition, forbidden, notFound, phoneVerificationRequired } from '../lib/errors';
 import { log } from '../lib/logger';
 import { requireAuth, currentUser } from '../middleware/auth';
 import { rateLimit } from '../middleware/rateLimit';
@@ -63,7 +63,7 @@ const updateProfileSchema = z.object({
   phone: z
     .string()
     .trim()
-    .regex(/^[\d+\s()-]{7,20}$/, 'Teléfono inválido.')
+    .refine((value) => value === '' || /^[\d+\s()-]{7,20}$/.test(value), 'Teléfono inválido.')
     .optional()
     .nullable(),
   preferences: z
@@ -95,23 +95,39 @@ meRouter.patch(
     });
 
     if (body.phone !== undefined) {
-      const config = await getConfig();
       const incomingTrimmed = body.phone === null ? '' : body.phone.trim();
-      const incomingNormalized = incomingTrimmed
-        ? (normalizeWhatsappPhoneE164(incomingTrimmed) ?? normalizePhone(incomingTrimmed))
-        : null;
       const currentRaw = profile.phoneNormalized ?? profile.phone ?? null;
-      const currentNormalized = currentRaw
-        ? (normalizeWhatsappPhoneE164(currentRaw) ?? normalizePhone(currentRaw))
-        : null;
+      const hasCurrentPhone = Boolean(currentRaw?.trim()) || profile.phoneVerified === true;
 
-      if (incomingNormalized !== currentNormalized) {
-        if (config.features.requireWhatsappPhoneVerification === true) {
-          throw forbidden(
-            'Para vincular o cambiar tu teléfono, verifícalo enviando el código por WhatsApp.'
-          );
+      // Nunca borrar un teléfono existente/verificado desde PATCH /api/me
+      // (compatibilidad con apps antiguas que envían phone: null o "").
+      if (!incomingTrimmed && hasCurrentPhone) {
+        log.info('PATCH /api/me ignoró phone vacío para proteger teléfono existente', {
+          uid: user.uid,
+          phoneVerified: profile.phoneVerified === true,
+        });
+      } else {
+        const incomingNormalized = incomingTrimmed
+          ? (normalizeWhatsappPhoneE164(incomingTrimmed) ?? normalizePhone(incomingTrimmed))
+          : null;
+        const currentNormalized = currentRaw
+          ? (normalizeWhatsappPhoneE164(currentRaw) ?? normalizePhone(currentRaw))
+          : null;
+
+        if (incomingNormalized !== currentNormalized) {
+          if (profile.phoneVerified === true) {
+            throw phoneVerificationRequired(
+              'Tu teléfono ya está verificado por WhatsApp. Para cambiarlo, verifica el nuevo número por WhatsApp.'
+            );
+          }
+          const config = await getConfig();
+          if (config.features.requireWhatsappPhoneVerification === true) {
+            throw phoneVerificationRequired(
+              'Para vincular o cambiar tu teléfono, verifícalo enviando el código por WhatsApp.'
+            );
+          }
+          await usersService.updateUserPhoneAtomically(user.uid, incomingTrimmed || null);
         }
-        await usersService.updateUserPhoneAtomically(user.uid, body.phone);
       }
     }
 
@@ -585,7 +601,9 @@ meRouter.post(
   '/close-account',
   asyncHandler(async (req, res) => {
     const user = currentUser(req);
-    await usersService.updateUserPhoneAtomically(user.uid, null).catch(() => undefined);
+    await usersService
+      .updateUserPhoneAtomically(user.uid, null, { allowVerifiedChange: true })
+      .catch(() => undefined);
     await deleteAllUserPushTokens(user.uid).catch((error) => {
       log.warn('No se pudieron eliminar tokens FCM al cerrar cuenta', {
         uid: user.uid,

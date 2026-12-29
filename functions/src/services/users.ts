@@ -15,7 +15,15 @@ import {
   isGmailEmail,
   isOwnReservedEmail,
 } from '../lib/ids';
-import { conflict, emailNotVerified, failedPrecondition, forbidden, invalidArgument, notFound } from '../lib/errors';
+import {
+  conflict,
+  emailNotVerified,
+  failedPrecondition,
+  forbidden,
+  invalidArgument,
+  notFound,
+  phoneVerificationRequired,
+} from '../lib/errors';
 import { log } from '../lib/logger';
 import { round } from '../lib/money';
 import * as stats from './stats';
@@ -690,7 +698,8 @@ function getPhoneLocksCol() {
  */
 export async function updateUserPhoneAtomically(
   uid: string,
-  rawPhone: string | null
+  rawPhone: string | null,
+  options?: { allowVerifiedChange?: boolean }
 ): Promise<{ phone: string | null; phoneNormalized: string | null }> {
   const isClearing = rawPhone === null || rawPhone.trim() === '';
   const normalized = isClearing
@@ -726,11 +735,23 @@ export async function updateUserPhoneAtomically(
 
   await db.runTransaction(async (tx) => {
     const userSnap = await tx.get(userRef);
-    const currentData = userSnap.data() as { phone?: string | null; phoneNormalized?: string | null } | undefined;
+    const currentData = userSnap.data() as
+      | { phone?: string | null; phoneNormalized?: string | null; phoneVerified?: boolean }
+      | undefined;
     const oldRaw = currentData?.phoneNormalized ?? currentData?.phone ?? null;
     const oldKey = oldRaw
       ? (normalizeWhatsappPhoneE164(oldRaw) ?? normalizePhone(oldRaw) ?? null)
       : null;
+
+    if (
+      currentData?.phoneVerified === true &&
+      !options?.allowVerifiedChange &&
+      (isClearing || oldKey !== lockKey)
+    ) {
+      throw phoneVerificationRequired(
+        'Tu teléfono ya está verificado por WhatsApp. Para cambiarlo, verifica el nuevo número por WhatsApp.'
+      );
+    }
 
     const newLockRef = lockKey ? locksCol.doc(lockKey) : null;
     const oldLockRef = oldKey && oldKey !== lockKey ? locksCol.doc(oldKey) : null;

@@ -583,32 +583,120 @@ test('status denies access to other users with 404 and expires overdue challenge
   });
 });
 
-test('PATCH /api/me respects features.requireWhatsappPhoneVerification flag', async () => {
-  // Flag en false (default): permite compatibilidad con refill-app 1.6.0+31,
-  // pero limpia phoneVerified si cambia el número.
+test('PATCH /api/me protects verified phones regardless of requireWhatsappPhoneVerification flag', async () => {
+  const verifiedAt = Timestamp.fromMillis(Date.now() - 60_000);
+  const seedVerifiedAlice = (featuresConfig) => {
+    seedBase(featuresConfig);
+    store.set('users/alice', {
+      ...store.get('users/alice'),
+      phone: '+584121111111',
+      phoneNormalized: '+584121111111',
+      phoneVerified: true,
+      phoneVerifiedAt: verifiedAt,
+      phoneVerifiedVia: 'whatsapp_reverse',
+    });
+    store.set('phoneLocks/+584121111111', {
+      uid: 'alice',
+      phone: '+584121111111',
+      verified: true,
+      verifiedVia: 'whatsapp_reverse',
+    });
+  };
+
+  // Flag en false: phone: null y phone: "" se ignoran silenciosamente (HTTP 200)
+  // y conservan intactos teléfono, phoneVerified* y phoneLocks.
+  seedVerifiedAlice({ requireWhatsappPhoneVerification: false });
+  await withServer(async (baseUrl) => {
+    const nullRes = await reqJson(baseUrl, 'PATCH', '/api/me', {
+      token: 'token-alice',
+      body: { displayName: 'Alice Sync', phone: null },
+    });
+    assert.equal(nullRes.status, 200);
+    assert.equal(store.get('users/alice').displayName, 'Alice Sync');
+    assert.equal(store.get('users/alice').phone, '+584121111111');
+    assert.equal(store.get('users/alice').phoneNormalized, '+584121111111');
+    assert.equal(store.get('users/alice').phoneVerified, true);
+    assert.equal(store.get('users/alice').phoneVerifiedAt.toMillis(), verifiedAt.toMillis());
+    assert.equal(store.get('users/alice').phoneVerifiedVia, 'whatsapp_reverse');
+    assert.equal(store.get('phoneLocks/+584121111111').uid, 'alice');
+
+    const emptyRes = await reqJson(baseUrl, 'PATCH', '/api/me', {
+      token: 'token-alice',
+      body: { phone: '' },
+    });
+    assert.equal(emptyRes.status, 200);
+    assert.equal(store.get('users/alice').phone, '+584121111111');
+    assert.equal(store.get('users/alice').phoneVerified, true);
+    assert.equal(store.get('users/alice').phoneVerifiedVia, 'whatsapp_reverse');
+    assert.equal(store.get('phoneLocks/+584121111111').uid, 'alice');
+
+    // Mismo número en distinto formato también mantiene la verificación.
+    const sameRes = await reqJson(baseUrl, 'PATCH', '/api/me', {
+      token: 'token-alice',
+      body: { phone: '04121111111' },
+    });
+    assert.equal(sameRes.status, 200);
+    assert.equal(store.get('users/alice').phoneVerified, true);
+    assert.equal(store.get('phoneLocks/+584121111111').uid, 'alice');
+
+    // Número distinto: rechazado 403 phone_verification_required incluso con flag en false.
+    const blockedFalse = await reqJson(baseUrl, 'PATCH', '/api/me', {
+      token: 'token-alice',
+      body: { phone: '04122222222' },
+    });
+    assert.equal(blockedFalse.status, 403);
+    assert.equal(blockedFalse.json.error.code, 'phone_verification_required');
+    assert.equal(store.get('users/alice').phone, '+584121111111');
+    assert.equal(store.get('users/alice').phoneVerified, true);
+    assert.equal(store.get('phoneLocks/+584121111111').uid, 'alice');
+    assert.equal(store.has('phoneLocks/+584122222222'), false);
+  });
+
+  // Flag ausente (undefined): igualmente rechaza cambiar teléfono verificado con 403.
+  seedVerifiedAlice({});
+  await withServer(async (baseUrl) => {
+    const blockedUndefined = await reqJson(baseUrl, 'PATCH', '/api/me', {
+      token: 'token-alice',
+      body: { phone: '04122222222' },
+    });
+    assert.equal(blockedUndefined.status, 403);
+    assert.equal(blockedUndefined.json.error.code, 'phone_verification_required');
+    assert.equal(store.get('users/alice').phone, '+584121111111');
+    assert.equal(store.get('users/alice').phoneVerified, true);
+    assert.equal(store.get('phoneLocks/+584121111111').uid, 'alice');
+  });
+
+  // Flag en false con teléfono NO verificado: permite actualizar a otro número,
+  // pero ignora phone: null para no borrarlo.
   seedBase({ requireWhatsappPhoneVerification: false });
   store.set('users/alice', {
     ...store.get('users/alice'),
     phone: '+584121111111',
     phoneNormalized: '+584121111111',
-    phoneVerified: true,
-    phoneVerifiedVia: 'whatsapp_reverse',
+    phoneVerified: false,
+    phoneVerifiedAt: null,
+    phoneVerifiedVia: null,
   });
   store.set('phoneLocks/+584121111111', { uid: 'alice', phone: '+584121111111' });
-
   await withServer(async (baseUrl) => {
-    const allowed = await reqJson(baseUrl, 'PATCH', '/api/me', {
+    const ignoreClear = await reqJson(baseUrl, 'PATCH', '/api/me', {
+      token: 'token-alice',
+      body: { phone: null },
+    });
+    assert.equal(ignoreClear.status, 200);
+    assert.equal(store.get('users/alice').phone, '+584121111111');
+    assert.equal(store.get('phoneLocks/+584121111111').uid, 'alice');
+
+    const updateUnverified = await reqJson(baseUrl, 'PATCH', '/api/me', {
       token: 'token-alice',
       body: { phone: '04122222222' },
     });
-    assert.equal(allowed.status, 200);
-    const alice = store.get('users/alice');
-    assert.equal(alice.phone, '+584122222222');
-    assert.equal(alice.phoneVerified, false);
-    assert.equal(alice.phoneVerifiedVia, null);
+    assert.equal(updateUnverified.status, 200);
+    assert.equal(store.get('users/alice').phone, '+584122222222');
+    assert.equal(store.get('users/alice').phoneVerified, false);
   });
 
-  // Flag en true: rechaza cambios directos con 403, pero permite displayName.
+  // Flag en true: rechaza cambios directos incluso en teléfono no verificado, permite displayName.
   seedBase({ requireWhatsappPhoneVerification: true });
   await withServer(async (baseUrl) => {
     const blocked = await reqJson(baseUrl, 'PATCH', '/api/me', {
@@ -616,6 +704,7 @@ test('PATCH /api/me respects features.requireWhatsappPhoneVerification flag', as
       body: { phone: '04123333333' },
     });
     assert.equal(blocked.status, 403);
+    assert.equal(blocked.json.error.code, 'phone_verification_required');
 
     const nameOnly = await reqJson(baseUrl, 'PATCH', '/api/me', {
       token: 'token-alice',
@@ -623,5 +712,36 @@ test('PATCH /api/me respects features.requireWhatsappPhoneVerification flag', as
     });
     assert.equal(nameOnly.status, 200);
     assert.equal(store.get('users/alice').displayName, 'Alice New');
+  });
+});
+
+test('GET /api/me (ensureProfile) never overwrites verified phone or deletes phoneLocks', async () => {
+  const verifiedAt = Timestamp.fromMillis(Date.now() - 60_000);
+  seedBase({});
+  store.set('users/alice', {
+    ...store.get('users/alice'),
+    phone: '+584121111111',
+    phoneNormalized: '+584121111111',
+    phoneVerified: true,
+    phoneVerifiedAt: verifiedAt,
+    phoneVerifiedVia: 'whatsapp_reverse',
+  });
+  store.set('phoneLocks/+584121111111', {
+    uid: 'alice',
+    phone: '+584121111111',
+    verified: true,
+    verifiedVia: 'whatsapp_reverse',
+  });
+
+  await withServer(async (baseUrl) => {
+    const res = await reqJson(baseUrl, 'GET', '/api/me', { token: 'token-alice' });
+    assert.equal(res.status, 200);
+    const alice = store.get('users/alice');
+    assert.equal(alice.phone, '+584121111111');
+    assert.equal(alice.phoneNormalized, '+584121111111');
+    assert.equal(alice.phoneVerified, true);
+    assert.equal(alice.phoneVerifiedAt.toMillis(), verifiedAt.toMillis());
+    assert.equal(alice.phoneVerifiedVia, 'whatsapp_reverse');
+    assert.equal(store.get('phoneLocks/+584121111111').uid, 'alice');
   });
 });

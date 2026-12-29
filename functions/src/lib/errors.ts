@@ -12,6 +12,7 @@ export type AppErrorCode =
   | 'payment_rejected'
   | 'maintenance'
   | 'EMAIL_NOT_VERIFIED'
+  | 'phone_verification_required'
   | 'internal';
 
 const STATUS_BY_CODE: Record<AppErrorCode, number> = {
@@ -26,6 +27,7 @@ const STATUS_BY_CODE: Record<AppErrorCode, number> = {
   payment_rejected: 402,
   maintenance: 503,
   EMAIL_NOT_VERIFIED: 403,
+  phone_verification_required: 403,
   internal: 500,
 };
 
@@ -75,6 +77,10 @@ export const EMAIL_NOT_VERIFIED_MESSAGE =
 
 export const emailNotVerified = (msg = EMAIL_NOT_VERIFIED_MESSAGE) =>
   new AppError('EMAIL_NOT_VERIFIED', msg);
+
+export const phoneVerificationRequired = (
+  msg = 'Para vincular o cambiar tu teléfono, verifícalo enviando el código por WhatsApp.'
+) => new AppError('phone_verification_required', msg);
 
 export const maintenance = (msg: string) => new AppError('maintenance', msg);
 
