@@ -557,7 +557,11 @@ export function useAdminUser(uid: string | undefined) {
   return useQuery({
     queryKey: QUERY_KEYS.adminUser(uid ?? ''),
     queryFn: () =>
-      api.get<{ profile: UserProfile; orders: Order[] }>(`/admin/users/${uid}`),
+      api.get<{
+        profile: UserProfile;
+        orders: Order[];
+        inferredOrderPhone?: string | null;
+      }>(`/admin/users/${uid}`),
     enabled: Boolean(uid),
   });
 }

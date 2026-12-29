@@ -573,10 +573,16 @@ export function AdminUserDetail() {
   if (isLoading) return <FullPageLoader />;
   if (error || !data) return <ErrorState title="Usuario no encontrado" />;
 
-  const { profile, orders } = data;
+  const { profile, orders, inferredOrderPhone } = data;
   const tier = TIER_META[profile.tier];
   const isSelf = currentUser?.uid === profile.uid;
-  const { display: phoneDisplay, waUrl } = resolveUserPhone(profile);
+  const profilePhone = resolveUserPhone(profile);
+  const inferredPhone =
+    !profilePhone.display && inferredOrderPhone
+      ? resolveUserPhone({ phone: inferredOrderPhone, phoneNormalized: inferredOrderPhone })
+      : null;
+  const isInferredPhone = Boolean(!profilePhone.display && inferredPhone?.display);
+  const activePhone = profilePhone.display ? profilePhone : inferredPhone;
 
   return (
     <div className="space-y-4">
@@ -621,11 +627,11 @@ export function AdminUserDetail() {
               {profile.uid} · {profile.referralCode}
             </p>
             <div className="mt-1.5 flex flex-wrap items-center gap-2">
-              {phoneDisplay ? (
+              {profilePhone.display ? (
                 <>
                   <span className="inline-flex items-center gap-1.5 font-mono text-xs text-slate-200">
                     <Phone className="h-3.5 w-3.5 text-slate-400" aria-hidden />
-                    {phoneDisplay}
+                    {profilePhone.display}
                   </span>
                   {profile.phoneVerified === true ? (
                     <span
@@ -644,6 +650,16 @@ export function AdminUserDetail() {
                       Sin verificar
                     </span>
                   )}
+                </>
+              ) : isInferredPhone && inferredPhone?.display ? (
+                <>
+                  <span className="inline-flex items-center gap-1.5 font-mono text-xs text-slate-200">
+                    <Phone className="h-3.5 w-3.5 text-slate-400" aria-hidden />
+                    {inferredPhone.display}
+                  </span>
+                  <span className="inline-flex items-center gap-1 rounded-full border border-slate-500/30 bg-slate-500/15 px-2 py-0.5 text-[11px] font-medium text-slate-300">
+                    De última orden (no vinculado)
+                  </span>
                 </>
               ) : (
                 <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
@@ -684,23 +700,23 @@ export function AdminUserDetail() {
         </div>
 
         <div className="mt-4 flex flex-wrap gap-2 border-t border-base-600 pt-4">
-          {phoneDisplay && (
+          {activePhone?.display && (
             <>
               <Button
                 size="sm"
                 variant="secondary"
                 leftIcon={<Copy className="h-4 w-4" aria-hidden />}
                 onClick={async () => {
-                  const copied = await copyToClipboard(phoneDisplay);
+                  const copied = await copyToClipboard(activePhone.display!);
                   if (copied) toast.success('Teléfono copiado');
                   else toast.error('No se pudo copiar el teléfono');
                 }}
               >
                 Copiar
               </Button>
-              {waUrl && (
+              {activePhone.waUrl && (
                 <a
-                  href={waUrl}
+                  href={activePhone.waUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/25"
@@ -882,7 +898,18 @@ export function AdminUserDetail() {
           </div>
           <div className="flex justify-between gap-3">
             <dt className="text-slate-400">Teléfono</dt>
-            <dd className="font-mono text-white">{phoneDisplay ?? '—'}</dd>
+            <dd className="text-right font-mono text-white">
+              {profilePhone.display ? (
+                profilePhone.display
+              ) : isInferredPhone && inferredPhone?.display ? (
+                <>
+                  {inferredPhone.display}{' '}
+                  <span className="font-sans text-xs text-slate-400">(de última orden, no vinculado)</span>
+                </>
+              ) : (
+                '—'
+              )}
+            </dd>
           </div>
           <div className="flex justify-between gap-3">
             <dt className="text-slate-400">Puntos</dt>

@@ -1972,6 +1972,44 @@ adminRouter.get(
   })
 );
 
+function extractValidOrderPhone(order: Order): string | null {
+  const candidates = [
+    order.customerPhoneNormalized,
+    order.contactPhone,
+    order.customerPhone,
+    order.clienteContacto,
+  ];
+  for (const candidate of candidates) {
+    const normalized = normalizeWhatsappPhoneE164(candidate);
+    if (normalized) return normalized;
+  }
+  return null;
+}
+
+function isWhatsappOrder(order: Order): boolean {
+  return (
+    order.canal === 'WHATSAPP' ||
+    order.origen === 'WHATSAPP' ||
+    Boolean(order.code?.startsWith('WA-')) ||
+    order.id.startsWith('wa_')
+  );
+}
+
+/**
+ * Extrae el teléfono válido más reciente de las órdenes del usuario
+ * (priorizando órdenes de WhatsApp) sin modificar `users/{uid}`.
+ */
+function inferOrderPhone(userOrders: Order[]): string | null {
+  let fallbackPhone: string | null = null;
+  for (const order of userOrders) {
+    const phone = extractValidOrderPhone(order);
+    if (!phone) continue;
+    if (isWhatsappOrder(order)) return phone;
+    if (!fallbackPhone) fallbackPhone = phone;
+  }
+  return fallbackPhone;
+}
+
 adminRouter.get(
   '/users/:id',
   asyncHandler(async (req, res) => {
@@ -1980,7 +2018,9 @@ adminRouter.get(
       usersService.getProfile(id),
       ordersService.listOrders({ uid: id, limit: 25 }),
     ]);
-    ok(res, { profile, orders: userOrders });
+    const hasProfilePhone = Boolean(profile.phoneNormalized?.trim() || profile.phone?.trim());
+    const inferredOrderPhone = hasProfilePhone ? null : inferOrderPhone(userOrders);
+    ok(res, { profile, orders: userOrders, inferredOrderPhone });
   })
 );
 
