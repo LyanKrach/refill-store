@@ -30,7 +30,7 @@ import { Card, CardHeader, StatCard } from '@/components/ui/Card';
 import { EmptyState, Skeleton } from '@/components/ui/Feedback';
 import { Input, Select } from '@/components/ui/Field';
 import { ROUTES } from '@/lib/constants';
-import { formatBs, formatDateTime, formatNumber, formatUsd, toDate } from '@/lib/format';
+import { formatBs, formatDateTime, formatNumber, formatUsd, toDate as parseTimestamp } from '@/lib/format';
 import type {
   BankLedgerEntry,
   BankLedgerSource,
@@ -138,7 +138,7 @@ function downloadCsv(
   ];
 
   const rows = movements.map((m) => {
-    const dt = toDate(m.createdAt);
+    const dt = parseTimestamp(m.createdAt);
     const fecha = dt
       ? new Intl.DateTimeFormat('es-VE', {
           dateStyle: 'short',
@@ -281,6 +281,8 @@ export function AdminBankLedger() {
   const [dailyRangeFrom, setDailyRangeFrom] = useState<string>('');
   const [dailyRangeTo, setDailyRangeTo] = useState<string>('');
   const [dailyCollapsed, setDailyCollapsed] = useState<boolean>(() => readDailyCollapsedPref());
+  const [showOlderDaily, setShowOlderDaily] = useState<boolean>(false);
+  const [showOlderMovements, setShowOlderMovements] = useState<boolean>(false);
   const [editingDateKey, setEditingDateKey] = useState<string | null>(null);
   const [editingRateValue, setEditingRateValue] = useState<string>('');
 
@@ -400,18 +402,51 @@ export function AdminBankLedger() {
 
   const filteredDailyRows = useMemo(() => {
     const rows = usdBcv?.dailyBreakdown ?? [];
-    if (selectedDay) {
-      return rows.filter((r) => r.dateKey === selectedDay);
-    }
-    if (dailyRangeFrom || dailyRangeTo) {
-      return rows.filter((r) => {
-        if (dailyRangeFrom && r.dateKey < dailyRangeFrom) return false;
-        if (dailyRangeTo && r.dateKey > dailyRangeTo) return false;
-        return true;
-      });
-    }
-    return rows;
+    const filtered = selectedDay
+      ? rows.filter((r) => r.dateKey === selectedDay)
+      : dailyRangeFrom || dailyRangeTo
+        ? rows.filter((r) => {
+            if (dailyRangeFrom && r.dateKey < dailyRangeFrom) return false;
+            if (dailyRangeTo && r.dateKey > dailyRangeTo) return false;
+            return true;
+          })
+        : rows;
+    return [...filtered].sort((a, b) => b.dateKey.localeCompare(a.dateKey));
   }, [usdBcv?.dailyBreakdown, selectedDay, dailyRangeFrom, dailyRangeTo]);
+
+  const hasDailyDateFilter = Boolean(selectedDay || dailyRangeFrom || dailyRangeTo || fromDate || toDate);
+  const recentDailyRows = useMemo(
+    () => (hasDailyDateFilter ? filteredDailyRows : filteredDailyRows.slice(0, 5)),
+    [filteredDailyRows, hasDailyDateFilter]
+  );
+  const olderDailyRows = useMemo(
+    () => (hasDailyDateFilter ? [] : filteredDailyRows.slice(5)),
+    [filteredDailyRows, hasDailyDateFilter]
+  );
+  const visibleDailyRows = showOlderDaily ? filteredDailyRows : recentDailyRows;
+
+  const { recentMovements, olderMovements } = useMemo(() => {
+    const sorted = [...movements].sort((a, b) => {
+      const ta = parseTimestamp(a.createdAt)?.getTime() ?? 0;
+      const tb = parseTimestamp(b.createdAt)?.getTime() ?? 0;
+      return tb - ta;
+    });
+    if (hasDateFilter) {
+      return { recentMovements: sorted, olderMovements: [] as BankLedgerEntry[] };
+    }
+    const cutoffMs = Date.now() - 24 * 60 * 60 * 1000;
+    const recent: BankLedgerEntry[] = [];
+    const older: BankLedgerEntry[] = [];
+    for (const entry of sorted) {
+      const ms = parseTimestamp(entry.createdAt)?.getTime() ?? 0;
+      if (ms > 0 && ms >= cutoffMs) {
+        recent.push(entry);
+      } else {
+        older.push(entry);
+      }
+    }
+    return { recentMovements: recent, olderMovements: older };
+  }, [movements, hasDateFilter]);
 
   const selectedDayRow = useMemo(() => {
     if (!selectedDay) return null;
@@ -878,8 +913,9 @@ export function AdminBankLedger() {
                   />
                 ) : (
                   <>
+                    <div id="caja-bs-daily-list">
                     <div className="space-y-2.5 md:hidden">
-                      {filteredDailyRows.map((row) => {
+                      {visibleDailyRows.map((row) => {
                         const isEditing = editingDateKey === row.dateKey;
                         const sourceMeta = row.rateSource ? RATE_SOURCE_META[row.rateSource] : null;
                         return (
@@ -995,7 +1031,7 @@ export function AdminBankLedger() {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-base-700/70">
-                          {filteredDailyRows.map((row) => {
+                          {visibleDailyRows.map((row) => {
                             const isEditing = editingDateKey === row.dateKey;
                             const sourceMeta = row.rateSource ? RATE_SOURCE_META[row.rateSource] : null;
                             return (
@@ -1081,6 +1117,28 @@ export function AdminBankLedger() {
                         </tbody>
                       </table>
                     </div>
+                    </div>
+                    {olderDailyRows.length > 0 && (
+                      <div className="mt-3 flex justify-center">
+                        <button
+                          type="button"
+                          onClick={() => setShowOlderDaily((prev) => !prev)}
+                          aria-expanded={showOlderDaily}
+                          aria-controls="caja-bs-daily-list"
+                          className="inline-flex items-center gap-2 rounded-xl border border-base-600 bg-base-900/70 px-4 py-2 text-xs font-semibold text-slate-200 transition hover:border-emerald-500/40 hover:text-white"
+                        >
+                          <span>
+                            {showOlderDaily
+                              ? 'Ocultar días anteriores'
+                              : `Ver ${olderDailyRows.length} ${olderDailyRows.length === 1 ? 'día anterior' : 'días anteriores'}`}
+                          </span>
+                          <ChevronDown
+                            className={`h-4 w-4 transition-transform duration-200 ${showOlderDaily ? 'rotate-180' : 'rotate-0'}`}
+                            aria-hidden
+                          />
+                        </button>
+                      </div>
+                    )}
                   </>
                 )}
                 </div>
@@ -1243,8 +1301,27 @@ export function AdminBankLedger() {
                 />
               ) : (
                 <>
+                  {!hasDateFilter && recentMovements.length === 0 && (
+                    <div className="mb-3 rounded-xl border border-base-600/80 bg-base-900/60 px-4 py-3 text-center text-xs text-slate-400">
+                      Sin movimientos en las últimas 24 horas
+                    </div>
+                  )}
+
+                  {(hasDateFilter
+                    ? movements
+                    : showOlderMovements
+                      ? [...recentMovements, ...olderMovements]
+                      : recentMovements
+                  ).length > 0 && (
+                  <>
+                  <div id="caja-bs-movements-list">
                   <div className="space-y-3 md:hidden">
-                    {movements.map((entry) => {
+                    {(hasDateFilter
+                      ? movements
+                      : showOlderMovements
+                        ? [...recentMovements, ...olderMovements]
+                        : recentMovements
+                    ).map((entry) => {
                       const isWithdrawal = entry.type === 'withdrawal';
                       const isReposition = entry.type === 'reposition';
                       const badge = SOURCE_META[entry.source] ?? SOURCE_META.web;
@@ -1341,7 +1418,12 @@ export function AdminBankLedger() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-base-700/70">
-                        {movements.map((entry) => {
+                        {(hasDateFilter
+                          ? movements
+                          : showOlderMovements
+                            ? [...recentMovements, ...olderMovements]
+                            : recentMovements
+                        ).map((entry) => {
                           const isWithdrawal = entry.type === 'withdrawal';
                           const isReposition = entry.type === 'reposition';
                           const badge = SOURCE_META[entry.source] ?? SOURCE_META.web;
@@ -1413,6 +1495,31 @@ export function AdminBankLedger() {
                       </tbody>
                     </table>
                   </div>
+                  </div>
+                  </>
+                  )}
+
+                  {!hasDateFilter && olderMovements.length > 0 && (
+                    <div className="mt-4 flex justify-center">
+                      <button
+                        type="button"
+                        onClick={() => setShowOlderMovements((prev) => !prev)}
+                        aria-expanded={showOlderMovements}
+                        aria-controls="caja-bs-movements-list"
+                        className="inline-flex items-center gap-2 rounded-xl border border-base-600 bg-base-900/70 px-4 py-2 text-xs font-semibold text-slate-200 transition hover:border-sky-500/40 hover:text-white"
+                      >
+                        <span>
+                          {showOlderMovements
+                            ? 'Ocultar movimientos anteriores'
+                            : `Ver ${olderMovements.length} ${olderMovements.length === 1 ? 'movimiento anterior' : 'movimientos anteriores'}`}
+                        </span>
+                        <ChevronDown
+                          className={`h-4 w-4 transition-transform duration-200 ${showOlderMovements ? 'rotate-180' : 'rotate-0'}`}
+                          aria-hidden
+                        />
+                      </button>
+                    </div>
+                  )}
                 </>
               )}
             </Card>
