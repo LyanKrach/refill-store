@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   CheckCircle2,
@@ -21,6 +21,7 @@ import {
 import toast from 'react-hot-toast';
 import {
   useAdminOrder,
+  useAdminProviders,
   useCheckOrderProviderStatus,
   type CheckProviderStatusResponse,
   useCompleteOrder,
@@ -40,6 +41,7 @@ import { Switch } from '@/components/ui/Field';
 import { ConfirmDialog } from '@/components/ui/Modal';
 import { FullPageLoader, ErrorState, OrderStatusBadge, Badge } from '@/components/ui/Feedback';
 import { ROUTES } from '@/lib/constants';
+import { buildProviderMap, getProviderLabel } from '@/lib/providers';
 import {
   formatBs,
   formatDateTime,
@@ -117,18 +119,23 @@ function callHasDoNotRetryWarning(call: DispatchCallResult): boolean {
   });
 }
 
-/** Nombre del proveedor para el equipo; `'inefable'` sólo se muestra en órdenes históricas. */
-function providerLabel(provider: Order['provider'] | null | undefined): string {
-  if (provider === 'centralone') return 'Central One';
-  if (provider === 'manual') return 'Manual';
-  if (provider === 'fazercards') return 'FazerCards';
-  if (provider === 'inefable') return 'Inefable (Legado)';
-  return 'Sin especificar';
+/** Nombre legible del proveedor (resuelto dinámicamente). */
+function providerLabel(
+  provider: Order['provider'] | null | undefined,
+  providersMap?: ReadonlyMap<string, import('@/types/models').ProviderRecord>
+): string {
+  if (!provider) return 'Sin especificar';
+  return getProviderLabel(provider, providersMap);
 }
 
 export function AdminOrderDetail() {
   const { orderId } = useParams<{ orderId: string }>();
   const { isAdmin } = useAuth();
+  const providersQuery = useAdminProviders(isAdmin);
+  const providersMap = useMemo(
+    () => buildProviderMap(providersQuery.data?.providers),
+    [providersQuery.data?.providers]
+  );
   const { data, isLoading, error, refetch, isFetching } = useAdminOrder(orderId);
   const { copy } = useCopy();
 
@@ -330,7 +337,7 @@ export function AdminOrderDetail() {
             );
           } else if (c.status === 'not_found') {
             toast(
-              `⚪ No registrada en el proveedor: La llamada nunca llegó a procesarse en ${providerLabel(c.provider)}. Es 100% seguro usar el botón de Reintentar.`,
+              `⚪ No registrada en el proveedor: La llamada nunca llegó a procesarse en ${providerLabel(c.provider, providersMap)}. Es 100% seguro usar el botón de Reintentar.`,
               { duration: 8000, icon: '⚪' }
             );
           } else {
@@ -948,9 +955,8 @@ export function AdminOrderDetail() {
                     <span className="text-sm text-white">
                       #{call.index + 1} · package_id {call.packageId}
                       {call.providerGameId ? ` · game_id ${call.providerGameId}` : ''}
-                      {/* Una orden puede mezclar proveedores (p. ej. un pase de
-                          Central One en un Free Fire de Inefable). */}
-                      <span className="text-slate-500"> · {providerLabel(call.provider ?? order.provider)}</span>
+                      {/* Una orden puede mezclar proveedores. */}
+                      <span className="text-slate-500"> · {providerLabel(call.provider ?? order.provider, providersMap)}</span>
                       {(call.playerId && call.playerId !== order.playerId) || (order.isCartOrder && (call.gameId || call.playerId)) ? (
                         <span className="ml-2 inline-flex items-center rounded-md bg-brand-500/15 px-2 py-0.5 font-mono text-xs text-brand-300">
                           {call.gameId ? `${call.gameId} · ` : ''}

@@ -1,5 +1,5 @@
 /**
- * Diccionario y utilidades de normalización regional para Central One y FazerCards.
+ * Diccionario y utilidades de normalización regional para Central One.
  */
 
 export interface RegionInfo {

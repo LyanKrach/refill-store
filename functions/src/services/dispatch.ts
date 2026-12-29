@@ -19,9 +19,12 @@ import { createHash } from 'node:crypto';
 import { log, stripCodes } from '../lib/logger';
 import { failedPrecondition, invalidArgument, notFound } from '../lib/errors';
 import { round } from '../lib/money';
-import * as inefable from './inefable';
-import * as fazercards from './fazercards';
 import * as centralOne from './centralOne';
+import {
+  isCentralOneProvider,
+  normalizeReadProvider,
+  resolveDispatchMode,
+} from './providers';
 import * as audit from './audit';
 import * as notifications from './notifications';
 import * as pushNotifications from './pushNotifications';
@@ -134,7 +137,7 @@ function providerOrderIndexId(provider: string, providerOrderId: string): string
  * convertirla en fallo ni habilitar que se vuelva a enviar.
  */
 async function indexProviderOrder(
-  provider: 'fazercards' | 'centralone',
+  provider: string,
   providerOrderId: string,
   orderId: string,
   callIndex: number
@@ -617,7 +620,7 @@ export function buildCallPlan(
     packageId: number | string;
     quantity: number;
     providerGameId?: number | string | null;
-    provider?: 'inefable' | 'fazercards' | 'centralone' | 'manual';
+    provider?: string;
     targetFields?: string[];
   }>
 ): DispatchCallResult[] {
@@ -1021,17 +1024,14 @@ export async function dispatchOrder(
         throw failedPrecondition(blockCheck.reason!);
       }
 
-      const initialProvider = targetCall.provider ?? order.provider ?? 'centralone';
+      const initialProvider = normalizeReadProvider(targetCall.provider ?? order.provider ?? 'manual');
       tx.set(
         orderRef,
         {
           status: 'dispatching',
-          estado:
-            initialProvider === 'centralone'
-              ? 'DESPACHANDO_CENTRAL_ONE'
-              : initialProvider === 'fazercards'
-                ? 'DESPACHANDO_FAZERCARDS'
-                : 'DESPACHANDO_INEFABLE',
+          estado: isCentralOneProvider(initialProvider)
+            ? 'DESPACHANDO_CENTRAL_ONE'
+            : 'DESPACHANDO_MANUAL',
           dispatch: {
             ...order.dispatch,
             startedAt: order.dispatch.startedAt ?? now(),
@@ -1066,17 +1066,14 @@ export async function dispatchOrder(
       return { order, claimed: false as const };
     }
 
-    const initialProvider = order.provider ?? 'centralone';
+    const initialProvider = normalizeReadProvider(order.provider ?? 'manual');
     tx.set(
       orderRef,
       {
         status: 'dispatching',
-        estado:
-          initialProvider === 'centralone'
-            ? 'DESPACHANDO_CENTRAL_ONE'
-            : initialProvider === 'fazercards'
-              ? 'DESPACHANDO_FAZERCARDS'
-              : 'DESPACHANDO_INEFABLE',
+        estado: isCentralOneProvider(initialProvider)
+          ? 'DESPACHANDO_CENTRAL_ONE'
+          : 'DESPACHANDO_MANUAL',
         dispatch: { ...order.dispatch, startedAt: order.dispatch.startedAt ?? now() },
         updatedAt: now(),
       },
@@ -1120,20 +1117,22 @@ export async function dispatchOrder(
   // para esas se cae al catálogo. Sin este dato el proveedor no sabe a qué
   // juego pertenece el paquete y puede emparejarlo con otro.
   let providerGameId = order.providerGameId ?? null;
-  const provider = order.provider ?? 'centralone';
+  const provider = normalizeReadProvider(order.provider ?? 'manual');
   const isCart = isCartOrderDoc(order);
-  if (!isCart && provider === 'inefable') {
-    const reason = 'Proveedor legado Inefable deshabilitado.';
-    const finalStatus = await finalizeDispatch(order, order.dispatch.calls, false, {
-      failure: reason,
-      actorUid: options.actorUid ?? null,
-      anyProcessing: false,
-    });
+  const hasAnyCentralOneCall = (order.dispatch?.calls ?? []).some((c) =>
+    isCentralOneProvider(c.provider ?? provider)
+  );
+  const dispatchMode = await resolveDispatchMode(provider);
+
+  // Flujo manual para 'manual', legacy normalizados o proveedores personalizados con dispatchMode === 'manual',
+  // conservando el `provider` real de la orden en Firestore.
+  if (dispatchMode === 'manual' && !hasAnyCentralOneCall && !isSingleCall) {
     finalized = true;
-    return { status: finalStatus, calls: order.dispatch.calls, allSucceeded: false, message: reason };
+    return prepareManualOrder(orderId);
   }
+
   if (!isCart && (providerGameId === null || providerGameId === undefined)) {
-    if (provider === 'centralone') {
+    if (isCentralOneProvider(provider)) {
       providerGameId = order.gameId ?? 'free-fire';
     } else {
       const gameSnap = await games().doc(order.gameId).get();
@@ -1159,8 +1158,7 @@ export async function dispatchOrder(
   if (!isCart && expectedProductIds.length > calls.length) {
     for (let idx = calls.length; idx < expectedProductIds.length; idx++) {
       const rawPkgId = expectedProductIds[idx];
-      // Los paquetes de Inefable son numéricos; los de Central One son UUID y
-      // convertirlos a número los volvía `NaN`.
+      // Los paquetes de Central One son UUID; convertirlos a número los volvería `NaN`.
       const pkgId =
         typeof rawPkgId === 'number' || !Number.isFinite(Number(rawPkgId))
           ? rawPkgId
@@ -1218,12 +1216,13 @@ export async function dispatchOrder(
     }
 
     const externalOrderId = `${order.code}-${call.index + 1}`;
-    const callProvider = call.provider ?? provider;
+    const callProvider = normalizeReadProvider(call.provider ?? provider);
+    const callUsesCentralOne = (await resolveDispatchMode(callProvider)) === 'api_central_one';
 
     // Candado anti-doble cobro en reintentos (Central One). Decide si el
     // próximo POST va con la misma llave o con una nueva: sólo se rota cuando
     // `GET /orders/{id}` CONFIRMA que el pedido anterior cerró sin entregar.
-    if (callProvider === 'centralone' && (options.isRetry || call.attempts > 0 || call.status === 'error')) {
+    if (callUsesCentralOne && (options.isRetry || call.attempts > 0 || call.status === 'error')) {
       const state = call as CentralOneCallState;
       if (call.providerOrderId) {
         const existing = await centralOne.getOrder(call.providerOrderId).catch(() => null);
@@ -1322,54 +1321,23 @@ export async function dispatchOrder(
     call.attempts += 1;
 
     try {
-      const callProviderGameId = call.providerGameId ?? providerGameId ?? call.gameId ?? null;
-      const callFamily = call.providerFamily ?? order.providerFamily;
-      const result =
-        callProvider === 'centralone'
-          ? await dispatchCentralOneCall(order, call, options)
-          : callProvider === 'fazercards'
-            ? callProviderGameId === null
-              ? {
-                  success: false,
-                  processing: false,
-                  httpStatus: 400,
-                  providerOrderId: call.providerOrderId ?? null,
-                  providerStatus: 'failed',
-                  playerName: null,
-                  providerReference: null,
-                  remainingBalance: null,
-                  message: `No se pudo determinar el game_id del proveedor para ${call.gameId ?? order.gameId}.`,
-                  raw: { ok: false, error: 'Missing providerGameId' },
-                }
-              : await dispatchFazerCall(order, call, callProviderGameId)
-            : {
-                success: false,
-                processing: false,
-                httpStatus: 410,
-                providerOrderId: call.providerOrderId ?? null,
-                providerStatus: 'disabled',
-                playerName: null,
-                providerReference: null,
-                remainingBalance: null,
-                message: 'Proveedor legado Inefable deshabilitado.',
-                raw: { ok: false, error: 'Proveedor legado Inefable deshabilitado.' },
-              };
-
-      // Una compra de saldo digital no se puede marcar entregada sin que el
-      // proveedor haya devuelto el PIN/clave; se mantiene en seguimiento.
-      if (
-        callProvider === 'fazercards' &&
-        (callFamily === 'gift_card' || callFamily === 'game_key') &&
-        result.success &&
-        (!('codes' in result) || !Array.isArray(result.codes) || result.codes.length === 0)
-      ) {
-        result.success = false;
-        result.processing = true;
-        result.message = 'Compra aceptada; esperando los códigos digitales del proveedor.';
-      }
+      const result = callUsesCentralOne
+        ? await dispatchCentralOneCall(order, call, options)
+        : {
+            success: false,
+            processing: false,
+            httpStatus: 400,
+            providerOrderId: call.providerOrderId ?? null,
+            providerStatus: 'manual_required',
+            playerName: null,
+            providerReference: null,
+            remainingBalance: null,
+            message: 'Este proveedor utiliza despacho manual.',
+            raw: { ok: false, error: 'Este proveedor utiliza despacho manual.' },
+          };
 
       // El saldo del proveedor: para Central One se consulta su balance directamente si no viene en la respuesta.
-      if (callProvider === 'centralone') {
+      if (callUsesCentralOne) {
         try {
           await adminAlerts.checkCentralOneBalance({
             availableUsd: result.remainingBalance ?? null,
@@ -1382,12 +1350,6 @@ export async function dispatchOrder(
             error: err instanceof Error ? err.message : String(err),
           });
         }
-      } else {
-        void adminAlerts.checkProviderBalance(
-          result.remainingBalance ?? null,
-          callProvider === 'fazercards' ? 'FazerCards' : 'Inefable',
-          order.code
-        );
       }
 
       // Se registra la respuesta del proveedor pase lo que pase: es la única
@@ -1401,7 +1363,7 @@ export async function dispatchOrder(
       // Central One: los códigos viajan sólo en `deliveredCodes`, nunca en la
       // respuesta guardada (el cliente puede leer su orden). En recargas directas,
       // cualquier serial/voucher se guarda aparte en `call.providerReceipt`.
-      call.providerResponse = callProvider === 'centralone' ? stripCodes(result.raw) : result.raw;
+      call.providerResponse = callUsesCentralOne ? stripCodes(result.raw) : result.raw;
       applyCallCodesOrReceipt(
         order,
         call,
@@ -1411,18 +1373,15 @@ export async function dispatchOrder(
           : undefined
       );
 
-      // FazerCards avisa por su propio `order_id`, no por nuestro código. Se
-      // indexa apenas responde para que el webhook resuelva en O(1), incluso
-      // cuando haya muchas órdenes simultáneas.
-      if ((callProvider === 'fazercards' || callProvider === 'centralone') && result.providerOrderId) {
-        await indexProviderOrder(callProvider, result.providerOrderId, orderId, call.index);
+      if (callUsesCentralOne && result.providerOrderId) {
+        await indexProviderOrder('centralone', result.providerOrderId, orderId, call.index);
       }
 
       if (result.success) {
         call.status = 'success';
         call.error = null;
         call.completedAt = now();
-        if (callProvider === 'centralone') {
+        if (callUsesCentralOne) {
           const state = call as CentralOneCallState;
           state.errorCode = null;
           state.pendingReason = null;
@@ -1453,7 +1412,7 @@ export async function dispatchOrder(
           // Central One también deja en curso lo ambiguo y la pausa por saldo:
           // el evento dice cuál de los casos es.
           message:
-            callProvider === 'centralone' && result.message
+            callUsesCentralOne && result.message
               ? `Recarga ${call.index + 1}/${calls.length}: ${result.message}`
               : `El proveedor aceptó la recarga ${call.index + 1}/${calls.length} y la está procesando.`,
           data: {
@@ -1467,7 +1426,7 @@ export async function dispatchOrder(
         call.status = 'error';
         call.error = cleanMsg;
         failure = cleanMsg;
-        if (callProvider === 'centralone') {
+        if (callUsesCentralOne) {
           const outcome = result as CentralOneCallOutcome;
           call.failureCode = outcome.failureCode ?? null;
           call.failureAction = outcome.failureAction ?? null;
@@ -2078,203 +2037,6 @@ async function dispatchCentralOneCall(
   };
 }
 
-/** Rutea la llamada FazerCards según la familia congelada en el juego. */
-async function dispatchFazerCall(
-  order: Order,
-  call: DispatchCallResult,
-  providerGameId: number | string
-) {
-  const categoryId = call.providerGameId ?? providerGameId;
-  const idempotencyKey = `${order.code}-${call.index + 1}`;
-  const family = call.providerFamily ?? order.providerFamily ?? 'topup';
-  const targetGameId = call.gameId || order.gameId;
-  if (family === 'gift_card' || family === 'game_key') {
-    return fazercards.createStockOrder({
-      family,
-      categoryId,
-      offerId: call.packageId,
-      quantity: 1,
-      idempotencyKey,
-    });
-  }
-  const resolvedFazerTarget = resolveCallTargetIds(order, call);
-  if (resolvedFazerTarget.playerId.includes(',')) {
-    return {
-      success: false,
-      processing: false,
-      httpStatus: 400,
-      providerOrderId: call.providerOrderId ?? null,
-      providerStatus: 'failed',
-      playerName: null,
-      providerReference: null,
-      remainingBalance: null,
-      message: MULTIPLE_PLAYER_IDS_ERROR_MESSAGE,
-      raw: {
-        error: {
-          code: 'multiple_player_ids',
-          message: MULTIPLE_PLAYER_IDS_ERROR_MESSAGE,
-        },
-      },
-    };
-  }
-  const orderFields: Record<string, string> = { ...resolvedFazerTarget.fields };
-
-  // 1. Obtenemos las keys oficiales que FazerCards exige para esta categoría
-  // directamente de GET /api/v2/topups/offers?category_id=<categoria> (array "fields")
-  let expectedKeys = await fazercards.getTopupFieldKeys(String(categoryId)).catch(() => []);
-
-  // 2. Si la consulta al API falló o vino vacía, leemos las keys declaradas en el juego en Firestore
-  if (expectedKeys.length === 0) {
-    try {
-      const gameSnap = await games().doc(targetGameId).get();
-      if (gameSnap.exists) {
-        const g = gameSnap.data() as Game;
-        if (Array.isArray(g.playerFields) && g.playerFields.length > 0) {
-          expectedKeys = g.playerFields
-            .map((f) => {
-              const k = (f.providerField || f.key || '').trim();
-              if (k === 'playerId') return 'player_id';
-              if (k === 'zone_id') return 'server_id';
-              return k;
-            })
-            .filter(Boolean);
-        }
-      }
-    } catch (err) {
-      log.warn('No se pudieron leer los playerFields de Firestore en dispatchFazerCall', { gameId: targetGameId, error: err });
-    }
-  }
-
-  // 3. Respaldo de seguridad según los datos que envió el comprador si no se obtuvieron keys:
-  if (expectedKeys.length === 0) {
-    if (orderFields.server_id || orderFields.zone_id || orderFields.serverId || orderFields.zoneId || resolvedFazerTarget.serverId) {
-      expectedKeys = ['player_id', 'server_id'];
-    } else {
-      expectedKeys = ['player_id'];
-    }
-  }
-
-  // 4. Mapeamos lo que el cliente escribió en la tienda a cada key oficial de FazerCards
-  const fields: Record<string, string> = {};
-  for (let i = 0; i < expectedKeys.length; i++) {
-    const key = expectedKeys[i];
-    let val = '';
-
-    if (key === 'player_id') {
-      val =
-        (call.playerId ? resolvedFazerTarget.playerId : '') ||
-        orderFields.player_id ||
-        orderFields.playerId ||
-        orderFields.userId ||
-        orderFields.user_id ||
-        orderFields.uid ||
-        resolvedFazerTarget.playerId ||
-        '';
-    } else if (key === 'server_id') {
-      val =
-        (call.serverId ? resolvedFazerTarget.serverId : '') ||
-        orderFields.server_id ||
-        orderFields.zone_id ||
-        orderFields.serverId ||
-        orderFields.zoneId ||
-        resolvedFazerTarget.serverId ||
-        '';
-    } else if (key === 'user_id') {
-      val =
-        orderFields.user_id ||
-        orderFields.userId ||
-        orderFields.player_id ||
-        orderFields.playerId ||
-        orderFields.uid ||
-        resolvedFazerTarget.playerId ||
-        '';
-    } else if (key === 'server') {
-      val =
-        orderFields.server ||
-        orderFields.serverId ||
-        orderFields.server_id ||
-        orderFields.zone_id ||
-        orderFields.zoneId ||
-        resolvedFazerTarget.serverId ||
-        '';
-    } else if (key === 'uid') {
-      val =
-        orderFields.uid ||
-        orderFields.playerId ||
-        orderFields.player_id ||
-        orderFields.userId ||
-        orderFields.user_id ||
-        resolvedFazerTarget.playerId ||
-        '';
-    } else if (key === 'grow_id') {
-      val =
-        orderFields.grow_id ||
-        orderFields.growId ||
-        orderFields.playerId ||
-        orderFields.player_id ||
-        resolvedFazerTarget.playerId ||
-        '';
-    } else if (key === 'account_id') {
-      val =
-        orderFields.account_id ||
-        orderFields.accountId ||
-        orderFields.playerId ||
-        orderFields.player_id ||
-        resolvedFazerTarget.playerId ||
-        '';
-    } else if (key === 'bigo_id') {
-      val =
-        orderFields.bigo_id ||
-        orderFields.bigoId ||
-        orderFields.playerId ||
-        orderFields.player_id ||
-        resolvedFazerTarget.playerId ||
-        '';
-    } else if (key === 'sid') {
-      val =
-        orderFields.sid ||
-        orderFields.playerId ||
-        orderFields.player_id ||
-        resolvedFazerTarget.playerId ||
-        '';
-    } else if (key === 'email') {
-      val = orderFields.email || orderFields.correo || '';
-    } else if (key === 'password') {
-      val = orderFields.password || orderFields.pass || orderFields.contrasena || '';
-    } else if (key === 'account') {
-      val = orderFields.account || orderFields.character_name || resolvedFazerTarget.serverId || '';
-    } else if (key === 'character_name') {
-      val = orderFields.character_name || orderFields.account || '';
-    } else {
-      val = orderFields[key] || '';
-    }
-
-    // Respaldo posicional si no coincidió por nombre:
-    if (!val) {
-      if (i === 0) {
-        val = resolvedFazerTarget.playerId || Object.values(orderFields)[0] || '';
-      } else if (i === 1) {
-        val = resolvedFazerTarget.serverId || Object.values(orderFields)[1] || '';
-      }
-    }
-
-    fields[key] = val.trim();
-  }
-
-  // Medida de seguridad adicional: NUNCA enviar 'zone_id', 'zoneId', 'playerId' ni 'serverId'
-  delete fields.zone_id;
-  delete fields.zoneId;
-  delete fields.playerId;
-  delete fields.serverId;
-
-  return fazercards.createTopup({
-    categoryId,
-    offerId: call.packageId,
-    fields,
-    idempotencyKey,
-  });
-}
-
 /**
  * Cierra una orden ya despachada: estado, correos, comisiones y avisos.
  *
@@ -2311,15 +2073,15 @@ export async function finalizeDispatch(
     const anySucceeded = list.some((c) => c.status === 'success');
     const esEntregaParcial = !succeeded && !anyProcessing && anySucceeded;
     const nextStatus: OrderStatus = succeeded ? 'completed' : anyProcessing ? 'dispatching' : 'in_review';
-    const providerForEstado = list.find((c) => c.provider)?.provider ?? order.provider ?? 'centralone';
+    const providerForEstado = normalizeReadProvider(
+      list.find((c) => c.provider)?.provider ?? order.provider ?? 'manual'
+    );
     const nextEstado = succeeded
       ? 'COMPLETADO'
       : anyProcessing
-        ? (providerForEstado === 'centralone'
+        ? (isCentralOneProvider(providerForEstado)
             ? 'DESPACHANDO_CENTRAL_ONE'
-            : providerForEstado === 'fazercards'
-              ? 'DESPACHANDO_FAZERCARDS'
-              : 'DESPACHANDO_INEFABLE')
+            : 'DESPACHANDO_MANUAL')
         : esEntregaParcial
           ? 'ENTREGA_PARCIAL_COMBO'
           : 'REVISION_MANUAL';
@@ -2874,7 +2636,7 @@ export async function finalizeDispatch(
       status: 'in_review',
     });
 
-    const providerUpper = (order.provider ?? 'inefable').toUpperCase();
+    const providerUpper = normalizeReadProvider(order.provider ?? 'manual').toUpperCase();
     const fallidos = calls.filter((c) => c.status !== 'success');
     const entregadosTxt =
       entregados.length > 0
@@ -3012,34 +2774,6 @@ export async function resolveProcessingOrder(externalOrderId: string): Promise<s
 
   const resuelta = await resolveOne(order);
   return resuelta ? 'resuelta' : 'sigue en curso';
-}
-
-/** Resuelve un aviso de FazerCards, que cita el id interno de su pedido. */
-export async function resolveFazerProcessingOrder(providerOrderId: string): Promise<string> {
-  const index = await providerOrders().doc(providerOrderIndexId('fazercards', providerOrderId)).get();
-  const orderId = index.data()?.orderId as string | undefined;
-  if (!orderId) return 'orden no encontrada';
-  const snap = await orders().doc(orderId).get();
-  if (!snap.exists) return 'orden no encontrada';
-  const order = { id: snap.id, ...snap.data() } as Order;
-  if (
-    order.status === 'cancelled' ||
-    order.status === 'refunded' ||
-    Boolean(order.refundedAt) ||
-    order.pricing?.walletRefunded === true
-  ) {
-    log.error('entrega tardía en orden reembolsada: revisar manualmente', {
-      orderId: order.id,
-      code: order.code,
-      status: order.status,
-      providerOrderId,
-    });
-    return `la orden está en ${order.status}`;
-  }
-  if (!['dispatching', 'in_review'].includes(order.status)) {
-    return `la orden está en ${order.status}`;
-  }
-  return (await resolveOne(order)) ? 'resuelta' : 'sigue en curso';
 }
 
 /**
@@ -3454,8 +3188,8 @@ async function resolveOne(order: Order): Promise<boolean> {
   for (const call of calls) {
     if (!canCheckCall(call)) continue;
 
-    const provider = call.provider ?? order.provider ?? 'centralone';
-    if (provider === 'centralone') {
+    const provider = normalizeReadProvider(call.provider ?? order.provider ?? 'manual');
+    if (isCentralOneProvider(provider)) {
       // Central One tiene su propio camino: misma llave, pausa por saldo y
       // códigos de gift cards.
       const estabaEnPausa = isBalancePaused(call);
@@ -3463,48 +3197,8 @@ async function resolveOne(order: Order): Promise<boolean> {
       if (estabaEnPausa && !isBalancePaused(call)) reanudada = true;
       continue;
     }
-
-    const externalOrderId = `${order.code}-${call.index + 1}`;
-    const fazerResult =
-      provider === 'fazercards' && call.providerOrderId
-        ? await fazercards.getOrder(call.providerOrderId).catch(() => null)
-        : null;
-    const inefableResult =
-      provider === 'inefable' ? await inefable.getOrderStatus(externalOrderId).catch(() => null) : null;
-    if (!fazerResult && !inefableResult) continue;
-    if (inefableResult && !inefableResult.found) continue;
-
-    const providerStatus = fazerResult?.providerStatus ?? inefableResult?.status ?? null;
-    const normalizado = (providerStatus ?? '').toLowerCase();
-    const requiresCode =
-      (call.providerFamily ?? order.providerFamily) === 'gift_card' ||
-      (call.providerFamily ?? order.providerFamily) === 'game_key';
-    const success = fazerResult
-      ? fazerResult.success && (!requiresCode || Boolean(fazerResult.codes?.length))
-      : inefable.isSuccessStatus(normalizado);
-    const failed = fazerResult
-      ? !fazerResult.success && !fazerResult.processing
-      : inefable.isFailureStatus(normalizado);
-    if (success) {
-      applyCallCodesOrReceipt(order, call, fazerResult?.codes);
-      call.status = 'success';
-      call.error = null;
-      call.completedAt = now();
-      call.providerStatus = providerStatus;
-      call.providerOrderId = fazerResult?.providerOrderId ?? inefableResult?.providerOrderId ?? call.providerOrderId;
-      call.providerReference = fazerResult?.providerReference ?? inefableResult?.providerReference ?? call.providerReference;
-      cambio = true;
-    } else if (failed && call.status === 'processing') {
-      call.status = 'error';
-      call.error = sanitizeProviderError(
-        inefableResult?.error ||
-          fazerResult?.message ||
-          `El proveedor marcó la recarga como ${providerStatus}.`
-      );
-      call.providerStatus = providerStatus;
-      cambio = true;
-    }
-    // Sigue en curso: no se toca.
+    // Proveedores manuales o legacy normalizados no se consultan vía API automática.
+    continue;
   }
 
   const pendientes = calls.some((call) => call.status === 'processing');
@@ -3604,7 +3298,7 @@ export async function resolveProcessingOrders(): Promise<{
 export interface CallProviderCheck {
   index: number;
   packageId: number | string;
-  provider: 'inefable' | 'fazercards' | 'centralone' | 'manual';
+  provider: string;
   providerOrderId: string | null;
   found: boolean;
   status: 'completed' | 'processing' | 'failed' | 'not_found' | 'unknown';
@@ -3659,8 +3353,7 @@ export async function checkOrderProviderStatus(
   let callChanged = false;
 
   for (const call of calls) {
-    const provider = call.provider ?? order.provider ?? 'centralone';
-    const externalOrderId = `${order.code}-${call.index + 1}`;
+    const provider = normalizeReadProvider(call.provider ?? order.provider ?? 'manual');
 
     if (call.status === 'success') {
       checks.push({
@@ -3676,102 +3369,7 @@ export async function checkOrderProviderStatus(
       continue;
     }
 
-    if (provider === 'inefable') {
-      const inefableResult = await inefable.getOrderStatus(externalOrderId).catch(() => null);
-
-      if (!inefableResult || !inefableResult.found) {
-        if (call.status === 'processing') {
-          call.status = 'error';
-          call.error = 'No registrada en el proveedor (la llamada nunca llegó a procesarse).';
-          callChanged = true;
-        }
-        checks.push({
-          index: call.index,
-          packageId: call.packageId,
-          provider: 'inefable',
-          providerOrderId: null,
-          found: false,
-          status: 'not_found',
-          rawStatus: null,
-          message: '⚪ No registrada en el proveedor: La llamada nunca llegó a procesarse en Inefable. Es 100% seguro usar el botón de Reintentar.',
-        });
-      } else {
-        const raw = (inefableResult.status ?? '').toLowerCase();
-        const pOrderId = inefableResult.providerOrderId ?? call.providerOrderId;
-        const pRef = inefableResult.providerReference ?? call.providerReference;
-
-        if (inefable.isSuccessStatus(raw)) {
-          call.status = 'success';
-          call.error = null;
-          call.completedAt = now();
-          call.providerOrderId = pOrderId;
-          call.providerReference = pRef;
-          call.providerStatus = inefableResult.status;
-          call.httpStatus = 200;
-          callChanged = true;
-
-          checks.push({
-            index: call.index,
-            packageId: call.packageId,
-            provider: 'inefable',
-            providerOrderId: pOrderId,
-            found: true,
-            status: 'completed',
-            rawStatus: inefableResult.status,
-            message: `Completada en Inefable (Orden #${pOrderId ?? 'N/A'}).`,
-          });
-        } else if (inefable.isPendingStatus(raw)) {
-          if (call.status !== 'processing') {
-            call.status = 'processing';
-            call.providerOrderId = pOrderId;
-            call.providerReference = pRef;
-            call.providerStatus = inefableResult.status;
-            callChanged = true;
-          }
-          checks.push({
-            index: call.index,
-            packageId: call.packageId,
-            provider: 'inefable',
-            providerOrderId: pOrderId,
-            found: true,
-            status: 'processing',
-            rawStatus: inefableResult.status,
-            message: `En proceso en Inefable (Orden #${pOrderId ?? 'N/A'}). Sigue en cola del proveedor.`,
-          });
-        } else if (inefable.isFailureStatus(raw)) {
-          if (call.status === 'processing') {
-            call.status = 'error';
-            call.error = sanitizeProviderError(
-              inefableResult.error || `El proveedor marcó la recarga como ${inefableResult.status}.`
-            );
-            call.providerOrderId = pOrderId;
-            call.providerStatus = inefableResult.status;
-            callChanged = true;
-          }
-          checks.push({
-            index: call.index,
-            packageId: call.packageId,
-            provider: 'inefable',
-            providerOrderId: pOrderId,
-            found: true,
-            status: 'failed',
-            rawStatus: inefableResult.status,
-            message: sanitizeProviderError(inefableResult.error || `Marcada como ${inefableResult.status} por Inefable.`),
-          });
-        } else {
-          checks.push({
-            index: call.index,
-            packageId: call.packageId,
-            provider: 'inefable',
-            providerOrderId: pOrderId,
-            found: true,
-            status: 'unknown',
-            rawStatus: inefableResult.status,
-            message: `Estado no reconocido en Inefable: ${inefableResult.status}`,
-          });
-        }
-      }
-    } else if (provider === 'centralone') {
+    if (isCentralOneProvider(provider)) {
       const state = call as CentralOneCallState;
       const key = state.idempotencyKey || centralOneBaseKey(order.code, call.index);
 
@@ -3956,86 +3554,17 @@ export async function checkOrderProviderStatus(
           });
         }
       }
-    } else if (provider === 'fazercards') {
-      const fazerResult = call.providerOrderId
-        ? await fazercards.getOrder(call.providerOrderId).catch(() => null)
-        : null;
-
-      if (!fazerResult || fazerResult.httpStatus === 404) {
-        if (call.status === 'processing') {
-          call.status = 'error';
-          call.error = 'No registrada en el proveedor (la llamada nunca llegó a procesarse).';
-          callChanged = true;
-        }
-        checks.push({
-          index: call.index,
-          packageId: call.packageId,
-          provider: 'fazercards',
-          providerOrderId: call.providerOrderId,
-          found: false,
-          status: 'not_found',
-          rawStatus: null,
-          message: '⚪ No registrada en el proveedor: La llamada nunca llegó a procesarse en FazerCards. Es 100% seguro usar el botón de Reintentar.',
-        });
-      } else {
-        const requiresCode =
-          (call.providerFamily ?? order.providerFamily) === 'gift_card' ||
-          (call.providerFamily ?? order.providerFamily) === 'game_key';
-        const success = Boolean(fazerResult.success && (!requiresCode || Boolean(fazerResult.codes?.length)));
-
-        if (success) {
-          applyCallCodesOrReceipt(order, call, fazerResult.codes);
-          call.status = 'success';
-          call.error = null;
-          call.completedAt = now();
-          call.providerOrderId = fazerResult.providerOrderId ?? call.providerOrderId;
-          call.providerReference = fazerResult.providerReference ?? call.providerReference;
-          call.providerStatus = fazerResult.providerStatus;
-          callChanged = true;
-
-          checks.push({
-            index: call.index,
-            packageId: call.packageId,
-            provider: 'fazercards',
-            providerOrderId: call.providerOrderId,
-            found: true,
-            status: 'completed',
-            rawStatus: fazerResult.providerStatus,
-            message: `Completada en FazerCards (Orden #${call.providerOrderId ?? 'N/A'}).`,
-          });
-        } else if (fazerResult.processing) {
-          if (call.status !== 'processing') {
-            call.status = 'processing';
-            callChanged = true;
-          }
-          checks.push({
-            index: call.index,
-            packageId: call.packageId,
-            provider: 'fazercards',
-            providerOrderId: call.providerOrderId,
-            found: true,
-            status: 'processing',
-            rawStatus: fazerResult.providerStatus,
-            message: `En proceso en FazerCards (Orden #${call.providerOrderId ?? 'N/A'}).`,
-          });
-        } else {
-          if (call.status === 'processing') {
-            call.status = 'error';
-            call.error = sanitizeProviderError(fazerResult.message || `Marcada como ${fazerResult.providerStatus}.`);
-            callChanged = true;
-          }
-          checks.push({
-            index: call.index,
-            packageId: call.packageId,
-            provider: 'fazercards',
-            providerOrderId: call.providerOrderId,
-            found: true,
-            status: 'failed',
-            rawStatus: fazerResult.providerStatus,
-            message: sanitizeProviderError(fazerResult.message || `Marcada como ${fazerResult.providerStatus}.`),
-          });
-        }
-      }
+    } else {
+      checks.push({
+        index: call.index,
+        packageId: call.packageId,
+        provider,
+        providerOrderId: call.providerOrderId,
+        found: false,
+        status: 'unknown',
+        rawStatus: call.providerStatus,
+        message: 'Este proveedor no cuenta con consulta automática de estado; revisa la entrega manualmente.',
+      });
     }
   }
 
@@ -4112,15 +3641,12 @@ export async function checkOrderProviderStatus(
   } else if (anyProcessing) {
     if (order.status !== 'dispatching') {
       const enCurso = calls.find((c) => c.status === 'processing');
-      const proveedorEnCurso = enCurso?.provider ?? order.provider ?? 'centralone';
+      const proveedorEnCurso = normalizeReadProvider(enCurso?.provider ?? order.provider ?? 'manual');
       await orderRef.update({
         status: 'dispatching',
-        estado:
-          proveedorEnCurso === 'centralone'
-            ? 'DESPACHANDO_CENTRAL_ONE'
-            : proveedorEnCurso === 'fazercards'
-              ? 'DESPACHANDO_FAZERCARDS'
-              : 'DESPACHANDO_INEFABLE',
+        estado: isCentralOneProvider(proveedorEnCurso)
+          ? 'DESPACHANDO_CENTRAL_ONE'
+          : 'DESPACHANDO_MANUAL',
         updatedAt: now(),
       });
     }

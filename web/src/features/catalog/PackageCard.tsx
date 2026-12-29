@@ -59,9 +59,9 @@ export function PackageCard({
       : product.imageUrl;
   const hasCustomImage = Boolean(effectiveImageUrl && effectiveImageUrl !== game.coverUrl && effectiveImageUrl !== game.logoUrl);
   const showProductImage = Boolean(effectiveImageUrl && (game.providerFamily !== 'topup' || hasCustomImage));
-  // Los catálogos sincronizados (FazerCards antes, Central One ahora) nombran
+  // Los catálogos sincronizados (Central One) nombran
   // cada oferta a su manera: el nombre dice más que la cantidad sola.
-  const isSyncedCatalog = game.provider === 'fazercards' || game.provider === 'centralone';
+  const isSyncedCatalog = game.provider === 'centralone' || game.provider === 'central_one';
   const showOfferName = product.kind === 'special' || product.kind === 'level_up' || (isSyncedCatalog && !/^\s*[\d.,]+(?:\s|$)/.test(product.name));
 
   const formattedSubtitle = (() => {
@@ -217,7 +217,7 @@ export function PackageCard({
 
       {/* Precio */}
       <div className={cn('mt-auto', isBlocked && 'opacity-45')}>
-        <p className="text-base font-extrabold leading-tight tabular text-white">
+        <p className="text-[1rem] font-extrabold leading-tight tabular text-white">
           {formatBs(product.priceBs)}
         </p>
         <p className="flex items-center gap-1.5 text-[11px] tabular text-slate-400">

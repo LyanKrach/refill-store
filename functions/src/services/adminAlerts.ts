@@ -355,7 +355,7 @@ export async function checkCentralOneBalance(
  */
 export async function checkProviderBalance(
   remainingBalance: number | null,
-  providerName = 'Inefable',
+  providerName = 'Proveedor',
   orderCode?: string
 ): Promise<void> {
   const norm = providerName.trim().toLowerCase();

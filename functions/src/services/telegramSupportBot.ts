@@ -4,7 +4,7 @@
  *
  * Funcionalidades:
  *  1. Menú interactivo con Inline Keyboards (Consultar Orden, FAQs, Soporte Humano).
- *  2. Búsqueda y sincronización en tiempo real con proveedores (Inefable/FazerCards).
+ *  2. Búsqueda y sincronización en tiempo real con proveedores (Central One).
  *  3. Seguridad estricta por Chat ID:
  *     - Clientes: vista privada de órdenes y solicitud de reintento con rate-limit.
  *     - Administradores: ficha técnica completa y botones directos de acción (reintentar,
@@ -632,7 +632,7 @@ function renderAdminOrderView(order: Order): {
   const customerContact = order.user?.email || (order as { userEmail?: string; customerEmail?: string }).userEmail || order.contactPhone || (order as { userPhone?: string }).userPhone || 'N/A';
   const reference = order.payment?.reference || (order as { paymentDetails?: { reference?: string } }).paymentDetails?.reference || 'N/A';
   const paymentMethod = order.payment?.method || (order as { paymentDetails?: { method?: string } }).paymentDetails?.method || 'Pago Móvil';
-  const provider = order.provider || (order as { dispatchProvider?: string }).dispatchProvider || 'inefable';
+  const provider = order.provider || (order as { dispatchProvider?: string }).dispatchProvider || 'manual';
 
   // Resumen de llamadas al proveedor
   const calls = order.dispatch?.calls || (order as { dispatchCalls?: Array<{ packageId?: string | number; status?: string; providerOrderId?: string | number }> }).dispatchCalls || [];

@@ -14,15 +14,9 @@ import * as catalog from '../services/catalog';
 import * as modalsService from '../services/modals';
 import { getConfig, toPublicConfig } from '../services/settings';
 import { buildSupportUrl } from '../services/whatsapp';
-import {
-  assertStorefrontGame,
-  belongsToStorefront,
-  resolveStorefront,
-} from '../lib/storefront';
 import { PAGE_LIMIT } from '../lib/pagination';
 import { getCachedPublicCatalog } from '../lib/publicCatalogCache';
 import { geminiGlobalRateLimit, rateLimit } from '../middleware/rateLimit';
-import * as fazerCards from '../services/fazercards';
 import * as chatbotService from '../services/chatbot';
 import * as centralOne from '../services/centralOne';
 import * as steamGifter from '../services/steamGifter';
@@ -30,15 +24,13 @@ import {
   fetchEnrichedFreeFireProfile,
   type EnrichedFreeFireProfile,
 } from '../services/ffProfileEnricher';
-import { failedPrecondition, invalidArgument, notFound, providerError } from '../lib/errors';
-import { resolveFazerValidationCategory } from '../lib/validation';
+import { failedPrecondition, invalidArgument, notFound } from '../lib/errors';
 
 /**
- * Familias del catálogo .com. `game_key` queda vacía tras pasar a Central One
- * (no vende keys), pero se conserva: el conteo da 0 y la tienda oculta la
- * sección, mientras que quitarla rompería `?family=game_key` en enlaces viejos.
+ * Familias del catálogo de Refill Store. `game_key` se conserva por
+ * retrocompatibilidad con `?family=game_key` en enlaces anteriores.
  */
-const FAZER_FAMILIES = ['topup', 'gift_card', 'game_key', 'streaming', 'ia'] as const;
+const CATALOG_FAMILIES = ['topup', 'gift_card', 'game_key', 'streaming', 'ia'] as const;
 const HOME_CATEGORIES_PER_FAMILY = 8;
 
 export const publicRouter = Router();
@@ -81,7 +73,7 @@ publicRouter.post(
   geminiGlobalRateLimit,
   asyncHandler(async (req, res) => {
     const { messages } = parseBody(req, chatbotAnswerSchema);
-    const answer = await chatbotService.answerSupportQuestion(messages, resolveStorefront(req));
+    const answer = await chatbotService.answerSupportQuestion(messages);
     ok(res, answer);
   })
 );
@@ -103,34 +95,26 @@ publicRouter.get(
 );
 
 /**
- * Catálogo de portada.
- * Inefable tiene sólo dos juegos, así que incluye sus paquetes activos para
- * compatibilidad con clientes antiguos. La tienda .com (catálogo sincronizado
- * de Central One, y de FazerCards mientras conviva) devuelve sólo 8 categorías
- * por familia y sus totales; el listado completo se consulta por familia y las
- * ofertas sólo al abrir una categoría.
- *
- * Totales: el conteo del catálogo sincronizado sólo incluye
- * `provider in ['fazercards','centralone']`; los juegos de Inefable que se
- * añaden a mano (Free Fire y los manuales) se suman aparte, una vez cada uno.
+ * Catálogo de portada de Refill Store.
+ * Ignora silenciosamente cualquier parámetro `?storefront=...` o header legacy
+ * enviado por clientes anteriores (`refill-app 1.6.1+32`).
  */
 publicRouter.get(
   '/catalog',
   asyncHandler(async (req, res) => {
-    const storefront = resolveStorefront(req);
     const familyQuery = z.object({
-      family: z.enum(FAZER_FAMILIES).optional(),
+      family: z.enum(CATALOG_FAMILIES).optional(),
       search: z.string().trim().min(2).max(60).optional(),
       cursor: z.string().max(400).optional(),
       limit: z.coerce.number().int().min(PAGE_LIMIT.min).max(PAGE_LIMIT.max).default(30),
     });
     const { family, search, cursor, limit } = parseQuery(req, familyQuery);
-    const cacheKey = `catalog-base:${storefront}:${family ?? ''}:${search ?? ''}:${cursor ?? ''}:${limit}`;
+    const cacheKey = `catalog-base:${family ?? ''}:${search ?? ''}:${cursor ?? ''}:${limit}`;
 
-    if (storefront === 'fazercards') {
+    {
       // Caché base de 45s: sólo lecturas de Firestore; nunca incluye el stock vivo de 15s.
       const results = await getCachedPublicCatalog(cacheKey, async () => {
-        const families = family ? [family] : [...FAZER_FAMILIES];
+        const families = family ? [family] : [...CATALOG_FAMILIES];
         return Promise.all(
           families.map(async (currentFamily) => {
             const isManualOnlyFamily = currentFamily === 'streaming' || currentFamily === 'ia';
@@ -152,20 +136,24 @@ publicRouter.get(
               : await Promise.all([
                   family
                     ? search
-                      ? catalog.searchStorefrontGamesByFamily(currentFamily, search, { cursor, limit })
-                      : catalog.pageStorefrontGamesByFamily(currentFamily, { cursor, limit })
-                    : catalog.listStorefrontHomeGamesByFamily(currentFamily, HOME_CATEGORIES_PER_FAMILY).then((items) => ({
+                      ? catalog.searchCatalogGamesByFamily(currentFamily, search, { cursor, limit })
+                      : catalog.pageCatalogGamesByFamily(currentFamily, { cursor, limit })
+                    : catalog.listCatalogHomeGamesByFamily(currentFamily, HOME_CATEGORIES_PER_FAMILY).then((items) => ({
                         items,
                         nextCursor: null,
                         total: undefined,
                       })),
-                  family ? Promise.resolve(undefined) : catalog.countStorefrontGamesByFamily(currentFamily),
+                  family ? Promise.resolve(undefined) : catalog.countCatalogGamesByFamily(currentFamily),
                 ]);
             let extraCount = 0;
-            if (currentFamily === 'topup' && !cursor) {
+            if (!isManualOnlyFamily && !cursor) {
               const term = search?.toLowerCase();
               const known = new Set(page.items.map((item) => item.id));
-              const extras = (await catalog.listManualInefableGames()).filter(
+              const manualPool =
+                currentFamily === 'topup'
+                  ? await catalog.listManualTopupGames()
+                  : await catalog.listManualGamesByFamily(currentFamily);
+              const extras = manualPool.filter(
                 (game) => !known.has(game.id) && (!term || game.name.toLowerCase().includes(term))
               );
               page.items.push(...extras);
@@ -255,34 +243,6 @@ publicRouter.get(
       });
       return;
     }
-
-    const { gameList, rawProducts } = await getCachedPublicCatalog(cacheKey, async () => {
-      const gamesVisible = (await catalog.listGames({ onlyActive: true })).filter((game) =>
-        belongsToStorefront(game, storefront)
-      );
-      const productsRaw = (
-        await Promise.all(
-          gamesVisible.map((game) => catalog.listProducts({ gameId: game.id }))
-        )
-      ).flat();
-      return { gameList: gamesVisible, rawProducts: productsRaw };
-    });
-
-    const [config, productList] = await Promise.all([
-      getConfig(),
-      filterAvailableProducts(rawProducts),
-    ]);
-    const gamesWithProducts = new Set(productList.map((product) => product.gameId));
-    const visibleGames = gameList.filter((game) => gamesWithProducts.has(game.id));
-
-    ok(res, {
-      rate: config.rate.value,
-      games: visibleGames.map(catalog.toPublicGame),
-      products: productList.map((product) =>
-        catalog.toPublicProduct(product, config.rate.value, config.pricing.roundToBs)
-      ),
-      familyCounts: {},
-    });
   })
 );
 
@@ -385,14 +345,12 @@ publicRouter.get(
   '/products/:productId',
   asyncHandler(async (req, res) => {
     const { productId } = parseParams(req, z.object({ productId: z.string().min(1) }));
-    const storefront = resolveStorefront(req);
-    const cacheKey = `product-base:${storefront}:${productId}`;
+    const cacheKey = `product-base:${productId}`;
 
     // Sólo cachea la lectura base de Firestore (45s); la disponibilidad en vivo (15s) se evalúa siempre.
     const { product, game } = await getCachedPublicCatalog(cacheKey, async () => {
       const loadedProduct = await catalog.getProduct(productId);
       const loadedGame = await catalog.getGame(loadedProduct.gameId);
-      assertStorefrontGame(req, loadedGame);
       return { product: loadedProduct, game: loadedGame };
     });
 
@@ -436,8 +394,7 @@ publicRouter.get(
   '/games/:gameId',
   asyncHandler(async (req, res) => {
     const { gameId } = parseParams(req, z.object({ gameId: z.string().min(1) }));
-    const storefront = resolveStorefront(req);
-    const cacheKey = `game-base:${storefront}:${gameId}`;
+    const cacheKey = `game-base:${gameId}`;
 
     // Sólo cachea la lectura base de Firestore (45s); el filtrado por stock vivo (15s) corre siempre.
     const { game, rawProducts } = await getCachedPublicCatalog(cacheKey, async () => {
@@ -445,7 +402,6 @@ publicRouter.get(
         catalog.getGame(gameId),
         catalog.listProducts({ gameId }),
       ]);
-      assertStorefrontGame(req, loadedGame);
       return { game: loadedGame, rawProducts: loadedProducts };
     });
 
@@ -822,51 +778,17 @@ publicRouter.post(
         });
       }
 
-      const normalized = centralOne.normalizeGameSlug(gameId);
-      const isFazerSupported =
-        normalized &&
-        ['free-fire', 'pubg-mobile', 'mobile-legends'].includes(normalized);
-
-      if (!fazerCards.isFazerCardsConfigured() || !isFazerSupported) {
-        return ok(res, {
-          valid: true,
-          playerName: null,
-          region: null,
-          status: 'unverified',
-          message: cOneResult.message,
-          ...profileField,
-        });
-      }
+      return ok(res, {
+        valid: true,
+        playerName: null,
+        region: null,
+        status: 'unverified',
+        message: cOneResult.message,
+        ...profileField,
+      });
     }
 
-    const categoryInfo = resolveFazerValidationCategory(game ?? { id: gameId });
-
-    if (!categoryInfo || !fazerCards.isFazerCardsConfigured()) {
-      throw invalidArgument('Esta categoría no soporta validación de ID.');
-    }
-
-    const needsZone = categoryInfo.requiredFields.includes('zone_id');
-    if (needsZone && !zoneId) {
-      throw invalidArgument('Debes ingresar tu Zone ID para verificar.');
-    }
-
-    const fieldsToValidate: Record<string, string> = { player_id: playerId };
-    if (needsZone) {
-      fieldsToValidate.zone_id = zoneId;
-    }
-
-    let result: fazerCards.FazerPlayerValidation;
-    try {
-      result = await fazerCards.validatePlayerId(categoryInfo.categoryId, fieldsToValidate);
-    } catch (error) {
-      if (error && typeof error === 'object' && (error as any).status === 400) {
-        throw invalidArgument((error as Error).message || 'Esta categoría no soporta validación de ID.');
-      }
-      const message = error instanceof Error ? error.message : 'No se pudo verificar el ID con FazerCards.';
-      throw providerError(message);
-    }
-
-    return ok(res, isFreeFire ? { ...result, profile: enrichedProfile } : result);
+    throw invalidArgument('Esta categoría no soporta validación de ID.');
   })
 );
 

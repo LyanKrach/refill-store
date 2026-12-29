@@ -13,20 +13,20 @@
  *    apaga con `adminDisabled` y fija precio con `priceLocked`; la sync nunca
  *    pisa esas decisiones (sólo sube el precio si el costo lo supera, para no
  *    vender a pérdida).
- *  - **Inefable no se toca.** Sólo se escriben docs `co-*` con
+ *  - **Juegos base no se tocan.** Sólo se escriben docs `co-*` con
  *    `provider: 'centralone'`. Los productos de Central One sembrados dentro de
  *    `free-fire`/`blood-strike` no empiezan por `co-` y quedan fuera de todo.
  *    Lo único que se añade a `free-fire`/`freefire-id` son productos NUEVOS
  *    (extras de Free Fire), nunca se modifican los existentes ni su juego.
  *  - **Retirados sólo con sync completa.** Si el catálogo llega raro (freno de
- *    seguridad) o se acaba el tiempo, nada se marca `providerRemoved`, no se
- *    retira FazerCards y no se crean extras.
+ *    seguridad) o se acaba el tiempo, nada se marca `providerRemoved` y no se
+ *    crean extras.
  *  - **Diff-only.** Se lee lo existente con `getAll` en lotes y sólo se
  *    escribe lo que cambió: una sync sin cambios no gasta escrituras.
  *  - Corre dentro del trigger `runCentralOneSync` (540 s): el presupuesto de
  *    480 s deja margen para cerrar el doc `providerSync/{id}`.
  */
-import { FieldPath, FieldValue, Timestamp, type DocumentReference } from 'firebase-admin/firestore';
+import { FieldValue, Timestamp, type DocumentReference } from 'firebase-admin/firestore';
 import {
   db,
   games,
@@ -84,14 +84,12 @@ const SANITY_MIN_ACTIVE_GAMES = 20;
 
 const FIELD_HELP = 'Revisa este dato antes de pagar: una entrega al identificador equivocado no se puede recuperar.';
 
-/** Juegos de Inefable que reciben los extras de Free Fire (sólo productos nuevos). */
-const INEFABLE_FREE_FIRE_GAME_IDS = ['free-fire', 'freefire-id'] as const;
-const INEFABLE_FREE_FIRE_ID = 'free-fire';
-const INEFABLE_FREE_FIRE_ID_NEW = 'freefire-id';
+/** Juegos base que reciben los extras de Free Fire (sólo productos nuevos). */
+const BASE_FREE_FIRE_GAME_IDS = ['free-fire', 'freefire-id'] as const;
+const PRIMARY_FREE_FIRE_ID = 'free-fire';
+const ALT_FREE_FIRE_ID = 'freefire-id';
 /** Combo sembrado «Subida de Nivel Completo (6 al 30)» del juego `free-fire`. */
 const FREE_FIRE_LEVEL_COMBO_ID = 'ff-co-nivel-completo';
-/** Juego de FazerCards cuya presentación hereda el Free Fire de Central One. */
-const FAZER_FREE_FIRE_GAME_ID = 'fz-topup-free-fire-latam';
 
 const FREE_FIRE_NAME = /free\s*fire/i;
 
@@ -108,11 +106,8 @@ const FAMILY_META: Record<CoFamily, { label: string; icon: string; accent: strin
 };
 
 // ---------------------------------------------------------------------------
-// Filtro regional (copia de `visibleInLatam` de fazerCatalogSync.ts)
+// Filtro regional LATAM
 // ---------------------------------------------------------------------------
-
-// Se copia en lugar de importarse porque allá no se exporta y ese módulo queda
-// congelado (FazerCards ya no sincroniza). Si cambia la regla, cambiar ambas.
 const LATAM = new Set([
   'LATAM', 'GLOBAL', 'WORLD', 'WORLDWIDE', 'VE', 'CO', 'MX', 'AR', 'BR', 'CL', 'PE', 'EC', 'BO',
   'PY', 'UY', 'CR', 'PA', 'DO', 'GT', 'HN', 'SV', 'NI', 'PR', 'CU', 'AMERICAS',
@@ -1420,7 +1415,7 @@ export function centralOneSanityCheck(input: {
 }
 
 // ---------------------------------------------------------------------------
-// Presentación heredada de FazerCards
+// Presentación inicial para juegos nuevos de Central One
 // ---------------------------------------------------------------------------
 
 export interface GamePresentation {
@@ -1432,9 +1427,8 @@ export interface GamePresentation {
 }
 
 /**
- * Imágenes y colores para un juego NUEVO de Central One (no trae imágenes):
- * se copian del juego `fz-*` del mismo nombre, prefiriendo misma familia y
- * región y uno con logo. El Free Fire LATAM hereda de `fz-topup-free-fire-latam`.
+ * Imágenes y colores conocidos para un juego NUEVO de Central One (la API no
+ * incluye imágenes).
  */
 const KNOWN_GAME_IMAGES: Record<string, Partial<GamePresentation>> = {
   'battlefield 2042': { logoUrl: '/games/battlefield-2042.jpg', coverUrl: '/games/battlefield-2042.jpg', accentColor: '#10b981', accentColorSecondary: '#047857' },
@@ -1455,44 +1449,17 @@ const KNOWN_GAME_IMAGES: Record<string, Partial<GamePresentation>> = {
   'tomb busters': { logoUrl: '/games/tomb-busters.jpg', coverUrl: '/games/tomb-busters.jpg', accentColor: '#6366f1', accentColorSecondary: '#4338ca' },
 };
 
-export function pickFazerPresentation(
-  plan: Pick<CentralOneGamePlan, 'family' | 'familyName' | 'region' | 'isFreeFireLatam'>,
-  fazerGames: ReadonlyMap<string, Partial<Game>>
+export function pickKnownGamePresentation(
+  plan: Pick<CentralOneGamePlan, 'family' | 'familyName' | 'region' | 'isFreeFireLatam'>
 ): Partial<GamePresentation> | null {
-  let source: Partial<Game> | undefined;
-  if (plan.isFreeFireLatam) source = fazerGames.get(FAZER_FREE_FIRE_GAME_ID);
-  if (!source) {
-    const target = normalizeGameBaseName(plan.familyName);
-    if (!target) return null;
-    const candidates = Array.from(fazerGames.values()).filter(
-      (game) => normalizeGameBaseName(String(game.name ?? '')) === target
-    );
-    if (candidates.length > 0) {
-      const score = (game: Partial<Game>) =>
-        (game.providerFamily === plan.family ? 4 : 0) +
-        (String(game.region ?? '').trim().toUpperCase() === plan.region ? 2 : 0) +
-        (game.logoUrl ? 1 : 0);
-      source = candidates.sort((a, b) => score(b) - score(a))[0];
+  const target = normalizeGameBaseName(plan.familyName);
+  if (!target) return null;
+  for (const [key, known] of Object.entries(KNOWN_GAME_IMAGES)) {
+    if (target.includes(key) || key.includes(target)) {
+      return { ...known };
     }
   }
-
-  const out: Partial<GamePresentation> = {};
-  if (source?.logoUrl) out.logoUrl = source.logoUrl;
-  if (source?.coverUrl) out.coverUrl = source.coverUrl;
-  if (source?.accentColor) out.accentColor = source.accentColor;
-  if (source?.accentColorSecondary) out.accentColorSecondary = source.accentColorSecondary;
-  if (source?.currencyIconUrl) out.currencyIconUrl = source.currencyIconUrl;
-
-  if (!out.logoUrl && !out.coverUrl) {
-    const target = normalizeGameBaseName(plan.familyName);
-    for (const [key, known] of Object.entries(KNOWN_GAME_IMAGES)) {
-      if (target.includes(key) || key.includes(target)) {
-        return { ...out, ...known };
-      }
-    }
-  }
-
-  return Object.keys(out).length > 0 ? out : null;
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1506,7 +1473,7 @@ export interface FreeFireExtrasInput {
   /** Familia Free Fire LATAM de Central One; `null` = no hay y no se hace nada. */
   freeFire: Pick<CentralOneGamePlan, 'id' | 'targetFields' | 'offers'> | null;
   /** Productos actuales de `free-fire` y `freefire-id` (`null` = el juego no existe). */
-  inefableProducts: Record<string, ExistingProduct[] | null>;
+  baseFreeFireProducts: Record<string, ExistingProduct[] | null>;
   /** Ids de productos que ya existen fuera de esas listas (p. ej. el combo del juego CO). */
   existingIds: ReadonlySet<string>;
   /** Marcador `privateConfig/centralOne.extras`: lo que ya se creó una vez. */
@@ -1560,7 +1527,7 @@ function cloneProduct(
   return {
     ...rest,
     gameId,
-    sku: `${source.sku ?? 'FF-CO'}-${gameId === INEFABLE_FREE_FIRE_ID_NEW ? 'ID' : 'CO'}`.slice(0, 40),
+    sku: `${source.sku ?? 'FF-CO'}-${gameId === ALT_FREE_FIRE_ID ? 'ID' : 'CO'}`.slice(0, 40),
     provider: 'centralone',
     calls,
     centralOneExtra: true,
@@ -1602,8 +1569,8 @@ export function planFreeFireExtras(input: FreeFireExtrasInput): FreeFireExtrasPl
 
   // packageIds ya cubiertos por juego (existentes + planificados en esta pasada).
   const covered = new Map<string, Set<string>>();
-  for (const gameId of INEFABLE_FREE_FIRE_GAME_IDS) {
-    const list = input.inefableProducts[gameId];
+  for (const gameId of BASE_FREE_FIRE_GAME_IDS) {
+    const list = input.baseFreeFireProducts[gameId];
     const set = new Set<string>();
     for (const product of list ?? []) {
       for (const packageId of packageIdsOf(product)) set.add(packageId);
@@ -1612,23 +1579,23 @@ export function planFreeFireExtras(input: FreeFireExtrasInput): FreeFireExtrasPl
     covered.set(gameId, set);
   }
   const existsInGame = (gameId: string, id: string) =>
-    (input.inefableProducts[gameId] ?? []).some((product) => product.id === id);
+    (input.baseFreeFireProducts[gameId] ?? []).some((product) => product.id === id);
   // Lo que el marcador dice que ya se creó una vez también cubre su
   // `packageId`, aunque el admin haya borrado el doc: si no, b) y d) se
   // relevan y uno recrea con otro id lo que el admin quitó del otro. El
   // marcador sólo guarda ids, así que el `packageId` se deduce de cómo se
   // nombra cada extra (`--co-${slug(product_id)}` en b, `--${idOriginal}` en d).
-  const freeFireSources = (input.inefableProducts[INEFABLE_FREE_FIRE_ID] ?? []).filter(
+  const freeFireSources = (input.baseFreeFireProducts[PRIMARY_FREE_FIRE_ID] ?? []).filter(
     (product) =>
       (product.id.startsWith('ff-co-nivel-') && product.id !== FREE_FIRE_LEVEL_COMBO_ID) ||
       product.id === 'ff-m-pase-booyah'
   );
   const catalogExtraId = (gameId: string, packageId: string) => `${gameId}--co-${slugify(packageId) || 'x'}`;
   {
-    const idSet = covered.get(INEFABLE_FREE_FIRE_ID_NEW);
+    const idSet = covered.get(ALT_FREE_FIRE_ID);
     if (idSet) {
       for (const source of freeFireSources) {
-        if (!input.marker.has(`${INEFABLE_FREE_FIRE_ID_NEW}--${source.id}`)) continue;
+        if (!input.marker.has(`${ALT_FREE_FIRE_ID}--${source.id}`)) continue;
         for (const packageId of packageIdsOf(source)) idSet.add(packageId);
       }
     }
@@ -1636,8 +1603,8 @@ export function planFreeFireExtras(input: FreeFireExtrasInput): FreeFireExtrasPl
 
   // --- b) Ofertas de Central One ---
   const extras = ff.offers.filter((offer) => offer.kind === 'level_up' || offer.kind === 'special');
-  for (const gameId of INEFABLE_FREE_FIRE_GAME_IDS) {
-    if (input.inefableProducts[gameId] === null) {
+  for (const gameId of BASE_FREE_FIRE_GAME_IDS) {
+    if (input.baseFreeFireProducts[gameId] === null) {
       notes.push(`El juego ${gameId} no existe: no se le añadieron extras.`);
       continue;
     }
@@ -1714,7 +1681,7 @@ export function planFreeFireExtras(input: FreeFireExtrasInput): FreeFireExtrasPl
   }
 
   // --- c) Combo «Subida de Nivel Completo (6 al 30)» ---
-  const combo = (input.inefableProducts[INEFABLE_FREE_FIRE_ID] ?? []).find(
+  const combo = (input.baseFreeFireProducts[PRIMARY_FREE_FIRE_ID] ?? []).find(
     (product) => product.id === FREE_FIRE_LEVEL_COMBO_ID
   );
   if (combo) {
@@ -1724,13 +1691,13 @@ export function planFreeFireExtras(input: FreeFireExtrasInput): FreeFireExtrasPl
       provider: 'centralone' as const,
     }));
     const comboFields = { kind: 'level_up', sortOrder: combo.sortOrder ?? 200 };
-    const idTarget = `${INEFABLE_FREE_FIRE_ID_NEW}--co-nivel-completo`;
-    if (input.inefableProducts[INEFABLE_FREE_FIRE_ID_NEW] && !blocked(idTarget) && !existsInGame(INEFABLE_FREE_FIRE_ID_NEW, idTarget)) {
+    const idTarget = `${ALT_FREE_FIRE_ID}--co-nivel-completo`;
+    if (input.baseFreeFireProducts[ALT_FREE_FIRE_ID] && !blocked(idTarget) && !existsInGame(ALT_FREE_FIRE_ID, idTarget)) {
       creates.push({
         id: idTarget,
-        gameId: INEFABLE_FREE_FIRE_ID_NEW,
+        gameId: ALT_FREE_FIRE_ID,
         source: 'combo',
-        data: cloneProduct(combo, INEFABLE_FREE_FIRE_ID_NEW, ts, baseCalls, comboFields),
+        data: cloneProduct(combo, ALT_FREE_FIRE_ID, ts, baseCalls, comboFields),
       });
     }
     const coTarget = `${ff.id}--nivel-completo`;
@@ -1754,18 +1721,18 @@ export function planFreeFireExtras(input: FreeFireExtrasInput): FreeFireExtrasPl
   }
 
   // --- d) Clones de los productos de Central One sembrados en free-fire ---
-  if (input.inefableProducts[INEFABLE_FREE_FIRE_ID_NEW]) {
-    const set = covered.get(INEFABLE_FREE_FIRE_ID_NEW)!;
+  if (input.baseFreeFireProducts[ALT_FREE_FIRE_ID]) {
+    const set = covered.get(ALT_FREE_FIRE_ID)!;
     for (const source of freeFireSources) {
-      const target = `${INEFABLE_FREE_FIRE_ID_NEW}--${source.id}`;
+      const target = `${ALT_FREE_FIRE_ID}--${source.id}`;
       const packageIds = packageIdsOf(source);
       if (packageIds.length === 0 || packageIds.some((packageId) => set.has(packageId))) continue;
       // Un extra de b) con el mismo `packageId` que se creó y el admin borró
       // (aunque la oferta ya no esté en el catálogo): se respeta.
-      if (packageIds.some((packageId) => input.marker.has(catalogExtraId(INEFABLE_FREE_FIRE_ID_NEW, packageId)))) {
+      if (packageIds.some((packageId) => input.marker.has(catalogExtraId(ALT_FREE_FIRE_ID, packageId)))) {
         continue;
       }
-      if (blocked(target) || existsInGame(INEFABLE_FREE_FIRE_ID_NEW, target)) continue;
+      if (blocked(target) || existsInGame(ALT_FREE_FIRE_ID, target)) continue;
       for (const packageId of packageIds) set.add(packageId);
       // El doc vivo de `ff-m-pase-booyah` perdió `provider` en su call: la
       // copia lo lleva explícito para no caer al proveedor por defecto.
@@ -1776,9 +1743,9 @@ export function planFreeFireExtras(input: FreeFireExtrasInput): FreeFireExtrasPl
       }));
       creates.push({
         id: target,
-        gameId: INEFABLE_FREE_FIRE_ID_NEW,
+        gameId: ALT_FREE_FIRE_ID,
         source: 'clone',
-        data: cloneProduct(source, INEFABLE_FREE_FIRE_ID_NEW, ts, calls),
+        data: cloneProduct(source, ALT_FREE_FIRE_ID, ts, calls),
       });
     }
   }
@@ -1792,17 +1759,17 @@ export function planFreeFireExtras(input: FreeFireExtrasInput): FreeFireExtrasPl
  *
  * Los extras no se resincronizan (D10: sin `providerSyncedAt`, ni la sync ni
  * el webhook los tocan), así que una subida de costo los dejaría vendiéndose a
- * pérdida en silencio. No se corrige el precio (el juego es de Inefable y el
+ * pérdida en silencio. No se corrige el precio (el juego base lo controla el admin).
  * doc es del admin): se avisa.
  */
 export function findExtrasAtLoss(
-  inefableProducts: Record<string, ExistingProduct[] | null>,
+  baseFreeFireProducts: Record<string, ExistingProduct[] | null>,
   offers: Array<Pick<CentralOneOffer, 'productId' | 'costUsd'>>
 ): string[] {
   const costOf = new Map(offers.map((offer) => [offer.productId, offer.costUsd]));
   const out: string[] = [];
-  for (const gameId of INEFABLE_FREE_FIRE_GAME_IDS) {
-    for (const product of inefableProducts[gameId] ?? []) {
+  for (const gameId of BASE_FREE_FIRE_GAME_IDS) {
+    for (const product of baseFreeFireProducts[gameId] ?? []) {
       if (product.centralOneExtra !== true || product.active === false) continue;
       const packageIds = packageIdsOf(product);
       if (packageIds.length === 0 || !packageIds.every((packageId) => costOf.has(packageId))) continue;
@@ -2034,7 +2001,7 @@ export function isBloodStrikeProfitFloorGameId(gameId: string | null | undefined
 /** `true` si el `gameId` corresponde a Free Fire LATAM de Central One o clones `free-fire`/`freefire-id`. */
 export function isFreeFireDiamondFloorGameId(gameId: string | null | undefined): boolean {
   if (typeof gameId !== 'string' || !gameId) return false;
-  if (gameId === INEFABLE_FREE_FIRE_ID || gameId === INEFABLE_FREE_FIRE_ID_NEW) return true;
+  if (gameId === PRIMARY_FREE_FIRE_ID || gameId === ALT_FREE_FIRE_ID) return true;
   const id = gameId.toLowerCase();
   return id.startsWith('co-topup-') && /free[-_\s]*fire/.test(id) && id.endsWith('-latam');
 }
@@ -2434,8 +2401,8 @@ export function planCentralOneCombos(input: CentralOneComboPlanInput): {
   const isFreeFire =
     !isBloodStrike &&
     (FREE_FIRE_NAME.test(input.plan.familyName) ||
-      input.targetGameId === INEFABLE_FREE_FIRE_ID ||
-      input.targetGameId === INEFABLE_FREE_FIRE_ID_NEW ||
+      input.targetGameId === PRIMARY_FREE_FIRE_ID ||
+      input.targetGameId === ALT_FREE_FIRE_ID ||
       input.targetGameId.includes('free-fire'));
   const targetFields = isBloodStrike
     ? (input.plan.targetFields.length > 0 ? input.plan.targetFields : ['game_user_id'])
@@ -2788,7 +2755,7 @@ async function readDocs(refs: DocumentReference[]): Promise<Map<string, DocData>
   return out;
 }
 
-async function readGamesByProvider(provider: 'centralone' | 'fazercards'): Promise<Map<string, DocData>> {
+async function readGamesByProvider(provider: 'centralone'): Promise<Map<string, DocData>> {
   const snap = await games().where('provider', '==', provider).get();
   return new Map(snap.docs.map((doc) => [doc.id, doc.data() as DocData]));
 }
@@ -2830,7 +2797,6 @@ function emptySummary(startedAt: Date): CentralOneSyncSummary {
     productsUpdated: 0,
     gamesRemoved: 0,
     productsRemoved: 0,
-    fazerRetired: null,
     extrasCreated: [],
     freeFireLatamGameId: null,
     errors: [],
@@ -2873,7 +2839,7 @@ export function newCentralOneGameDoc(
     coverUrl: presentation?.coverUrl ?? presentation?.logoUrl ?? '',
     accentColor: presentation?.accentColor ?? meta.accent,
     accentColorSecondary: presentation?.accentColorSecondary ?? meta.accentSecondary,
-    // El Free Fire de Central One convive con los dos de Inefable: nace
+    // El Free Fire de Central One convive con los dos juegos base: nace
     // apagado y el cliente lo enciende cuando decida. Tampoco nace visible un
     // juego si todas sus ofertas llegaron agotadas.
     active: !plan.isFreeFireLatam && hasOffers,
@@ -2908,11 +2874,10 @@ function upsertGame(
   ctx: SyncContext,
   plan: CentralOneGamePlan,
   existingGame: DocData | undefined,
-  existingProducts: Map<string, DocData>,
-  fazerGames: Map<string, Partial<Game>>
+  existingProducts: Map<string, DocData>
 ): void {
   const ts = ctx.timestamp;
-  const presentation = existingGame ? null : pickFazerPresentation(plan, fazerGames);
+  const presentation = existingGame ? null : pickKnownGamePresentation(plan);
   const gameImage = existingGame
     ? String(existingGame.coverUrl || existingGame.logoUrl || '')
     : presentation?.coverUrl || presentation?.logoUrl || '';
@@ -3225,54 +3190,6 @@ async function markRemoved(
 }
 
 // ---------------------------------------------------------------------------
-// Retiro de FazerCards (D9, una sola vez)
-// ---------------------------------------------------------------------------
-
-/**
- * Apaga todo lo de FazerCards (`fz-*`, salvo juegos `manual`) la primera vez
- * que Central One sincroniza completo. No borra nada: las órdenes viejas y el
- * espejo de WhatsApp los citan, y el despacho/consulta de FazerCards sigue
- * vivo para esas órdenes.
- */
-async function retireFazerCards(
-  ctx: SyncContext,
-  fazerGames: Map<string, DocData>
-): Promise<{ games: number; products: number }> {
-  const retired = new Set<string>();
-  for (const [id, game] of fazerGames) {
-    if (!id.startsWith('fz-') || game.manual === true) continue;
-    retired.add(id);
-    if (game.active === false && game.providerRemoved === true && game.hiddenReason === 'provider_migrated') continue;
-    ctx.writer.set(games().doc(id), {
-      active: false,
-      providerRemoved: true,
-      hiddenReason: 'provider_migrated',
-      updatedAt: ctx.timestamp,
-    });
-    await ctx.writer.maybeFlush();
-  }
-
-  // Los productos de FazerCards no llevan `provider`: se recorren por prefijo
-  // de id (`fz-…`), que es el del juego.
-  const snap = await products()
-    .where(FieldPath.documentId(), '>=', 'fz-')
-    .where(FieldPath.documentId(), '<', 'fz.')
-    .select('gameId', 'active', 'providerRemoved')
-    .get();
-  let productCount = 0;
-  for (const doc of snap.docs) {
-    const data = doc.data();
-    if (!retired.has(String(data.gameId ?? ''))) continue;
-    productCount += 1;
-    if (data.active === false && data.providerRemoved === true) continue;
-    ctx.writer.set(products().doc(doc.id), { active: false, providerRemoved: true, updatedAt: ctx.timestamp });
-    await ctx.writer.maybeFlush();
-  }
-  await ctx.writer.flush();
-  return { games: retired.size, products: productCount };
-}
-
-// ---------------------------------------------------------------------------
 // Extras de Free Fire (D10, escritura)
 // ---------------------------------------------------------------------------
 
@@ -3286,17 +3203,17 @@ async function createFreeFireExtras(
     ctx.summary.errors.push('Central One no trae Free Fire LATAM: no se crearon extras de Free Fire.');
     return;
   }
-  const inefableProducts: Record<string, ExistingProduct[] | null> = {};
-  for (const gameId of INEFABLE_FREE_FIRE_GAME_IDS) {
+  const baseFreeFireProducts: Record<string, ExistingProduct[] | null> = {};
+  for (const gameId of BASE_FREE_FIRE_GAME_IDS) {
     const [gameSnap, productSnap] = await Promise.all([
       games().doc(gameId).get(),
       products().where('gameId', '==', gameId).get(),
     ]);
-    inefableProducts[gameId] = gameSnap.exists
+    baseFreeFireProducts[gameId] = gameSnap.exists
       ? productSnap.docs.map((doc) => ({ ...(doc.data() as Partial<Product>), id: doc.id }))
       : null;
   }
-  const atLoss = findExtrasAtLoss(inefableProducts, freeFire.offers);
+  const atLoss = findExtrasAtLoss(baseFreeFireProducts, freeFire.offers);
   ctx.summary.extrasAtLoss = atLoss;
   // Un aviso por extra que ENTRA en pérdida, no uno por hora mientras siga así.
   const newlyAtLoss = atLoss.filter((id) => !previousAtLoss.includes(id));
@@ -3310,7 +3227,7 @@ async function createFreeFireExtras(
         body: [
           `Central One subió el costo de ${newlyAtLoss.length} producto(s) extra de Free Fire por encima de su precio:`,
           newlyAtLoss.join(', '),
-          'La sincronización no cambia los precios de los juegos de Inefable: súbelos o apágalos desde Productos.',
+          'La sincronización no cambia los precios de los juegos base: súbelos o apágalos desde Productos.',
         ].join('\n'),
         link: '/admin/productos',
         data: { ids: newlyAtLoss },
@@ -3324,7 +3241,7 @@ async function createFreeFireExtras(
 
   const plan = planFreeFireExtras({
     freeFire,
-    inefableProducts,
+    baseFreeFireProducts,
     existingIds,
     marker,
     pricing: { marginPercent: ctx.marginPercent, roundToUsd: ctx.roundToUsd },
@@ -3485,11 +3402,7 @@ export async function runCentralOneSync(opts: {
       log.warn('No se pudo leer la cobertura de validación de Central One; se sincroniza sin ella');
     }
 
-    const [coGames, fazerGamesRaw] = await Promise.all([
-      readGamesByProvider('centralone'),
-      readGamesByProvider('fazercards'),
-    ]);
-    const fazerGames = fazerGamesRaw as Map<string, Partial<Game>>;
+    const coGames = await readGamesByProvider('centralone');
 
     const mapping = mapCentralOneCatalog(catalog.items, coverageIds, {
       games: coGames as Map<string, Partial<Game>>,
@@ -3606,7 +3519,7 @@ export async function runCentralOneSync(opts: {
         summary.skipped.empty_new_game = (summary.skipped.empty_new_game ?? 0) + 1;
         continue;
       }
-      upsertGame(ctx, plan, coGames.get(plan.id), existingProducts, fazerGames);
+      upsertGame(ctx, plan, coGames.get(plan.id), existingProducts);
 
       // Sincronización de Combos para Central One (Blood Strike y Free Fire LATAM)
       const isBS = /blood\s*strike/i.test(plan.familyName);
@@ -3717,7 +3630,7 @@ export async function runCentralOneSync(opts: {
     await ctx.writer.flush();
 
     if (timedOut) {
-      summary.errors.push('Se agotó el tiempo de la sync: no se marcaron retirados ni se retiró FazerCards.');
+      summary.errors.push('Se agotó el tiempo de la sync: no se marcaron retirados.');
       return await finish(opts, summary, previousState, mappingRan);
     }
     summary.completed = true;
@@ -3725,20 +3638,6 @@ export async function runCentralOneSync(opts: {
 
     // --- Desaparecidos ---
     await markRemoved(ctx, coGames, existingProducts, seenGames, seenProducts, protectedGames, verdict.skipRemoval);
-
-    // --- Retiro de FazerCards (una sola vez, con ambas familias mapeadas) ---
-    const bothFamilies = mapping.gamesByFamily.topup > 0 && mapping.gamesByFamily.gift_card > 0;
-    if (!previousState.fazerRetiredAt && bothFamilies) {
-      const counts = await retireFazerCards(ctx, fazerGamesRaw);
-      await privateCentralOneConfigDoc().set(
-        { fazerRetiredAt: ctx.timestamp, fazerRetired: counts },
-        { merge: true }
-      );
-      summary.fazerRetired = counts;
-      log.info('FazerCards retirado de la tienda', counts);
-    } else if (!previousState.fazerRetiredAt) {
-      summary.errors.push('FazerCards no se retiró: falta una de las familias (recargas o gift cards) en Central One.');
-    }
 
     // --- Extras de Free Fire ---
     const marker = new Set(Object.keys((previousState.extras as Record<string, unknown> | undefined) ?? {}));
@@ -3822,7 +3721,6 @@ async function finish(
     productsUpdated: summary.productsUpdated,
     gamesRemoved: summary.gamesRemoved,
     productsRemoved: summary.productsRemoved,
-    fazerRetired: summary.fazerRetired,
     extrasCreated: summary.extrasCreated.length,
   });
   return summary;

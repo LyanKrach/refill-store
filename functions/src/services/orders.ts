@@ -4,7 +4,7 @@
  * Flujo del documento técnico:
  *   crear orden → mostrar datos de Pago Móvil y monto exacto en Bs →
  *   el cliente paga y envía la referencia → se consulta a Pabilo →
- *   si `is_new === true` el pago es válido → despacho automático (Inefable)
+ *   si `is_new === true` el pago es válido → despacho automático (Central One)
  *   o generación del enlace de WhatsApp (producto manual).
  *
  * Dos protecciones importantes viven aquí:
@@ -66,6 +66,11 @@ import { isGuestWhatsappOrder } from '../lib/phone';
 import { resolveWebUserForWhatsappOrder } from './whatsappSync';
 import { todayCaracasKey } from './bcvRates';
 import * as steamGifter from './steamGifter';
+import {
+  isCentralOneProvider,
+  normalizeReadProvider,
+  resolveDispatchMode,
+} from './providers';
 import type { AuthUser } from '../middleware/auth';
 import type {
   AppConfig,
@@ -712,19 +717,32 @@ export async function createOrder(
   const rate = config.rate.value;
   const costUsd = round(product.costUsd * quantity, 4);
 
+  const rawProvider = product.provider ?? game.provider ?? (product.fulfillment === 'manual' ? 'manual' : 'centralone');
+  const orderProvider = normalizeReadProvider(rawProvider);
+  const providerDispatchMode = await resolveDispatchMode(orderProvider);
+  const hasCentralOneCall = product.calls.some((call) =>
+    isCentralOneProvider(call.provider ?? orderProvider)
+  );
+  const effectiveFulfillment: 'auto' | 'manual' =
+    product.fulfillment === 'manual' || (providerDispatchMode === 'manual' && !hasCentralOneCall)
+      ? 'manual'
+      : 'auto';
+
   // --- Preparación del plan y orden ---
   // Los datos que pide Central One (`targetFields`) se congelan en el plan: del
   // call si los trae, si no del producto. El PATCH del panel reemplaza `calls`
   // entero y podía dejarlos fuera; la copia del producto es la que sobrevive.
   const callsToPlan = product.calls.map((call) => {
-    const callProvider = call.provider ?? product.provider ?? game.provider ?? 'centralone';
-    if (callProvider !== 'centralone' || Array.isArray(call.targetFields)) return call;
+    const callProvider = normalizeReadProvider(call.provider ?? orderProvider);
+    if (!isCentralOneProvider(callProvider) || Array.isArray(call.targetFields)) {
+      return { ...call, provider: callProvider };
+    }
     return Array.isArray(product.targetFields)
-      ? { ...call, targetFields: [...product.targetFields] }
-      : call;
+      ? { ...call, provider: callProvider, targetFields: [...product.targetFields] }
+      : { ...call, provider: callProvider };
   });
   const plannedCalls =
-    product.fulfillment === 'auto'
+    effectiveFulfillment === 'auto'
       ? Array.from({ length: quantity }, () => buildCallPlan(callsToPlan))
           .flat()
           .map((call, index) => ({ ...call, index }))
@@ -816,9 +834,9 @@ export async function createOrder(
       montoUsd: finalTotalUsd,
       costoProveedorUsd: costUsd,
       gananciaNetaUsd: round(finalTotalUsd - costUsd, 4),
-      tipoDespacho: product.fulfillment === 'auto' ? 'AUTOMATICO' : 'MANUAL',
+      tipoDespacho: effectiveFulfillment === 'auto' ? 'AUTOMATICO' : 'MANUAL',
       ...(split.paidWithWallet
-        ? { estado: product.fulfillment === 'auto' ? 'PAGO_VALIDADO' : 'REVISION_MANUAL' }
+        ? { estado: effectiveFulfillment === 'auto' ? 'PAGO_VALIDADO' : 'REVISION_MANUAL' }
         : {}),
       subOrdenes: [],
       user: {
@@ -830,14 +848,14 @@ export async function createOrder(
       gameName: game.name,
       providerGameId: game.apiGameId,
       // Queda congelado: cambiar de proveedor mañana no altera una compra ya pagada.
-      provider: product.provider ?? game.provider ?? (product.fulfillment === 'manual' ? 'manual' : 'centralone'),
+      provider: orderProvider,
       providerFamily: game.providerFamily ?? 'topup',
       productId: product.id,
       productName: product.name,
       productSku: product.sku,
       productAmount: product.amount,
       productBonus: product.bonus,
-      fulfillment: product.fulfillment,
+      fulfillment: effectiveFulfillment,
       playerId: playerData.playerId,
       playerId2: playerData.playerId2,
       playerNickname,
@@ -1054,7 +1072,7 @@ export async function createOrder(
       sendOrderEmail('payment_verified', orderRef.id),
     ]);
 
-    if (product.fulfillment === 'auto') {
+    if (effectiveFulfillment === 'auto') {
       await dispatchService.dispatchOrder(orderRef.id);
     } else {
       await dispatchService.prepareManualOrder(orderRef.id);
@@ -1144,7 +1162,7 @@ function summarizeCartItemsForRoot(items: OrderCartItem[]): {
   playerId2: string | null;
   playerNickname: string | null;
   providerGameId: number | string | null;
-  provider: 'inefable' | 'fazercards' | 'centralone' | 'manual';
+  provider: string;
   providerFamily: 'topup' | 'gift_card' | 'game_key' | 'streaming' | 'ia';
   fulfillment: 'auto' | 'manual';
 } {
@@ -1498,10 +1516,16 @@ export async function createCartOrder(
     }
 
     const itemId = `item-${i + 1}`;
-    const itemProvider =
+    const itemProvider = normalizeReadProvider(
       effectiveProduct.provider ??
-      effectiveGame.provider ??
-      (isManual ? 'manual' : 'centralone');
+        effectiveGame.provider ??
+        (isManual ? 'manual' : 'centralone')
+    );
+    const itemDispatchMode = await resolveDispatchMode(itemProvider);
+    const itemHasCentralOneCall = (effectiveProduct.calls ?? []).some((call) =>
+      isCentralOneProvider(call.provider ?? itemProvider)
+    );
+    const effectiveItemIsManual = isManual || (itemDispatchMode === 'manual' && !itemHasCentralOneCall);
     const itemProviderFamily = effectiveGame.providerFamily ?? 'topup';
     const rawUnitCost =
       effectiveProduct.costUsd > 0
@@ -1516,22 +1540,22 @@ export async function createCartOrder(
     const subtotalUsd = round(unitPriceUsd * lineQty, 2);
     const costUsd = round(unitCostUsd * lineQty, 2);
 
-    const callsToPlan = isManual
+    const callsToPlan = effectiveItemIsManual
       ? []
       : (effectiveProduct.calls ?? []).map((call) => {
-          const callProvider = call.provider ?? effectiveProduct.provider ?? effectiveGame.provider ?? 'centralone';
+          const callProvider = normalizeReadProvider(call.provider ?? itemProvider);
           const base = {
             ...call,
             provider: callProvider,
             providerGameId: call.providerGameId ?? effectiveGame.apiGameId ?? null,
           };
-          if (callProvider !== 'centralone' || Array.isArray(call.targetFields)) return base;
+          if (!isCentralOneProvider(callProvider) || Array.isArray(call.targetFields)) return base;
           return Array.isArray(effectiveProduct.targetFields)
             ? { ...base, targetFields: [...effectiveProduct.targetFields] }
             : base;
         });
 
-    const packageIds = isManual
+    const packageIds = effectiveItemIsManual
       ? []
       : callsToPlan.flatMap((c) =>
           Array.from({ length: Math.max(1, c.quantity) }, () => c.packageId)
@@ -1560,9 +1584,9 @@ export async function createCartOrder(
       totalUsd: subtotalUsd,
       costUsd,
       profitUsd: round(subtotalUsd - costUsd, 2),
-      fulfillmentType: isManual ? 'manual' : 'auto',
+      fulfillmentType: effectiveItemIsManual ? 'manual' : 'auto',
       provider: itemProvider,
-      manualFlow: isManual ? (effectiveProduct.manualFlow ?? 'notify') : null,
+      manualFlow: effectiveItemIsManual ? (effectiveProduct.manualFlow ?? 'notify') : null,
       playerId: playerData.playerId,
       serverId: playerData.playerId2,
       playerNickname,
@@ -1570,11 +1594,11 @@ export async function createCartOrder(
       deliveryEmail,
       contactPhone: itemContactPhone,
       manualData: sanitizeManualData(rawItem.manualData),
-      status: isManual ? 'manual_pending' : 'pending',
+      status: effectiveItemIsManual ? 'manual_pending' : 'pending',
       completedAt: null,
     });
 
-    if (!isManual) {
+    if (!effectiveItemIsManual) {
       const expanded = Array.from({ length: lineQty }, () => buildCallPlan(callsToPlan)).flat();
       const callCount = expanded.length;
       const evenCallCost = callCount > 0 ? round(costUsd / callCount, 4) : 0;
@@ -4800,16 +4824,11 @@ export async function refundStaleReviewOrders(limit = 50): Promise<number> {
             code: order.code,
           });
           const isCentralOne =
-            order.provider === 'centralone' ||
-            checkResult.calls.some((c) => c.provider === 'centralone');
-          const isFazer =
-            order.provider === 'fazercards' ||
-            checkResult.calls.some((c) => c.provider === 'fazercards');
+            isCentralOneProvider(order.provider) ||
+            checkResult.calls.some((c) => isCentralOneProvider(c.provider));
           const nextEstado = isCentralOne
             ? 'DESPACHANDO_CENTRAL_ONE'
-            : isFazer
-              ? 'DESPACHANDO_FAZERCARDS'
-              : 'DESPACHANDO_INEFABLE';
+            : 'DESPACHANDO_MANUAL';
 
           await orders().doc(doc.id).update({
             status: 'dispatching',

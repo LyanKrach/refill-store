@@ -9,26 +9,6 @@ import { auth } from './firebase';
 
 const BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
 
-/**
- * Identidad del escaparate que se envía a la API.
- *
- * `fazercards` es el nombre histórico del escaparate de recargasrefillstore.com,
- * no el proveedor: el backend también le muestra los juegos de Central One.
- * Cambiarlo rompería el filtro del catálogo público.
- */
-function storefront(): 'inefable' | 'fazercards' {
-  return 'fazercards';
-}
-
-export function isFazerCardsStorefront(): boolean {
-  return storefront() === 'fazercards';
-}
-
-function storefrontPath(path: string): string {
-  const separator = path.includes('?') ? '&' : '?';
-  return `${path}${separator}storefront=${storefront()}`;
-}
-
 export type ApiErrorCode =
   | 'unauthenticated'
   | 'forbidden'
@@ -97,7 +77,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
 
   let response: Response;
   try {
-    response = await fetch(`${BASE_URL}/api${storefrontPath(path)}`, {
+    response = await fetch(`${BASE_URL}/api${path}`, {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -177,7 +157,7 @@ export const api = {
 /** Descarga un archivo generado por la API (CSV de órdenes). */
 export async function downloadFile(path: string, filename: string): Promise<void> {
   const headers = await authHeader();
-  const response = await fetch(`${BASE_URL}/api${storefrontPath(path)}`, { headers });
+  const response = await fetch(`${BASE_URL}/api${path}`, { headers });
   if (!response.ok) throw new ApiError('internal', 'No se pudo generar el archivo.');
 
   const blob = await response.blob();

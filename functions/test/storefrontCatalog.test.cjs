@@ -63,7 +63,6 @@ stubModule('../lib/config/firebase.js', {
   Timestamp,
 });
 
-const { belongsToStorefront } = require('../lib/lib/storefront.js');
 const catalog = require('../lib/services/catalog.js');
 
 function game(overrides) {
@@ -96,24 +95,7 @@ function product(overrides) {
 }
 
 // ---------------------------------------------------------------------------
-// Escaparate
-// ---------------------------------------------------------------------------
-
-test('belongsToStorefront: Central One entra en la tienda .com sin cambiar las reglas de Inefable', () => {
-  assert.equal(belongsToStorefront({ id: 'co-topup-x', provider: 'centralone' }, 'fazercards'), true);
-  assert.equal(belongsToStorefront({ id: 'co-topup-x', provider: 'centralone' }, 'inefable'), false);
-  assert.equal(belongsToStorefront({ id: 'fz-topup-x', provider: 'fazercards' }, 'fazercards'), true);
-  // Free Fire de Inefable: sigue igual; si alguien le pusiera `centralone`, se oculta (regla previa).
-  assert.equal(belongsToStorefront({ id: 'free-fire', provider: 'inefable' }, 'fazercards'), true);
-  assert.equal(belongsToStorefront({ id: 'freefire-id', provider: 'inefable' }, 'fazercards'), true);
-  assert.equal(belongsToStorefront({ id: 'freefire-id' }, 'fazercards'), false);
-  assert.equal(belongsToStorefront({ id: 'free-fire', provider: 'centralone' }, 'fazercards'), false);
-  assert.equal(belongsToStorefront({ id: 'manual-1', manual: true, provider: 'inefable' }, 'fazercards'), true);
-  assert.equal(belongsToStorefront({ id: 'blood-strike', provider: 'inefable' }, 'fazercards'), false);
-});
-
-// ---------------------------------------------------------------------------
-// Listas y búsqueda del catálogo sincronizado
+// Listas y búsqueda del catálogo sincronizado (Central One)
 // ---------------------------------------------------------------------------
 
 function seedGames() {
@@ -121,49 +103,41 @@ function seedGames() {
   gamesStore.set('co-topup-free-fire-latam', game({ provider: 'centralone', providerFamily: 'topup' }));
   gamesStore.set('co-topup-free-fire-global', game({ provider: 'centralone', providerFamily: 'topup', active: false }));
   gamesStore.set('co-gift_card-free-fire-global', game({ provider: 'centralone', providerFamily: 'gift_card' }));
-  gamesStore.set('fz-topup-free-fire-latam', game({ provider: 'fazercards', providerFamily: 'topup' }));
-  gamesStore.set('fz-topup-free-fire-old', game({ provider: 'fazercards', providerFamily: 'topup', active: false }));
-  gamesStore.set('free-fire', game({ provider: 'inefable' }));
+  gamesStore.set('free-fire', game({ provider: 'manual' }));
 }
 
-test('búsqueda: recorre los prefijos co- y fz- con un cursor que no repite ni pierde categorías', async () => {
+test('búsqueda: recorre el prefijo co- con cursor estable', async () => {
   seedGames();
-  const first = await catalog.searchStorefrontGamesByFamily('topup', 'free fire', { limit: 1 });
+  gamesStore.set('co-topup-free-fire-max', game({ provider: 'centralone', providerFamily: 'topup' }));
+  const first = await catalog.searchCatalogGamesByFamily('topup', 'free fire', { limit: 1 });
   assert.deepEqual(first.items.map((g) => g.id), ['co-topup-free-fire-latam']);
   assert.equal(first.nextCursor, 'co-topup-free-fire-latam');
 
-  const second = await catalog.searchStorefrontGamesByFamily('topup', 'free fire', { limit: 1, cursor: first.nextCursor });
-  assert.deepEqual(second.items.map((g) => g.id), ['fz-topup-free-fire-latam']);
+  const second = await catalog.searchCatalogGamesByFamily('topup', 'free fire', { limit: 1, cursor: first.nextCursor });
+  assert.deepEqual(second.items.map((g) => g.id), ['co-topup-free-fire-max']);
   assert.equal(second.nextCursor, null);
 
-  // Un cursor del rango fz- no vuelve a recorrer el rango co-.
-  const third = await catalog.searchStorefrontGamesByFamily('topup', 'free fire', { limit: 5, cursor: 'fz-topup-free-fire-latam' });
-  assert.deepEqual(third.items, []);
-
-  const all = await catalog.searchStorefrontGamesByFamily('topup', 'free', { limit: 10 });
-  assert.deepEqual(all.items.map((g) => g.id), ['co-topup-free-fire-latam', 'fz-topup-free-fire-latam']);
-  // El alias anterior sigue funcionando.
-  assert.equal(catalog.searchFazerGamesByFamily, catalog.searchStorefrontGamesByFamily);
+  const all = await catalog.searchCatalogGamesByFamily('topup', 'free', { limit: 10 });
+  assert.deepEqual(all.items.map((g) => g.id), ['co-topup-free-fire-latam', 'co-topup-free-fire-max']);
 });
 
-test('conteo: una sola consulta `in` sobre ambos proveedores, sin contar Inefable ni inactivos', async () => {
+test('conteo: consulta sobre centralone sin contar manuales ni inactivos', async () => {
   seedGames();
   queriesSeen.length = 0;
-  assert.equal(await catalog.countStorefrontGamesByFamily('topup'), 2);
-  assert.equal(await catalog.countFazerGamesByFamily('gift_card'), 1);
-  assert.deepEqual(queriesSeen[0].where[0], ['provider', 'in', ['fazercards', 'centralone']]);
+  assert.equal(await catalog.countCatalogGamesByFamily('topup'), 1);
+  assert.equal(await catalog.countCatalogGamesByFamily('gift_card'), 1);
+  assert.deepEqual(queriesSeen[0].where[0], ['provider', '==', 'centralone']);
 
-  const list = await catalog.listStorefrontGamesByFamily('topup');
-  assert.deepEqual(list.map((g) => g.id).sort(), ['co-topup-free-fire-latam', 'fz-topup-free-fire-latam']);
+  const list = await catalog.listCatalogGamesByFamily('topup');
+  assert.deepEqual(list.map((g) => g.id), ['co-topup-free-fire-latam']);
 });
 
-test('portada: fija los Free Fire de Inefable y suma los juegos de Central One', async () => {
+test('portada: fija Free Fire y suma los juegos de Central One', async () => {
   seedGames();
-  gamesStore.set('freefire-id', game({ provider: 'inefable' }));
-  const home = await catalog.listStorefrontHomeGamesByFamily('topup', 8);
+  gamesStore.set('freefire-id', game({ provider: 'manual' }));
+  const home = await catalog.listCatalogHomeGamesByFamily('topup', 8);
   assert.deepEqual(home.map((g) => g.id), [
     'co-topup-free-fire-latam',
-    'fz-topup-free-fire-latam',
     'freefire-id',
     'free-fire',
   ]);
@@ -347,10 +321,10 @@ test('catálogo storefront: oculta juegos con productCount === 0 y omite liveOff
     game({ provider: 'centralone', providerFamily: 'topup', productCount: 0, liveOfferIds: [] })
   );
 
-  const list = await catalog.listStorefrontGamesByFamily('topup');
+  const list = await catalog.listCatalogGamesByFamily('topup');
   assert.deepEqual(list.map((g) => g.id), ['co-topup-mobile-legends-global']);
 
-  const searched = await catalog.searchStorefrontGamesByFamily('topup', 'gemini', { limit: 10 });
+  const searched = await catalog.searchCatalogGamesByFamily('topup', 'gemini', { limit: 10 });
   assert.deepEqual(searched.items, []);
 
   const pub = catalog.toPublicGame(list[0]);

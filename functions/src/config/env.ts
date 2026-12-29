@@ -1,12 +1,12 @@
 /**
  * Parámetros y secretos de la API.
  *
- * Los API keys de Pabilo e Inefable se guardan en Google Secret Manager mediante
+ * Los API keys de Pabilo y Central One se guardan en Google Secret Manager mediante
  * `defineSecret`. Nunca llegan al bundle del frontend ni al repositorio.
  *
  *   firebase functions:secrets:set PABILO_API_KEY
  *   firebase functions:secrets:set PABILO_USER_BANK_ID
- *   firebase functions:secrets:set INEFABLE_API_KEY
+ *   firebase functions:secrets:set CENTRAL_ONE_API_KEY
  *
  * Para los emuladores basta con `functions/.secret.local` (ignorado por git).
  *
@@ -23,16 +23,8 @@ export const PABILO_API_KEY = defineSecret('PABILO_API_KEY');
 export const PABILO_USER_BANK_ID = defineSecret('PABILO_USER_BANK_ID');
 /** Cuenta de Pabilo asociada a Binance Pay; se usa sólo al verificar ese método. */
 export const PABILO_BINANCE_USER_BANK_ID = defineSecret('PABILO_BINANCE_USER_BANK_ID');
-export const INEFABLE_API_KEY = defineSecret('INEFABLE_API_KEY');
 /** Credencial de Gemini; se usa únicamente desde Cloud Functions. */
 export const GEMINI_API_KEY = defineSecret('GEMINI_API_KEY');
-
-/** API key del revendedor FazerCards (`fc_…`). Nunca llega al navegador. */
-export const FAZERCARDS_API_KEY = defineSecret('FAZERCARDS_API_KEY');
-/** Secreto HMAC que FazerCards devuelve al registrar el webhook. */
-export const FAZERCARDS_WEBHOOK_SECRET = defineSecret('FAZERCARDS_WEBHOOK_SECRET');
-/** Fragmento aleatorio de la URL pública del webhook de FazerCards. */
-export const FAZERCARDS_WEBHOOK_TOKEN = defineSecret('FAZERCARDS_WEBHOOK_TOKEN');
 
 /** API key de Central One (`co_live_…`). Nunca llega al navegador. */
 export const CENTRAL_ONE_API_KEY = defineSecret('CENTRAL_ONE_API_KEY');
@@ -98,24 +90,6 @@ export const MAILTRAP_SMTP_PASS = defineSecret('MAILTRAP_SMTP_PASS');
 export const GMAIL_APP_PASSWORD = defineSecret('GMAIL_APP_PASSWORD');
 
 /**
- * Secreto de firma del webhook de Inefable.
- *
- * Lo genera su panel y sólo se muestra una vez. Sirve para validar la cabecera
- * `X-Webhook-Signature` de cada aviso.
- *
- *   firebase functions:secrets:set INEFABLE_WEBHOOK_SECRET
- */
-export const INEFABLE_WEBHOOK_SECRET = defineSecret('INEFABLE_WEBHOOK_SECRET');
-
-/**
- * Fragmento aleatorio de la URL del webhook.
- *
- * No sustituye a la firma: sólo evita que cualquier escáner que encuentre el
- * dominio nos haga trabajar. La ruta se comparte con el proveedor y nada más.
- */
-export const INEFABLE_WEBHOOK_TOKEN = defineSecret('INEFABLE_WEBHOOK_TOKEN');
-
-/**
  * Clave compartida para `POST /api/orders/sync-whatsapp` desde RefillBot.
  * Vive en Secret Manager; el mismo valor va en `SYNC_SECRET_KEY` del .env del bot.
  */
@@ -134,11 +108,7 @@ export const API_SECRETS = [
   PABILO_API_KEY,
   PABILO_USER_BANK_ID,
   PABILO_BINANCE_USER_BANK_ID,
-  INEFABLE_API_KEY,
   GEMINI_API_KEY,
-  FAZERCARDS_API_KEY,
-  FAZERCARDS_WEBHOOK_SECRET,
-  FAZERCARDS_WEBHOOK_TOKEN,
   CENTRAL_ONE_API_KEY,
   CENTRAL_ONE_WEBHOOK_SECRET,
   FF_PROFILE_API_KEY,
@@ -146,8 +116,6 @@ export const API_SECRETS = [
   RESEND_API_KEY,
   MAILTRAP_SMTP_PASS,
   GMAIL_APP_PASSWORD,
-  INEFABLE_WEBHOOK_SECRET,
-  INEFABLE_WEBHOOK_TOKEN,
   SYNC_SECRET_KEY,
   WHATSAPP_LINK_WEBHOOK_SECRET,
   TELEGRAM_SUPPORT_BOT_TOKEN,
@@ -162,23 +130,6 @@ const fromEnv = (name: string, fallback: string): string => {
 };
 
 export const pabiloBaseUrl = () => fromEnv('PABILO_BASE_URL', 'https://api.pabilo.app');
-
-export const inefableBaseUrl = () =>
-  fromEnv('INEFABLE_BASE_URL', 'https://inefablerevendedores.co');
-
-/**
- * Ruta de despacho. El documento técnico decía `/api/v1/order`, pero esa ruta
- * responde 404: la real es `/api/v1/recharge`. Queda configurable para poder
- * corregirla sin desplegar código si el proveedor la vuelve a mover.
- */
-export const inefableRechargePath = () =>
-  fromEnv('INEFABLE_RECHARGE_PATH', '/api/v1/recharge');
-
-/** Timeout explícito por petición al despacho de Inefable (45 s por defecto). */
-export const inefableTimeoutMs = (): number => {
-  const parsed = Number(fromEnv('INEFABLE_TIMEOUT_MS', '45000'));
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 45_000;
-};
 
 /** Token para el segundo bot de Telegram (Soporte al cliente y administración rápida). */
 export const telegramSupportBotToken = (): string => {
@@ -230,9 +181,6 @@ export const whatsappLinkWebhookSecret = (): string | null => {
   if (isPlaceholder(raw)) return null;
   return raw;
 };
-
-/** Base v2 de FazerCards. */
-export const fazerBaseUrl = () => fromEnv('FAZERCARDS_BASE_URL', 'https://api.fzr.cards/api/v2');
 
 /** Base v1 de Central One. */
 export const centralOneBaseUrl = () =>

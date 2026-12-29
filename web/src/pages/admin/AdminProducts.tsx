@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Calculator, Package, Pencil, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { Calculator, Layers, Package, Pencil, Plus, Sparkles, Trash2 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import {
   useAdminGames,
   useAdminProducts,
+  useAdminProviders,
   useDeleteProduct,
   useReprice,
   useSaveProduct,
@@ -19,6 +20,14 @@ import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { Modal, ConfirmDialog } from '@/components/ui/Modal';
 import { Badge, EmptyState, Skeleton } from '@/components/ui/Feedback';
 import { ImageUpload } from '@/components/common/ImageUpload';
+import { ProvidersModal } from '@/pages/admin/ProvidersModal';
+import {
+  buildProviderMap,
+  getProviderLabel,
+  getProviderSelectOptions,
+  isCentralOneProvider,
+  normalizeProviderId,
+} from '@/lib/providers';
 import { formatBs, formatUsd } from '@/lib/format';
 import { cn, errorMessage } from '@/lib/utils';
 import type { DispatchCall, ManualFlow, Product } from '@/types/models';
@@ -48,7 +57,7 @@ interface ProductFormState {
   regionNotice: string;
   isRegionLocked: boolean;
   /** `''` = el del juego (lo habitual). */
-  provider: '' | NonNullable<Product['provider']>;
+  provider: string;
   priceLocked: boolean;
   /** Sólo ofertas de la sync de Central One: apagada a mano (la sync no la enciende). */
   adminDisabled: boolean;
@@ -83,21 +92,8 @@ const EMPTY_FORM: ProductFormState = {
   adminDisabled: false,
 };
 
-const PROVIDER_LABEL: Record<NonNullable<Product['provider']>, string> = {
-  inefable: 'Inefable (Legado)',
-  fazercards: 'FazerCards',
-  centralone: 'Central One',
-  manual: 'Manual',
-};
-
-/**
- * Producto que mantiene la sincronización de Central One (no los extras ni los
- * sembrados). En ellos `active` y `priceUsd` del formulario son decisiones del
- * admin que la sync respeta (`adminDisabled` / `priceLocked`), así que sólo se
- * mandan cuando cambian de verdad.
- */
 function isSyncedCentralOne(product: Product | null): boolean {
-  return Boolean(product && product.provider === 'centralone' && product.providerSyncedAt);
+  return Boolean(product && isCentralOneProvider(product.provider) && product.providerSyncedAt);
 }
 
 function toForm(product: Product): ProductFormState {
@@ -173,7 +169,7 @@ function CallsEditor({
               }}
               placeholder="package_id"
               className="input-base flex-1 py-2"
-              title={call.provider ? `Proveedor de esta llamada: ${PROVIDER_LABEL[call.provider] ?? call.provider}` : undefined}
+              title={call.provider ? `Proveedor de esta llamada: ${getProviderLabel(call.provider)}` : undefined}
             />
             <input
               type="number"
@@ -239,6 +235,8 @@ export function AdminProducts() {
   const { rate } = useConfig();
 
   const [gameFilter, setGameFilter] = useState('');
+  const [providerFilter, setProviderFilter] = useState('');
+  const [providersOpen, setProvidersOpen] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
   const [form, setForm] = useState<ProductFormState>(EMPTY_FORM);
@@ -249,6 +247,9 @@ export function AdminProducts() {
   const [iconUploading, setIconUploading] = useState(false);
 
   const games = useAdminGames();
+  const providersQuery = useAdminProviders(isAdmin);
+  const providersList = providersQuery.data?.providers;
+  const providersMap = useMemo(() => buildProviderMap(providersList), [providersList]);
   const products = useAdminProducts(gameFilter || undefined);
   const saveProduct = useSaveProduct();
   const deleteProduct = useDeleteProduct();
@@ -309,7 +310,9 @@ export function AdminProducts() {
     };
 
     // El proveedor sólo se manda si se eligió uno distinto: vacío = el del juego.
-    if (form.provider && form.provider !== (editing?.provider ?? '')) payload.provider = form.provider;
+    if (form.provider && normalizeProviderId(form.provider) !== normalizeProviderId(editing?.provider)) {
+      payload.provider = form.provider;
+    }
 
     if (editing && isSyncedCentralOne(editing)) {
       // El backend interpreta `priceUsd` como «precio fijado a mano» y `active`
@@ -346,7 +349,23 @@ export function AdminProducts() {
     );
   };
 
-  const list = products.data?.products ?? [];
+  const list = useMemo(() => {
+    const raw = products.data?.products ?? [];
+    if (!providerFilter) return raw;
+    return raw.filter((product) => normalizeProviderId(product.provider) === providerFilter);
+  }, [products.data, providerFilter]);
+
+  const filterProviderOptions = useMemo(
+    () => [
+      { value: '', label: 'Todos los proveedores' },
+      ...Array.from(providersMap.values()).map((p) => ({
+        value: p.id,
+        label: p.active ? p.name : `${p.name} (Inactivo)`,
+      })),
+    ],
+    [providersMap]
+  );
+
   const marginOf = (product: Product) =>
     product.costUsd > 0
       ? Math.round(((product.priceUsd - product.costUsd) / product.costUsd) * 100)
@@ -362,6 +381,14 @@ export function AdminProducts() {
 
         {isAdmin && (
           <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              leftIcon={<Layers className="h-4 w-4" aria-hidden />}
+              onClick={() => setProvidersOpen(true)}
+            >
+              Proveedores
+            </Button>
             <Button
               size="sm"
               variant="secondary"
@@ -385,13 +412,22 @@ export function AdminProducts() {
         )}
       </div>
 
-      <SearchableSelect
-        value={gameFilter}
-        onChange={setGameFilter}
-        placeholder="Todos los juegos"
-        options={gameOptions}
-        containerClassName="max-w-xs"
-      />
+      <div className="flex flex-wrap items-center gap-3">
+        <SearchableSelect
+          value={gameFilter}
+          onChange={setGameFilter}
+          placeholder="Todos los juegos"
+          options={gameOptions}
+          containerClassName="max-w-xs"
+        />
+        <Select
+          value={providerFilter}
+          onChange={(event) => setProviderFilter(event.target.value)}
+          options={filterProviderOptions}
+          className="h-11 w-52"
+          aria-label="Filtrar por proveedor"
+        />
+      </div>
 
       {products.isLoading ? (
         <div className="space-y-2">
@@ -419,8 +455,12 @@ export function AdminProducts() {
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-semibold text-white">{product.name}</span>
                   {!product.active && <Badge variant="danger">Inactivo</Badge>}
-                  {product.provider === 'centralone' && (
-                    <Badge variant="info">{product.centralOneExtra ? 'Central One · extra' : 'Central One'}</Badge>
+                  {product.provider && (
+                    <Badge variant={isCentralOneProvider(product.provider) ? 'info' : 'default'}>
+                      {isCentralOneProvider(product.provider) && product.centralOneExtra
+                        ? `${getProviderLabel(product.provider, providersMap)} · extra`
+                        : getProviderLabel(product.provider, providersMap)}
+                    </Badge>
                   )}
                   {product.kind === 'level_up' && <Badge>Subida de nivel</Badge>}
                   {/* Por qué está como está: decisiones del admin que la sync respeta. */}
@@ -575,18 +615,13 @@ export function AdminProducts() {
 
           <Select
             label="Proveedor del despacho"
-            value={form.provider}
-            onChange={(event) =>
-              setForm({ ...form, provider: event.target.value as ProductFormState['provider'] })
-            }
-            options={[
-              { value: '', label: 'El del juego' },
-              { value: 'centralone', label: 'Central One' },
-              { value: 'manual', label: 'Manual' },
-              ...(form.provider === 'inefable' ? [{ value: 'inefable', label: 'Inefable (Legado)' }] : []),
-              ...(form.provider === 'fazercards' ? [{ value: 'fazercards', label: 'FazerCards (retirado)' }] : []),
-            ]}
-            hint="Sólo cámbialo para vender en un juego un paquete de otro proveedor (p. ej. un paquete manual o de Central One)."
+            value={form.provider ? normalizeProviderId(form.provider) : ''}
+            onChange={(event) => setForm({ ...form, provider: event.target.value })}
+            options={getProviderSelectOptions(providersList, {
+              includeEmpty: 'El del juego',
+              includeCurrent: editing?.provider,
+            })}
+            hint="Sólo cámbialo para vender en un juego un paquete de otro proveedor (p. ej. un proveedor manual personalizado o Central One)."
           />
 
           <div className="grid gap-4 sm:grid-cols-2">
@@ -888,6 +923,8 @@ export function AdminProducts() {
         destructive
         loading={deleteProduct.isPending}
       />
+
+      <ProvidersModal open={providersOpen} onClose={() => setProvidersOpen(false)} />
     </div>
   );
 }

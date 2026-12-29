@@ -457,7 +457,7 @@ const {
   buildReferenceLookupVariants,
 } = require('../lib/lib/ids.js');
 const { createIpBlocklistMiddleware, invalidateIpBlocklistCache, matchesBlockedEntry } = require('../lib/middleware/ipBlocklist.js');
-const { signatureIsValid } = require('../lib/routes/webhooks.routes.js');
+const { verifyTelegramSupportSecret } = require('../lib/routes/webhooks.routes.js');
 const ordersService = require('../lib/services/orders.js');
 const { invalidateConfigCache } = require('../lib/services/settings.js');
 const usersService = require('../lib/services/users.js');
@@ -609,36 +609,15 @@ test('Security hardening suite', async (t) => {
     });
   });
 
-  await t.test('2. POST /api/webhooks/inefable es fail-closed cuando el secreto está vacío o en placeholder', async () => {
-    process.env.INEFABLE_WEBHOOK_SECRET = '';
-    process.env.INEFABLE_WEBHOOK_TOKEN = 'PENDIENTE';
-
-    assert.equal(signatureIsValid(Buffer.from('{}'), 'deadbeef'), false);
-
-    process.env.INEFABLE_WEBHOOK_SECRET = 'PENDIENTE';
-    assert.equal(signatureIsValid(Buffer.from('{}'), 'deadbeef'), false);
-
+  await t.test('2. Ruta legacy /api/webhooks/inefable fue eliminada (404) y Telegram secret es fail-closed', async () => {
+    assert.equal(verifyTelegramSupportSecret(undefined), false);
     await withServer(async (baseUrl) => {
       const res = await fetch(`${baseUrl}/api/webhooks/inefable`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ order: { external_order_id: 'RF-TEST-1' } }),
       });
-      assert.equal(res.status, 401);
-
-      // Con firma HMAC válida sí pasa
-      process.env.INEFABLE_WEBHOOK_SECRET = 'inefable_real_secret';
-      const raw = JSON.stringify({ event: 'ping' });
-      const sig = createHmac('sha256', 'inefable_real_secret').update(raw).digest('hex');
-      const okRes = await fetch(`${baseUrl}/api/webhooks/inefable`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-webhook-signature': sig,
-        },
-        body: raw,
-      });
-      assert.equal(okRes.status, 200);
+      assert.equal(res.status, 404);
     });
   });
 
@@ -2031,12 +2010,12 @@ test('Security hardening suite', async (t) => {
       });
       assert.equal(health.status, 200);
 
-      const webhook = await fetch(`${baseUrl}/api/webhooks/inefable`, {
+      const webhook = await fetch(`${baseUrl}/api/webhooks/centralone`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'user-agent': 'curl/8.23.0' },
         body: '{}',
       });
-      assert.equal(webhook.status, 401);
+      assert.notEqual(webhook.status, 403);
 
       const sync = await fetch(`${baseUrl}/api/orders/sync-whatsapp`, {
         method: 'POST',

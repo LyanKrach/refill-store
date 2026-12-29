@@ -71,7 +71,7 @@ interface SeedProduct {
   costUsd: number;
   priceUsd?: number;
   compareAtUsd?: number | null;
-  provider?: 'inefable' | 'fazercards' | 'centralone';
+  provider?: string;
   active?: boolean;
   calls: DispatchCall[];
   /**
@@ -94,7 +94,7 @@ export const SEED_GAMES: SeedGame[] = [
     id: 'free-fire',
     name: 'Free Fire',
     shortName: 'Free Fire',
-    // El juego base sigue usando Inefable game_id 1. Los paquetes de
+    // El juego base mantiene su configuración original. Los paquetes de
     // «Free Fire 20%» (game_id 24) se seleccionan explícitamente por llamada.
     apiGameId: 1,
     apiGameType: 'dynamic',
@@ -265,7 +265,7 @@ export const SEED_GAMES: SeedGame[] = [
 ];
 
 // ---------------------------------------------------------------------------
-// CATEGORÍA A — Recargas automáticas (API Inefable)
+// CATEGORÍA A — Recargas automáticas (Central One / API)
 // ---------------------------------------------------------------------------
 
 /**

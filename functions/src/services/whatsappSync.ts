@@ -118,16 +118,27 @@ export const whatsappSyncPayloadSchema = z.object({
   gananciaNetaUsd: z.number().optional(),
   tipoDespacho: z.enum(['AUTOMATICO', 'MANUAL']).default('AUTOMATICO'),
   estado: z
-    .enum([
-      'PAGO_VALIDADO',
-      'DESPACHANDO_CENTRALONE',
-      'DESPACHANDO_CENTRAL_ONE',
-      'DESPACHANDO_INEFABLE',
-      'COMPLETADO',
-      'ENTREGA_PARCIAL_COMBO',
-      'REVISION_MANUAL',
-    ])
-    .default('COMPLETADO'),
+    .string()
+    .trim()
+    .min(1)
+    .default('COMPLETADO')
+    .transform((value): OrderBusinessEstado => {
+      if (
+        value === 'COMPLETADO' ||
+        value === 'ENTREGA_PARCIAL_COMBO' ||
+        value === 'REVISION_MANUAL' ||
+        value === 'PAGO_VALIDADO' ||
+        value === 'DESPACHANDO_CENTRALONE' ||
+        value === 'DESPACHANDO_CENTRAL_ONE' ||
+        value === 'DESPACHANDO_MANUAL'
+      ) {
+        return value;
+      }
+      if (value.startsWith('DESPACHANDO_')) {
+        return 'DESPACHANDO_MANUAL';
+      }
+      return 'COMPLETADO';
+    }),
   status: z
     .enum([
       'awaiting_payment',
@@ -405,7 +416,7 @@ function mapEstadoToWebStatus(
       return 'completed';
     case 'DESPACHANDO_CENTRALONE':
     case 'DESPACHANDO_CENTRAL_ONE':
-    case 'DESPACHANDO_INEFABLE':
+    case 'DESPACHANDO_MANUAL':
       return 'dispatching';
     case 'ENTREGA_PARCIAL_COMBO':
       return 'in_review';

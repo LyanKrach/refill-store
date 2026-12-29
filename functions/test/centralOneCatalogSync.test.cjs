@@ -475,28 +475,19 @@ test('newCentralOneGameDoc: el Free Fire LATAM nace apagado; los demás activos'
   const ff = mapping.games.find((game) => game.isFreeFireLatam);
   const bs = mapping.games.find((game) => !game.isFreeFireLatam);
 
-  const fazerGames = new Map([
-    ['fz-topup-free-fire-latam', { name: 'Free Fire LATAM', logoUrl: '/ff-logo.png', coverUrl: '/ff-cover.png', accentColor: '#111111' }],
-    ['fz-topup-blood-strike', { name: 'Blood Strike', providerFamily: 'topup', logoUrl: '/bs.png', currencyIconUrl: '/bs-coin.png' }],
-  ]);
-  const ffDoc = sync.newCentralOneGameDoc(ff, { provider: 'centralone' }, sync.pickFazerPresentation(ff, fazerGames), ts);
+  const ffDoc = sync.newCentralOneGameDoc(ff, { provider: 'centralone' }, sync.pickKnownGamePresentation(ff), ts);
   assert.equal(ffDoc.active, false);
   assert.equal(ffDoc.name, 'Free Fire');
   assert.equal(ffDoc.shortName, 'Free Fire');
-  assert.equal(ffDoc.logoUrl, '/ff-logo.png');
-  assert.equal(ffDoc.coverUrl, '/ff-cover.png');
-  assert.equal(ffDoc.accentColor, '#111111');
   assert.equal(ffDoc.currencyLabel, 'Diamantes');
   assert.equal(ffDoc.provider, 'centralone');
   assert.equal(ffDoc.playerIdLabel, 'ID de jugador');
 
-  const bsDoc = sync.newCentralOneGameDoc(bs, {}, sync.pickFazerPresentation(bs, fazerGames), ts);
+  const bsDoc = sync.newCentralOneGameDoc(bs, {}, sync.pickKnownGamePresentation(bs), ts);
   assert.equal(bsDoc.active, true);
   assert.equal(bsDoc.sortOrder, 100000200);
-  assert.equal(bsDoc.logoUrl, '/bs.png');
-  assert.equal(bsDoc.currencyIconUrl, '/bs-coin.png');
   assert.equal(bsDoc.currencyLabel, 'Oro');
-  assert.equal(sync.pickFazerPresentation({ ...bs, familyName: 'Juego Nuevo' }, fazerGames), null);
+  assert.equal(sync.pickKnownGamePresentation({ ...bs, familyName: 'Juego Nuevo' }), null);
 });
 
 // ---------------------------------------------------------------------------
@@ -641,7 +632,7 @@ const PRICING = { marginPercent: 20, roundToUsd: 0.05 };
 test('planFreeFireExtras: sin Free Fire LATAM no hace nada', () => {
   const plan = sync.planFreeFireExtras({
     freeFire: null,
-    inefableProducts: { 'free-fire': seededFreeFire(), 'freefire-id': [] },
+    baseFreeFireProducts: { 'free-fire': seededFreeFire(), 'freefire-id': [] },
     existingIds: new Set(),
     marker: new Set(),
     pricing: PRICING,
@@ -660,7 +651,7 @@ test('planFreeFireExtras: añade pases y niveles sin duplicar packageIds; tarjet
       offer(PKG_BOOYAH, 'Booyah Pass', 'special'),
       offer('dm-100', '100 Diamantes', 'package', { amount: 100 }),
     ]),
-    inefableProducts: { 'free-fire': seededFreeFire(), 'freefire-id': [] },
+    baseFreeFireProducts: { 'free-fire': seededFreeFire(), 'freefire-id': [] },
     existingIds: new Set(),
     marker: new Set(),
     pricing: PRICING,
@@ -727,7 +718,7 @@ test('planFreeFireExtras: añade pases y niveles sin duplicar packageIds; tarjet
 test('planFreeFireExtras: d) clona ff-co-nivel-* y el pase Booyah a freefire-id', () => {
   const plan = sync.planFreeFireExtras({
     freeFire: freeFirePlan([offer('dm-100', '100 Diamantes', 'package', { amount: 100 })]),
-    inefableProducts: { 'free-fire': seededFreeFire(), 'freefire-id': [] },
+    baseFreeFireProducts: { 'free-fire': seededFreeFire(), 'freefire-id': [] },
     existingIds: new Set(),
     marker: new Set(),
     pricing: PRICING,
@@ -755,7 +746,7 @@ test('planFreeFireExtras: respeta el marcador, lo existente y un juego inexisten
   ];
   const plan = sync.planFreeFireExtras({
     freeFire: freeFirePlan([offer(PKG_LVL6, 'Level Up 6', 'level_up', { amount: 6 }), offer('lvl-40', 'Level Up 40', 'level_up', { amount: 40 })]),
-    inefableProducts: { 'free-fire': seededFreeFire(), 'freefire-id': existing },
+    baseFreeFireProducts: { 'free-fire': seededFreeFire(), 'freefire-id': existing },
     existingIds: new Set([`${ffLatamId}--nivel-completo`]),
     marker: new Set(['free-fire--co-lvl-40', 'freefire-id--co-nivel-completo']),
     pricing: PRICING,
@@ -770,7 +761,7 @@ test('planFreeFireExtras: respeta el marcador, lo existente y un juego inexisten
 
   const missing = sync.planFreeFireExtras({
     freeFire: freeFirePlan([offer('lvl-40', 'Level Up 40', 'level_up', { amount: 40 })]),
-    inefableProducts: { 'free-fire': seededFreeFire(), 'freefire-id': null },
+    baseFreeFireProducts: { 'free-fire': seededFreeFire(), 'freefire-id': null },
     existingIds: new Set(),
     marker: new Set(),
     pricing: PRICING,
@@ -786,7 +777,7 @@ test('planFreeFireExtras: un extra borrado por el admin no vuelve con otro id (b
   const marker = new Set([`freefire-id--co-${PKG_LVL6}`]);
   const withOffer = sync.planFreeFireExtras({
     freeFire: freeFirePlan([offer(PKG_LVL6, 'Level Up 6', 'level_up', { amount: 6 })]),
-    inefableProducts: { 'free-fire': seededFreeFire(), 'freefire-id': [] },
+    baseFreeFireProducts: { 'free-fire': seededFreeFire(), 'freefire-id': [] },
     existingIds: new Set(),
     marker,
     pricing: PRICING,
@@ -799,7 +790,7 @@ test('planFreeFireExtras: un extra borrado por el admin no vuelve con otro id (b
   // Aunque la oferta ya no venga en el catálogo, el marcador sigue cubriendo.
   const withoutOffer = sync.planFreeFireExtras({
     freeFire: freeFirePlan([]),
-    inefableProducts: { 'free-fire': seededFreeFire(), 'freefire-id': [] },
+    baseFreeFireProducts: { 'free-fire': seededFreeFire(), 'freefire-id': [] },
     existingIds: new Set(),
     marker,
     pricing: PRICING,
@@ -811,7 +802,7 @@ test('planFreeFireExtras: un extra borrado por el admin no vuelve con otro id (b
   // trae esa oferta: b) no la crea como `freefire-id--co-<lvl6>`.
   const reverse = sync.planFreeFireExtras({
     freeFire: freeFirePlan([offer(PKG_LVL6, 'Level Up 6', 'level_up', { amount: 6 })]),
-    inefableProducts: { 'free-fire': seededFreeFire(), 'freefire-id': [] },
+    baseFreeFireProducts: { 'free-fire': seededFreeFire(), 'freefire-id': [] },
     existingIds: new Set(),
     marker: new Set(['freefire-id--ff-co-nivel-6']),
     pricing: PRICING,
@@ -827,7 +818,7 @@ test('planFreeFireExtras: una oferta sin stock en Central One no se crea (ni se 
       offer(PKG_LVL6, 'Level Up 6', 'level_up', { amount: 6, stock: 0, providerAvailable: false }),
       offer('lvl-40', 'Level Up 40', 'level_up', { amount: 40, stock: 0, providerAvailable: false }),
     ]),
-    inefableProducts: { 'free-fire': seededFreeFire(), 'freefire-id': [] },
+    baseFreeFireProducts: { 'free-fire': seededFreeFire(), 'freefire-id': [] },
     existingIds: new Set(),
     marker: new Set(),
     pricing: PRICING,
@@ -843,7 +834,7 @@ test('planFreeFireExtras: una oferta sin stock en Central One no se crea (ni se 
   // Con stock de nuevo (no quedó en el marcador) se crea.
   const later = sync.planFreeFireExtras({
     freeFire: freeFirePlan([offer('lvl-40', 'Level Up 40', 'level_up', { amount: 40 })]),
-    inefableProducts: { 'free-fire': seededFreeFire(), 'freefire-id': [] },
+    baseFreeFireProducts: { 'free-fire': seededFreeFire(), 'freefire-id': [] },
     existingIds: new Set(),
     marker: new Set(),
     pricing: PRICING,
@@ -853,7 +844,7 @@ test('planFreeFireExtras: una oferta sin stock en Central One no se crea (ni se 
 });
 
 test('findExtrasAtLoss: extras activos cuyo costo alcanza el precio', () => {
-  const inefableProducts = {
+  const baseFreeFireProducts = {
     'free-fire': [
       { id: 'free-fire--co-a', centralOneExtra: true, active: true, priceUsd: 1, calls: [{ packageId: 'a', quantity: 1 }] },
       { id: 'free-fire--co-b', centralOneExtra: true, active: true, priceUsd: 5, calls: [{ packageId: 'b', quantity: 1 }] },
@@ -869,7 +860,7 @@ test('findExtrasAtLoss: extras activos cuyo costo alcanza el precio', () => {
     { productId: 'a', costUsd: 1.2 },
     { productId: 'b', costUsd: 1.5 },
   ];
-  assert.deepEqual(sync.findExtrasAtLoss(inefableProducts, offers), ['free-fire--co-a', 'freefire-id--co-nivel-completo']);
+  assert.deepEqual(sync.findExtrasAtLoss(baseFreeFireProducts, offers), ['free-fire--co-a', 'freefire-id--co-nivel-completo']);
 });
 
 // ---------------------------------------------------------------------------

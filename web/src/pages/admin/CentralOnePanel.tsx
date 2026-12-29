@@ -1,7 +1,7 @@
 /**
  * Central One en la configuración: saldo, sincronización del catálogo y webhook.
  *
- * Reemplaza el bloque de FazerCards. La diferencia de fondo es que la
+ * Panel de sincronización y webhook de Central One.
  * sincronización ya no la conduce el navegador por lotes: el botón sólo la
  * encola (un trigger la corre en segundo plano, igual que la programada cada
  * hora) y aquí se sigue su avance en el historial. Cerrar la pestaña a mitad
@@ -105,8 +105,7 @@ function SyncRunRow({ run }: { run: CentralOneSyncRun }) {
     skipped.length > 0 ||
     (summary?.errors.length ?? 0) > 0 ||
     (summary?.extrasCreated.length ?? 0) > 0 ||
-    (summary?.extrasAtLoss?.length ?? 0) > 0 ||
-    Boolean(summary?.fazerRetired);
+    (summary?.extrasAtLoss?.length ?? 0) > 0;
 
   return (
     <li className="rounded-xl bg-base-900/60 px-3 py-2 text-xs">
@@ -123,12 +122,6 @@ function SyncRunRow({ run }: { run: CentralOneSyncRun }) {
           <summary className="cursor-pointer font-semibold text-neon-crimson">Detalle</summary>
           <div className="mt-1 space-y-1 text-slate-400">
             {run.error && <p className="text-red-300">{run.error}</p>}
-            {summary?.fazerRetired && (
-              <p>
-                FazerCards retirado: {summary.fazerRetired.games} juegos y {summary.fazerRetired.products} productos
-                ocultos (no se borraron).
-              </p>
-            )}
             {summary && summary.extrasCreated.length > 0 && (
               <p>
                 Extras de Free Fire creados ({summary.extrasCreated.length}):{' '}

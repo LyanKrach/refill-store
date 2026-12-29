@@ -14,111 +14,68 @@ import { getConfig } from './settings';
 import type { NonDirectPricingRule } from '../types/models';
 import { DEFAULT_PLAYER_FIELD } from '../types/models';
 import { paginate, type Page } from '../lib/pagination';
-import { FAZER_FREE_FIRE_ID, INEFABLE_FREE_FIRE_ID } from '../lib/storefront';
 import { slugify } from '../lib/ids';
-import { resolveFazerValidationCategory } from '../lib/validation';
+import { resolvePlayerValidationCategory } from '../lib/validation';
 import { resolveRegionInfo, extractPackageRegionNotice, compareCatalogGames } from '../lib/regions';
 import { invalidatePublicCatalogCache } from '../lib/publicCatalogCache';
+import { isCentralOneProvider, normalizeReadProvider } from './providers';
 import type { Game, PlayerField, Product, PublicProduct } from '../types/models';
+
+const PRIMARY_FREE_FIRE_ID = 'free-fire';
+const ALT_FREE_FIRE_ID = 'freefire-id';
+
+function hydrateGameProvider(game: Game): Game {
+  const normalized = normalizeReadProvider(game.provider);
+  return normalized === game.provider ? game : { ...game, provider: normalized };
+}
 
 export async function listGames(options: { onlyActive?: boolean } = {}): Promise<Game[]> {
   const snap = await games().orderBy('sortOrder', 'asc').get();
-  const all = snap.docs.map((doc) => ({ id: doc.id, ...doc.data() }) as Game);
+  const all = snap.docs.map((doc) => hydrateGameProvider({ id: doc.id, ...doc.data() } as Game));
   return options.onlyActive ? all.filter((game) => game.active) : all;
 }
 
-export type FazerFamily = 'topup' | 'gift_card' | 'game_key' | 'streaming' | 'ia';
-/** Familia del catálogo sincronizado de la tienda .com (FazerCards o Central One). */
-export type StorefrontFamily = FazerFamily;
+export type CatalogFamily = 'topup' | 'gift_card' | 'game_key' | 'streaming' | 'ia';
 
-/**
- * Proveedores cuyo catálogo sincronizado se lista en la tienda .com.
- *
- * FazerCards sigue aquí aunque sus juegos queden ocultos tras la migración:
- * la consulta filtra por `active`, así que no se muestran, y si el panel
- * reactiva uno a mano vuelve a aparecer sin tocar código. Central One es el
- * catálogo nuevo. Nunca se añade `inefable`: sus juegos entran por las reglas
- * propias (Free Fire y manuales) y contarlos aquí los duplicaría.
- */
-export const STOREFRONT_PROVIDERS = ['fazercards', 'centralone'] as const;
-type StorefrontProvider = (typeof STOREFRONT_PROVIDERS)[number];
+/** Proveedores cuyo catálogo sincronizado se consulta por índice compuesto. */
+export const CATALOG_SYNC_PROVIDERS = ['centralone'] as const;
 
-function isStorefrontProvider(provider: Game['provider']): provider is StorefrontProvider {
-  return provider === 'fazercards' || provider === 'centralone';
+function isSyncedCatalogProvider(provider: Game['provider']): boolean {
+  return isCentralOneProvider(provider);
 }
-
-/** Prefijo del id de documento que genera cada sincronización. */
-const STOREFRONT_ID_PREFIXES: Record<StorefrontProvider, string> = {
-  fazercards: 'fz-',
-  centralone: 'co-',
-};
 
 /**
  * Juegos fijados al inicio de la portada, en este orden.
- *
- * Los ids de Central One no se fijan aquí: dependen del `product_family_id`
- * del proveedor y la sincronización ya les asigna `sortOrder` por prioridad
- * (Free Fire 10, Blood Strike 20…), que es el desempate tras estos fijos.
- * Los `fz-*` quedan para la convivencia previa al corte: inactivos, se
- * descartan solos.
  */
-const HOME_PRIORITY: Partial<Record<FazerFamily, string[]>> = {
-  topup: [
-    FAZER_FREE_FIRE_ID,
-    'freefire-id',
-    INEFABLE_FREE_FIRE_ID,
-    'fz-topup-blood-strike',
-    'fz-topup-pubg-mobile-auto',
-    'fz-topup-mobile-legends-global',
-    'fz-topup-delta-force',
-    'fz-topup-genshin-impact-global',
-    'fz-topup-farlight-84',
-  ],
-  gift_card: [
-    'fz-gift_card-google-play-es',
-    'fz-gift_card-app-store-itunes-es',
-    'fz-gift_card-app-store-itunes-mx',
-    'fz-gift_card-steam-wallet-mx',
-    'fz-gift_card-roblox-global',
-    'fz-gift_card-roblox-mx',
-  ],
+const HOME_PRIORITY: Partial<Record<CatalogFamily, string[]>> = {
+  topup: [ALT_FREE_FIRE_ID, PRIMARY_FREE_FIRE_ID],
 };
 
 /** Juego del catálogo sincronizado, visible y de la familia pedida. */
-function isListedStorefrontGame(game: Game, family: FazerFamily): boolean {
+function isListedCatalogGame(game: Game, family: CatalogFamily): boolean {
   return (
     game.active &&
     (game.productCount ?? 1) > 0 &&
-    isStorefrontProvider(game.provider) &&
+    isSyncedCatalogProvider(game.provider) &&
     game.providerFamily === family
   );
 }
 
 /**
- * Busca categorías por el ID normalizado que genera la sincronización.
- * Firestore recorre únicamente los prefijos solicitados (`co-…` y `fz-…`); no
- * descarga el catálogo completo para buscarlo en el teléfono.
- *
- * El cursor es el id del último documento devuelto. Los rangos se recorren en
- * orden de id (`co-` < `fz-`), así que un cursor de un rango posterior salta
- * los anteriores y uno de un rango anterior empieza el siguiente desde cero:
- * ninguna categoría se repite ni se pierde entre páginas.
+ * Busca categorías por el ID normalizado que genera la sincronización (`co-…`).
  */
-export async function searchStorefrontGamesByFamily(
-  family: FazerFamily,
+export async function searchCatalogGamesByFamily(
+  family: CatalogFamily,
   search: string,
   options: { cursor?: string; limit: number }
 ): Promise<Page<Game>> {
   const slug = slugify(search);
-  const prefixes = STOREFRONT_PROVIDERS.map((provider) => `${STOREFRONT_ID_PREFIXES[provider]}${family}-${slug}`).sort();
+  const prefix = `co-${family}-${slug}`;
+  const end = `${prefix}\uf8ff`;
   const batchSize = Math.max(options.limit + 1, 30);
   const items: Game[] = [];
 
-  for (const prefix of prefixes) {
-    if (items.length > options.limit) break;
-    const end = `${prefix}\uf8ff`;
-    // El cursor ya pasó este rango completo.
-    if (options.cursor && !options.cursor.startsWith(prefix) && options.cursor > end) continue;
+  if (!(options.cursor && !options.cursor.startsWith(prefix) && options.cursor > end)) {
     let after = options.cursor?.startsWith(prefix) ? options.cursor : undefined;
     let exhausted = false;
 
@@ -132,8 +89,8 @@ export async function searchStorefrontGamesByFamily(
       exhausted = snap.empty || snap.size < batchSize;
       for (const doc of snap.docs) {
         after = doc.id;
-        const game = { id: doc.id, ...doc.data() } as Game;
-        if (isListedStorefrontGame(game, family)) {
+        const game = hydrateGameProvider({ id: doc.id, ...doc.data() } as Game);
+        if (isListedCatalogGame(game, family)) {
           items.push(game);
           if (items.length > options.limit) break;
         }
@@ -147,15 +104,13 @@ export async function searchStorefrontGamesByFamily(
   };
 }
 
-/** Lee sólo una familia activa del catálogo sincronizado (FazerCards y Central One). */
-export async function listStorefrontGamesByFamily(
-  family: FazerFamily,
+/** Lee sólo una familia activa del catálogo sincronizado de Central One. */
+export async function listCatalogGamesByFamily(
+  family: CatalogFamily,
   limit?: number
 ): Promise<Game[]> {
-  // `in` usa el mismo índice compuesto que la igualdad (provider, providerFamily,
-  // active, sortOrder, __name__): no hace falta un índice nuevo.
   let query = games()
-    .where('provider', 'in', [...STOREFRONT_PROVIDERS])
+    .where('provider', '==', 'centralone')
     .where('providerFamily', '==', family)
     .where('active', '==', true)
     .orderBy('sortOrder', 'asc')
@@ -163,22 +118,23 @@ export async function listStorefrontGamesByFamily(
   if (limit !== undefined) query = query.limit(limit * 3);
   const snap = await query.get();
   const visible = snap.docs
-    .map((doc) => ({ id: doc.id, ...doc.data() }) as Game)
+    .map((doc) => hydrateGameProvider({ id: doc.id, ...doc.data() } as Game))
     .filter((game) => (game.productCount ?? 1) > 0);
   return limit !== undefined ? visible.slice(0, limit) : visible;
 }
 
 /** Portada: mantiene las categorías principales visibles sin leer la familia completa. */
-export async function listStorefrontHomeGamesByFamily(family: FazerFamily, limit: number): Promise<Game[]> {
+export async function listCatalogHomeGamesByFamily(family: CatalogFamily, limit: number): Promise<Game[]> {
   const [firstPage, ...pinned] = await Promise.all([
-    listStorefrontGamesByFamily(family, limit),
+    listCatalogGamesByFamily(family, limit),
     ...(HOME_PRIORITY[family] ?? []).map(async (id) => {
       const snap = await games().doc(id).get();
       if (!snap.exists) return null;
-      const game = { id: snap.id, ...snap.data() } as Game;
-      const accepted = id === INEFABLE_FREE_FIRE_ID || id === 'freefire-id' || (game.manual && game.provider === 'inefable')
-        ? family === 'topup' && (game.provider ?? 'inefable') === 'inefable'
-        : isStorefrontProvider(game.provider) && game.providerFamily === family;
+      const game = hydrateGameProvider({ id: snap.id, ...snap.data() } as Game);
+      const accepted =
+        id === PRIMARY_FREE_FIRE_ID || id === ALT_FREE_FIRE_ID
+          ? family === 'topup'
+          : isSyncedCatalogProvider(game.provider) && game.providerFamily === family;
       return game.active && (game.productCount ?? 1) > 0 && accepted ? game : null;
     }),
   ]);
@@ -204,62 +160,50 @@ export async function incrementGameSales(gameId: string): Promise<void> {
 }
 
 /**
- * Juegos creados a mano desde el panel que despachan por Inefable.
- *
- * Las listas de la tienda principal sólo consultan el catálogo sincronizado
- * (`provider in ['fazercards','centralone']`), así que estos juegos no
- * aparecerían aunque estén activos. Son pocos, por eso se leen por el flag
- * `manual` (índice simple) y se filtran en memoria. Siempre son recargas, así
- * que sólo entran en la familia `topup`.
+ * Juegos creados a mano desde el panel (manuales, personalizados o de Central One manual).
  */
-export async function listManualInefableGames(): Promise<Game[]> {
+export async function listManualTopupGames(): Promise<Game[]> {
   const snap = await games().where('manual', '==', true).get();
   return snap.docs
-    .map((doc) => ({ id: doc.id, ...doc.data() }) as Game)
+    .map((doc) => hydrateGameProvider({ id: doc.id, ...doc.data() } as Game))
     .filter(
       (game) =>
         game.active &&
-        game.provider !== 'fazercards' &&
-        game.provider !== 'inefable' &&
         (!game.providerFamily || game.providerFamily === 'topup')
     )
     .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.id.localeCompare(b.id));
 }
 
-export async function listManualGamesByFamily(family: FazerFamily): Promise<Game[]> {
+export async function listManualGamesByFamily(family: CatalogFamily): Promise<Game[]> {
   const snap = await games().where('manual', '==', true).get();
   return snap.docs
-    .map((doc) => ({ id: doc.id, ...doc.data() }) as Game)
+    .map((doc) => hydrateGameProvider({ id: doc.id, ...doc.data() } as Game))
     .filter((game) => game.active && game.providerFamily === family)
     .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.id.localeCompare(b.id));
 }
 
 /**
- * Cuenta categorías visibles sin leer cada documento del catálogo.
- *
- * Una sola agregación con `in`: cada juego cuenta una vez aunque haya dos
- * proveedores. Los juegos de Inefable (Free Fire y manuales) no entran aquí;
- * los suma `GET /catalog`, que es quien los añade a la lista.
+ * Cuenta categorías visibles del catálogo sincronizado sin leer cada documento.
  */
-export async function countStorefrontGamesByFamily(family: FazerFamily): Promise<number> {
-  const result = await games().where('provider', 'in', [...STOREFRONT_PROVIDERS]).where('providerFamily', '==', family)
+export async function countCatalogGamesByFamily(family: CatalogFamily): Promise<number> {
+  const result = await games().where('provider', '==', 'centralone').where('providerFamily', '==', family)
     .where('active', '==', true).count().get();
   return result.data().count;
 }
 
 /** Lista una familia con cursor para que el catálogo grande no se lea completo. */
-export async function pageStorefrontGamesByFamily(
-  family: FazerFamily,
+export async function pageCatalogGamesByFamily(
+  family: CatalogFamily,
   options: { cursor?: string; limit: number }
 ): Promise<Page<Game>> {
   const query = games()
-    .where('provider', 'in', [...STOREFRONT_PROVIDERS])
+    .where('provider', '==', 'centralone')
     .where('providerFamily', '==', family)
     .where('active', '==', true);
   const page = await paginate(
     query,
     { orderBy: 'sortOrder', direction: 'asc', cursor: options.cursor, limit: options.limit, withTotal: !options.cursor },
-    (id, data) => ({ id, ...data }) as Game
+    (id, data) => hydrateGameProvider({ id, ...data } as Game)
   );
   return {
     ...page,
@@ -267,18 +211,10 @@ export async function pageStorefrontGamesByFamily(
   };
 }
 
-// Nombres anteriores, cuando el catálogo .com era sólo FazerCards. Se conservan
-// como alias para no romper a quien los importe; ya cubren ambos proveedores.
-export const searchFazerGamesByFamily = searchStorefrontGamesByFamily;
-export const listFazerGamesByFamily = listStorefrontGamesByFamily;
-export const listFazerHomeGamesByFamily = listStorefrontHomeGamesByFamily;
-export const countFazerGamesByFamily = countStorefrontGamesByFamily;
-export const pageFazerGamesByFamily = pageStorefrontGamesByFamily;
-
 export async function getGame(gameId: string): Promise<Game> {
   const snap = await games().doc(gameId).get();
   if (!snap.exists) throw notFound('Ese juego no existe.');
-  return { id: snap.id, ...snap.data() } as Game;
+  return hydrateGameProvider({ id: snap.id, ...snap.data() } as Game);
 }
 
 /**
@@ -452,12 +388,8 @@ const HOK_CURRENCY: KnownCurrency = { label: 'Tokens', iconUrl: '/coins/token-ho
 const MARVEL_CURRENCY: KnownCurrency = { label: 'Lattice', iconUrl: '/coins/lattice-marvel.svg' };
 
 const KNOWN_CURRENCY_BY_ID: Record<string, KnownCurrency> = {
-  [INEFABLE_FREE_FIRE_ID]: FREE_FIRE_CURRENCY,
+  [PRIMARY_FREE_FIRE_ID]: FREE_FIRE_CURRENCY,
   'freefire-id': FREE_FIRE_CURRENCY,
-  'fz-topup-blood-strike': BLOOD_STRIKE_CURRENCY,
-  'fz-topup-mobile-legends-global': MLBB_CURRENCY,
-  'fz-topup-honor-of-kings': HOK_CURRENCY,
-  'fz-topup-marvel-rivals': MARVEL_CURRENCY,
 };
 
 /**
@@ -512,11 +444,12 @@ export function toPublicGame(game: Game): Game {
   void _providerOfferId;
   const known = knownCurrencyFor(publicGame);
   const currentIconUrl = publicGame.currencyIconUrl?.trim() ?? '';
-  const expiredCanvaIcon = publicGame.id === INEFABLE_FREE_FIRE_ID && currentIconUrl.includes('media.canva.com');
+  const expiredCanvaIcon = publicGame.id === PRIMARY_FREE_FIRE_ID && currentIconUrl.includes('media.canva.com');
   const regionInfo = resolveRegionInfo(publicGame.region, publicGame.name, publicGame.shortName);
 
   return {
     ...publicGame,
+    provider: normalizeReadProvider(publicGame.provider),
     regionCode: publicGame.regionCode || regionInfo.regionCode,
     regionLabel: publicGame.regionLabel || regionInfo.regionLabel,
     regionBadge: publicGame.regionBadge || regionInfo.regionBadge,
@@ -560,8 +493,8 @@ export function assertPurchasable(product: Product, game: Game): void {
  *
  * El tope se limita al catálogo nuevo: los juegos `co-*` que crea la
  * sincronización y los extras que ella misma cuelga de Free Fire
- * (`centralOneExtra`). Los productos sembrados de Central One en juegos de
- * Inefable (oro de `blood-strike`, `ff-co-nivel-*`, `ff-m-pase-booyah`) ya se
+ * (`centralOneExtra`). Los productos sembrados de Central One en juegos base
+ * (oro de `blood-strike`, `ff-co-nivel-*`, `ff-m-pase-booyah`) ya se
  * vendían de a varias unidades —cada una sale con su llave y `quantity: 1`—
  * y no deben cambiar con la migración.
  */
@@ -826,7 +759,7 @@ export function resolvePlayerFields(game: Game): PlayerField[] {
   // Los juegos de Central One ya traen sus campos del `target_schema` del
   // proveedor (claves, etiquetas, opciones de servidor): forzar aquí el molde
   // «User ID / Zone ID» de MLBB pisaría lo que pide el producto real.
-  const validation = game.provider === 'centralone' ? null : resolveFazerValidationCategory(game);
+  const validation = game.provider === 'centralone' ? null : resolvePlayerValidationCategory(game);
   if (
     validation?.categoryId === 'mobile_legends' ||
     validation?.categoryId === 'magic_chess_gogo_global' ||
@@ -961,7 +894,7 @@ export function assertValidPlayerId(playerId: string, game: Game): void {
 /**
  * Recalcula `productCount` y `minPriceUsd` de un juego creado a mano.
  *
- * La portada de FazerCards lee ese resumen del juego en lugar de sus productos;
+ * La portada lee ese resumen del juego en lugar de sus productos;
  * en los juegos sincronizados lo escribe la sincronización, en los manuales se
  * mantiene aquí cada vez que el panel toca uno de sus productos.
  */
@@ -1386,7 +1319,7 @@ export function isTemporarilyOutOfStockCentralOneGame(
  * (caché ligera de 15 s) para que la tienda pública pueda reactivarlos en
  * tiempo real apenas el stock vivo vuelva a ser positivo.
  */
-export async function listOutOfStockCentralOneGames(family?: FazerFamily): Promise<Game[]> {
+export async function listOutOfStockCentralOneGames(family?: CatalogFamily): Promise<Game[]> {
   const nowMs = Date.now();
   let list: Game[];
   if (nowMs < outOfStockCoCache.expiresAt) {

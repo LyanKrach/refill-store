@@ -75,6 +75,8 @@ export const COLLECTIONS = {
   couponRedemptions: 'couponRedemptions',
   /** Carritos sincronizados entre dispositivos por UID (expiran a las 24h). */
   userCarts: 'userCarts',
+  /** Proveedores personalizados gestionados desde el panel admin. */
+  providers: 'providers',
 } as const;
 
 export const CONFIG_DOC_ID = 'app';
@@ -107,6 +109,7 @@ export const phoneLinkChallenges = () => db.collection(COLLECTIONS.phoneLinkChal
 export const phoneLinkCodes = () => db.collection(COLLECTIONS.phoneLinkCodes);
 export const couponRedemptions = () => db.collection(COLLECTIONS.couponRedemptions);
 export const userCarts = () => db.collection(COLLECTIONS.userCarts);
+export const providers = () => db.collection(COLLECTIONS.providers);
 export const configDoc = () => db.collection(COLLECTIONS.config).doc(CONFIG_DOC_ID);
 /** Configuración privada de la tienda (alertas, adminNumber, márgenes, email). */
 export const privateAppConfigDoc = () => db.collection('privateConfig').doc('app');
@@ -118,9 +121,9 @@ export const privateSecurityConfigDoc = () => db.collection('privateConfig').doc
 export const privateChatbotConfigDoc = () => db.collection('privateConfig').doc('chatbot');
 export const privateWhatsappSyncConfigDoc = () => db.collection('privateConfig').doc('whatsappSync');
 /**
- * Estado privado de Central One: última sync, marcador del retiro de
- * FazerCards, extras de Free Fire ya creados y último aviso del webhook.
- * Vive en `privateConfig` porque `config` sólo expone `app` al público.
+ * Estado privado de Central One: última sync, extras de Free Fire ya creados
+ * y último aviso del webhook. Vive en `privateConfig` porque `config` sólo
+ * expone `app` al público.
  */
 export const privateCentralOneConfigDoc = () => db.collection('privateConfig').doc('centralOne');
 /**

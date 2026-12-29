@@ -3,7 +3,6 @@ import { FieldValue } from 'firebase-admin/firestore';
 import { GEMINI_API_KEY, geminiModel } from '../config/env';
 import { failedPrecondition, providerError } from '../lib/errors';
 import { log } from '../lib/logger';
-import { belongsToStorefront, type Storefront } from '../lib/storefront';
 import { normalizeLadder } from '../lib/tiers';
 import type { AppConfig, ChatbotProfile, Game, Product, PublicProduct } from '../types/models';
 import {
@@ -393,8 +392,7 @@ function paymentContext(config: AppConfig): { methods: string[]; details: string
 }
 
 export async function answerSupportQuestion(
-  history: ChatHistoryMessage[],
-  storefront: Storefront
+  history: ChatHistoryMessage[]
 ): Promise<SupportAnswer> {
   const config = await getConfig();
   if (!config.supportBot.enabled) {
@@ -420,9 +418,7 @@ export async function answerSupportQuestion(
     .filter((message) => message.role === 'user')
     .map((message) => message.content)
     .join(' ');
-  const visibleActiveGames = allGames.filter(
-    (game) => belongsToStorefront(game, storefront) && (game.productCount ?? 1) > 0
-  );
+  const visibleActiveGames = allGames.filter((game) => (game.productCount ?? 1) > 0);
   const relevantGames = selectRelevantGames(questionContext, visibleActiveGames);
   const directMatchedGameIds = new Set(relevantGames.map((game) => game.id));
   const initialProducts = await Promise.all(

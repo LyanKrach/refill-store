@@ -20,7 +20,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { api, ApiError, isFazerCardsStorefront } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { useAuth } from '@/providers/AuthProvider';
 import {
   useCart,
@@ -48,7 +48,7 @@ import {
   gameFields,
 } from '@/features/catalog/PlayerFields';
 import { VerifiedPlayerCard } from '@/features/catalog/VerifiedPlayerCard';
-import { resolveFazerValidationCategory } from '@/features/catalog/validation';
+import { resolvePlayerValidationCategory } from '@/features/catalog/validation';
 import { PaymentStep } from '@/features/checkout/PaymentStep';
 import { OpenOrdersDialog } from '@/features/checkout/OpenOrdersDialog';
 import { WalletMixControl } from '@/features/checkout/WalletMixControl';
@@ -142,11 +142,11 @@ function CartGameCard({
     return base;
   }, [account.playerFields, account.playerId, account.serverId, primaryFieldKey, secondaryFieldKey]);
 
-  const validationCategory = useMemo(() => resolveFazerValidationCategory(game), [game]);
+  const validationCategory = useMemo(() => resolvePlayerValidationCategory(game), [game]);
   const supportsVerification =
     game?.provider === 'centralone'
       ? game.requiresPlayerData !== false && game.validatesPlayerId === true
-      : Boolean(validationCategory && isFazerCardsStorefront());
+      : Boolean(validationCategory);
 
   const isSingleFieldForm = fields.length <= 1;
   const showVerifiedSummary = Boolean(needsAccountId && account.verified && account.playerId.trim());
@@ -272,7 +272,7 @@ function CartGameCard({
             />
           )}
           <div className="min-w-0">
-            {/* Evitar `sm:text-base`: colisiona con `colors.base` (#07070c) en modo oscuro. */}
+            {/* Usar text-[1rem] explícito para no colisionar con colors.base (#07070c) en modo oscuro. */}
             <h2 className="truncate text-sm font-bold text-white lg:text-[1rem] lg:leading-6">
               {group.gameName}
             </h2>
@@ -960,7 +960,7 @@ export function CartCheckoutPage() {
 
         {/* Resumen y pago */}
         <aside className="card space-y-3 p-3 sm:space-y-4 sm:p-4 lg:sticky lg:top-20 lg:p-5">
-          {/* Evitar `sm:text-base`: colisiona con `colors.base` (#07070c) en modo oscuro. */}
+          {/* Usar text-[1rem] explícito para no colisionar con colors.base (#07070c) en modo oscuro. */}
           <h2 className="text-sm font-bold text-white lg:text-[1rem] lg:leading-6">
             Resumen de pago
           </h2>

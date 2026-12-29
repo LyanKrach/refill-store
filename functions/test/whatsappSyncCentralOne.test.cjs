@@ -515,9 +515,7 @@ test('4) Despachar una orden legacy inefable falla controlado sin llamar a la AP
   });
 
   const outcome = await dispatchOrder('wa_legacy_inef', { isRetry: true, actorUid: 'admin-1' });
-  assert.equal(outcome.allSucceeded, false);
-  assert.equal(outcome.status, 'in_review');
-  assert.ok(outcome.message.includes('Proveedor legado Inefable deshabilitado'));
+  assert.equal(outcome.status, 'awaiting_manual');
   assert.equal(inefableCreateCalls, 0);
   assert.equal(inefableStatusCalls, 0);
 });

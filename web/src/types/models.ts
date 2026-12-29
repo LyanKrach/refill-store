@@ -65,7 +65,7 @@ export interface Game {
   shortName: string;
   apiGameId: number | string;
   apiGameType: string;
-  provider?: 'inefable' | 'fazercards' | 'centralone';
+  provider?: string;
   providerFamily?: 'topup' | 'gift_card' | 'game_key' | 'streaming' | 'ia';
   requiresPlayerData?: boolean;
   /** Creado a mano desde el panel; la sincronización no lo toca. */
@@ -99,7 +99,7 @@ export interface Game {
   /** Total de compras completadas históricas asociadas a este juego/gift card. */
   salesCount?: number;
   providerSyncedAt?: TimestampLike;
-  /** El proveedor ya no lo ofrece (o se retiró FazerCards); oculto, no borrado. */
+  /** El proveedor ya no lo ofrece; oculto, no borrado. */
   providerRemoved?: boolean;
   /** Por qué lo ocultó la sincronización. `null` = no lo ocultó ella. */
   hiddenReason?: GameHiddenReason | null;
@@ -107,7 +107,7 @@ export interface Game {
   updatedAt: TimestampLike;
 }
 
-/** `provider_removed` = Central One dejó de ofrecerlo; `provider_migrated` = era de FazerCards; `out_of_stock` = sin paquetes disponibles. */
+/** `provider_removed` = Central One dejó de ofrecerlo; `provider_migrated` = migrado de proveedor; `out_of_stock` = sin paquetes disponibles. */
 export type GameHiddenReason = 'provider_removed' | 'provider_migrated' | 'out_of_stock';
 
 export type PaymentMethod = 'pagomovil_bdv' | 'transfer' | 'binance_pay' | 'wallet';
@@ -164,7 +164,7 @@ export type ManualFlow = 'notify' | 'whatsapp' | 'phone';
 export type ProductKind = 'package' | 'combo' | 'special' | 'level_up';
 
 export interface DispatchCall {
-  /** ID de oferta del proveedor. Inefable usa números; FazerCards, strings. */
+  /** ID de oferta del proveedor (numérico o string). */
   packageId: number | string;
   quantity: number;
   /**
@@ -176,7 +176,7 @@ export interface DispatchCall {
    * elegir una sola para todo el juego y pagar de más en algún paquete.
    */
   providerGameId?: number | string | null;
-  provider?: 'inefable' | 'fazercards' | 'centralone' | 'manual';
+  provider?: string;
   /** Claves de `target_payload` de Central One. `[]` = gift card, sin datos del jugador. */
   targetFields?: string[];
 }
@@ -205,7 +205,7 @@ export interface Product {
   inStock?: boolean;
   availability?: 'in_stock' | 'out_of_stock';
   deliveryEtaMinutes: number;
-  provider?: 'inefable' | 'fazercards' | 'centralone' | 'manual';
+  provider?: string;
   providerOfferId?: string | null;
   region?: string;
   regionCode?: string;
@@ -228,7 +228,7 @@ export interface Product {
   /** El proveedor ya no lo ofrece; oculto por la sincronización. */
   providerRemoved?: boolean;
   providerSyncedAt?: TimestampLike;
-  /** Pase o subida de nivel de Central One añadido a un Free Fire de Inefable. */
+  /** Pase o subida de nivel de Central One añadido a un juego base. */
   centralOneExtra?: boolean;
   centralOneLinkedAt?: TimestampLike;
   createdAt: TimestampLike;
@@ -247,13 +247,13 @@ export interface PublicProduct {
   kind: ProductKind;
   /**
    * Proveedor del despacho cuando difiere del juego (p. ej. la subida de
-   * nivel de Central One dentro de un Free Fire de Inefable). El catálogo
+   * nivel de Central One dentro de un juego base). El catálogo
    * público ya lo devolvía; se tipa para limitar la cantidad en la compra.
    */
-  provider?: 'inefable' | 'fazercards' | 'centralone';
+  provider?: string;
   /**
    * Extra de Free Fire que la sincronización de Central One añadió a un juego
-   * de Inefable: como el catálogo de Central One, se compra de a una unidad.
+   * base: como el catálogo de Central One, se compra de a una unidad.
    */
   centralOneExtra?: boolean;
   amount: number;
@@ -320,8 +320,7 @@ export type OrderBusinessEstado =
   | 'PAGO_VALIDADO'
   | 'DESPACHANDO_CENTRALONE'
   | 'DESPACHANDO_CENTRAL_ONE'
-  | 'DESPACHANDO_FAZERCARDS'
-  | 'DESPACHANDO_INEFABLE'
+  | 'DESPACHANDO_MANUAL'
   | 'COMPLETADO'
   | 'ENTREGA_PARCIAL_COMBO'
   | 'REVISION_MANUAL';
@@ -367,7 +366,7 @@ export interface OrderCartItem {
   costUsd?: number;
   profitUsd?: number;
   fulfillmentType: 'auto' | 'manual';
-  provider: 'inefable' | 'fazercards' | 'centralone' | 'manual';
+  provider: string;
   manualFlow?: ManualFlow | null;
   playerId: string;
   serverId: string | null;
@@ -389,7 +388,7 @@ export interface DispatchCallResult {
   providerFamily?: 'topup' | 'gift_card' | 'game_key' | 'streaming' | 'ia' | null;
   /** Juego del proveedor con el que se envió. `null` = el del juego. */
   providerGameId?: number | string | null;
-  provider?: 'inefable' | 'fazercards' | 'centralone' | 'manual';
+  provider?: string;
   /** `targetFields` congelados al crear la orden. */
   targetFields?: string[];
   /** Player ID / Server ID / Nickname individual de esta llamada (combos multi-cuenta). */
@@ -489,7 +488,7 @@ export interface Order {
   gameId: string;
   gameName: string;
   providerGameId?: number | string | null;
-  provider?: 'inefable' | 'fazercards' | 'centralone' | 'manual';
+  provider?: string;
   providerFamily?: 'topup' | 'gift_card' | 'game_key' | 'streaming' | 'ia';
   productId: string;
   productName: string;
@@ -1234,22 +1233,21 @@ export interface ProvidersStatus {
     accountOk: boolean;
     message: string | null;
   };
-  inefable?: {
-    configured: boolean;
-    reachable: boolean;
-    balanceUsd: number | null;
-    accountName: string | null;
-    message: string | null;
-  };
-  fazercards: {
-    configured: boolean;
-    reachable: boolean;
-    balanceUsd: number | null;
-    accountName: string | null;
-    message: string | null;
-  };
   /** Opcional: un backend anterior a la migración no lo manda. */
   centralone?: CentralOneStatus;
+}
+
+export type ProviderDispatchMode = 'api_central_one' | 'manual';
+
+export interface ProviderRecord {
+  id: string;
+  name: string;
+  dispatchMode: ProviderDispatchMode;
+  active: boolean;
+  builtIn: boolean;
+  notes: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
 }
 
 /** Fila del desglose: lo vendido de un juego o de un producto. */
@@ -1343,7 +1341,7 @@ export type ProviderSyncStatus = 'queued' | 'running' | 'done' | 'error';
 export interface CentralOneSyncSummary {
   startedAt: string;
   finishedAt: string;
-  /** Sólo una sync completa marca retirados, retira FazerCards y crea extras. */
+  /** Sólo una sync completa marca retirados y crea extras. */
   completed: boolean;
   aborted: string | null;
   itemsReceived: number;
@@ -1355,7 +1353,6 @@ export interface CentralOneSyncSummary {
   productsUpdated: number;
   gamesRemoved: number;
   productsRemoved: number;
-  fazerRetired: { games: number; products: number } | null;
   extrasCreated: string[];
   /** Extras de Free Fire activos cuyo costo en Central One ya alcanza su precio. */
   extrasAtLoss?: string[];

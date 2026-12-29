@@ -16,10 +16,8 @@ import { onDocumentCreated } from 'firebase-functions/v2/firestore';
 import {
   API_SECRETS,
   CENTRAL_ONE_API_KEY,
-  FAZERCARDS_API_KEY,
   FF_PROFILE_API_KEY,
   GMAIL_APP_PASSWORD,
-  INEFABLE_API_KEY,
   MAILTRAP_SMTP_PASS,
   PABILO_API_KEY,
   REGION,
@@ -82,8 +80,6 @@ export const expireOrders = onSchedule(
     // Sin sus llaves esa consulta respondía «no encontrada» y la orden se
     // reembolsaba aunque la recarga sí se hubiera entregado.
     secrets: [
-      INEFABLE_API_KEY,
-      FAZERCARDS_API_KEY,
       CENTRAL_ONE_API_KEY,
       FF_PROFILE_API_KEY,
       TELEGRAM_BOT_TOKEN,
@@ -135,8 +131,6 @@ export const resolveDispatches = onSchedule(
     // Los secretos se montan por función: sin declararlos aquí, la consulta al
     // proveedor saldría sin clave y el correo de entrega no se enviaría.
     secrets: [
-      INEFABLE_API_KEY,
-      FAZERCARDS_API_KEY,
       CENTRAL_ONE_API_KEY,
       FF_PROFILE_API_KEY,
       TELEGRAM_BOT_TOKEN,

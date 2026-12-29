@@ -26,12 +26,8 @@
  * pueden cambiar costo, stock y precio con margen de ofertas que ya existen.
  */
 import { Router } from 'express';
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import {
-  FAZERCARDS_WEBHOOK_SECRET,
-  FAZERCARDS_WEBHOOK_TOKEN,
-  INEFABLE_WEBHOOK_SECRET,
-  INEFABLE_WEBHOOK_TOKEN,
   centralOneWebhookSecret,
   telegramSupportWebhookSecret,
 } from '../config/env';
@@ -51,11 +47,7 @@ import * as adminAlerts from '../services/adminAlerts';
 import * as catalog from '../services/catalog';
 import * as centralOne from '../services/centralOne';
 import { centralOneProductProfitPolicy } from '../services/centralOneCatalogSync';
-import {
-  resolveCentralOneWebhookOrder,
-  resolveFazerProcessingOrder,
-  resolveProcessingOrder,
-} from '../services/dispatch';
+import { resolveCentralOneWebhookOrder } from '../services/dispatch';
 import { getConfig } from '../services/settings';
 import {
   consumePhoneLinkWebhook,
@@ -83,26 +75,6 @@ function equals(a: string, b: string): boolean {
   return bufA.length === bufB.length && timingSafeEqual(bufA, bufB);
 }
 
-/** El secreto del proveedor sólo se ve una vez; hasta entonces hay un marcador. */
-const PLACEHOLDERS = ['', 'PENDIENTE', 'CAMBIAME', 'TODO'];
-
-export function signatureIsValid(rawBody: Buffer | undefined, header: string | undefined): boolean {
-  const secret = INEFABLE_WEBHOOK_SECRET.value().trim();
-
-  // Fail-closed: sin secreto configurado se rechaza cualquier aviso sin firma válida.
-  if (PLACEHOLDERS.includes(secret.toUpperCase())) {
-    log.warn('Webhook de Inefable sin secreto de firma configurado (rechazado)');
-    return false;
-  }
-  if (!rawBody || !header) return false;
-
-  const esperada = createHmac('sha256', secret).update(rawBody).digest('hex');
-  // Algunos proveedores prefijan el algoritmo; se admite por si lo cambian.
-  const recibida = header.trim().replace(/^sha256=/i, '').toLowerCase();
-
-  return equals(esperada, recibida);
-}
-
 export function verifyTelegramSupportSecret(headerValue: string | string[] | undefined): boolean {
   const expected = telegramSupportWebhookSecret();
   if (!expected) return false;
@@ -110,130 +82,6 @@ export function verifyTelegramSupportSecret(headerValue: string | string[] | und
   if (!received) return false;
   return equals(expected, received.trim());
 }
-
-function fazerSignatureIsValid(
-  rawBody: Buffer | undefined,
-  headers: Record<string, string | string[] | undefined>
-): boolean {
-  const secret = FAZERCARDS_WEBHOOK_SECRET.value().trim();
-  if (PLACEHOLDERS.includes(secret.toUpperCase())) return false;
-  if (!rawBody) return false;
-  const expected = createHmac('sha256', secret).update(rawBody).digest('hex');
-  const names = [
-    'x-signature',
-    'x-webhook-signature',
-    'x-hub-signature-256',
-    'x-fazer-signature',
-    'x-fazercards-signature',
-    'x-fzr-signature',
-    'signature',
-  ];
-  return names.some((name) => {
-    const value = headers[name];
-    const received = (Array.isArray(value) ? value[0] : value)?.trim().replace(/^(sha256|hmac-sha256)=?/i, '').toLowerCase();
-    if (!received) return false;
-    const hex = /^[0-9a-f]{64}$/i.test(received) ? received : Buffer.from(received, 'base64').toString('hex');
-    return equals(expected, hex);
-  });
-}
-
-interface InefableWebhookBody {
-  event?: string;
-  event_type?: string;
-  order?: {
-    id?: number | string;
-    status?: string;
-    external_order_id?: string;
-    error?: string;
-  };
-}
-
-interface FazerWebhookBody {
-  event?: string;
-  type?: string;
-  order_id?: string | number;
-  orderId?: string | number;
-  order?: { id?: string | number; order_id?: string | number; status?: string };
-  data?: { id?: string | number; order_id?: string | number; order?: { id?: string | number }; status?: string };
-}
-
-webhooksRouter.post(
-  '/fazercards/:token',
-  webhookRateLimit,
-  asyncHandler(async (req, res) => {
-    const responder = (resultado: string) => res.status(200).json({ ok: true, resultado });
-    const token = FAZERCARDS_WEBHOOK_TOKEN.value().trim();
-    if (PLACEHOLDERS.includes(token.toUpperCase()) || !equals(req.params.token, token)) {
-      log.warn('Webhook de FazerCards con token inválido');
-      return responder('token inválido');
-    }
-
-    const rawBody = (req as unknown as { rawBody?: Buffer }).rawBody;
-    if (!fazerSignatureIsValid(rawBody, req.headers)) {
-      log.warn('Webhook de FazerCards con firma inválida');
-      return responder('firma inválida');
-    }
-
-    const body = (req.body ?? {}) as FazerWebhookBody;
-    if (body.event === 'webhook.test' || body.type === 'webhook.test') {
-      // Deja una evidencia verificable de que token + HMAC pasaron, sin guardar
-      // el payload ni secretos del proveedor.
-      log.info('Webhook de prueba de FazerCards validado');
-      return responder('test');
-    }
-    const providerOrderId = body.order?.id ?? body.order?.order_id ?? body.order_id ?? body.orderId ?? body.data?.order?.id ?? body.data?.order_id ?? body.data?.id;
-    if (providerOrderId === undefined || providerOrderId === null) return responder('sin id de pedido');
-
-    log.info('Webhook de FazerCards recibido', { providerOrderId: String(providerOrderId) });
-    return responder(await resolveFazerProcessingOrder(String(providerOrderId)));
-  })
-);
-
-webhooksRouter.post(
-  ['/inefable', '/inefable/:token'],
-  webhookRateLimit,
-  asyncHandler(async (req, res) => {
-    // Siempre 200 cuando el aviso está autenticado, para evitar reintentos
-    // innecesarios del proveedor; si falla autenticación (fail-closed) devuelve 401.
-    const responder = (resultado: string) => res.status(200).json({ ok: true, resultado });
-
-    const configuredToken = INEFABLE_WEBHOOK_TOKEN.value().trim();
-    const hasConfiguredToken = !PLACEHOLDERS.includes(configuredToken.toUpperCase());
-    if (req.params.token && (!hasConfiguredToken || !equals(req.params.token, configuredToken))) {
-      log.warn('Webhook de Inefable con token inválido');
-      return res.status(401).json({ ok: false, resultado: 'token inválido' });
-    }
-    const tokenValid = Boolean(
-      req.params.token && hasConfiguredToken && equals(req.params.token, configuredToken)
-    );
-
-    const rawBody = (req as unknown as { rawBody?: Buffer }).rawBody;
-    const firma = req.header('X-Webhook-Signature') ?? undefined;
-    const hmacValid = signatureIsValid(rawBody, firma);
-
-    if (!hmacValid && !tokenValid) {
-      log.warn('Webhook de Inefable rechazado por falta de firma o token válido');
-      return res.status(401).json({ ok: false, resultado: 'no autorizado' });
-    }
-
-    const body = (req.body ?? {}) as InefableWebhookBody;
-    const externalOrderId = body.order?.external_order_id?.trim();
-
-    log.info('Webhook de Inefable recibido', {
-      event: body.event_type ?? body.event ?? null,
-      externalOrderId: externalOrderId ?? null,
-      providerStatus: body.order?.status ?? null,
-      providerOrderId: body.order?.id ?? null,
-    });
-
-    if (!externalOrderId) return responder('sin external_order_id');
-
-    // Aquí NO se usa el estado del cuerpo: se resuelve preguntándole al
-    // proveedor, que es lo que hace que un aviso falsificado sea inofensivo.
-    const resultado = await resolveProcessingOrder(externalOrderId);
-    return responder(resultado);
-  })
-);
 
 // ---------------------------------------------------------------------------
 // Central One
@@ -525,7 +373,7 @@ export function freshProductChange(
 }
 
 /**
- * Extra de Free Fire que la sync añadió a un juego de Inefable (D10). No se
+ * Extra de Free Fire que la sync añadió a un juego base (D10). No se
  * actualiza desde aquí (el juego y el precio son del admin), pero un cambio de
  * Central One que lo deja a pérdida o fuera de venta se avisa.
  */
@@ -560,7 +408,7 @@ export function extraChangeProblem(
 
 /**
  * Oferta de la sincronización de Central One (`co-…`). Los extras de Free Fire
- * en juegos de Inefable y los productos sembrados no se tocan desde aquí.
+ * en juegos base y los productos sembrados no se tocan desde aquí.
  */
 function isSyncedCentralOneProduct(id: string, data: FirebaseFirestore.DocumentData): boolean {
   return (
@@ -596,7 +444,7 @@ async function alertExtraProblems(problems: Array<{ id: string; gameId: string; 
     severity: 'warning',
     title: 'Revisa extras de Free Fire',
     body: [
-      'Central One cambió ofertas que también se venden como extras en los Free Fire de Inefable. Esos productos no se actualizan solos: súbeles el precio o apágalos desde Productos.',
+      'Central One cambió ofertas que también se venden como extras en los juegos base de Free Fire. Esos productos no se actualizan solos: súbeles el precio o apágalos desde Productos.',
       ...due.map((item) => `• ${item.id} (${item.gameId}): ${item.problem}.`),
     ].join('\n'),
     link: '/admin/productos',

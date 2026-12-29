@@ -23,7 +23,6 @@ import * as paymentProofVision from '../services/paymentProofVision';
 import { listEvents } from '../services/orderEvents';
 import { getConfig } from '../services/settings';
 import { isEffectiveMaintenanceActive } from '../lib/maintenance';
-import { assertStorefrontGame } from '../lib/storefront';
 import { invalidArgument, maintenance } from '../lib/errors';
 import { round, usdToBs } from '../lib/money';
 import * as tiers from '../lib/tiers';
@@ -169,10 +168,7 @@ ordersRouter.post(
         userAgent: userAgent(req),
       });
       const uniqueGameIds = [...new Set(body.items.map((item) => item.gameId))];
-      const gamesList = await Promise.all(uniqueGameIds.map((gid) => catalog.getGame(gid)));
-      for (const game of gamesList) {
-        assertStorefrontGame(req, game);
-      }
+      await Promise.all(uniqueGameIds.map((gid) => catalog.getGame(gid)));
 
       const order = await ordersService.createCartOrder(user, profile, {
         items: body.items.map((item) => ({
@@ -226,7 +222,6 @@ ordersRouter.post(
     if (product.gameId !== game.id) {
       throw invalidArgument('El paquete no corresponde al juego seleccionado.');
     }
-    assertStorefrontGame(req, game);
     assertOrderQuantity(product, game, body.quantity);
 
     const order = await ordersService.createOrder(user, profile, {
@@ -590,10 +585,6 @@ ordersRouter.post(
       const gameList = await Promise.all(uniqueGameIds.map((gid) => catalog.getGame(gid)));
       const gameMap = new Map(gameList.map((g) => [g.id, g]));
 
-      for (const game of gameList) {
-        assertStorefrontGame(req, game);
-      }
-
       const anyUsesCentralOne = productList.some((p) => centralOne.productUsesCentralOne(p));
       const stockMap = anyUsesCentralOne ? await centralOne.getLiveCatalogStockMap() : null;
 
@@ -784,7 +775,6 @@ ordersRouter.post(
       throw maintenance(config.features.maintenanceMessage);
     }
     const game = await catalog.getGame(product.gameId);
-    assertStorefrontGame(req, game);
 
     const stockMap = centralOne.productUsesCentralOne(product)
       ? await centralOne.getLiveCatalogStockMap()

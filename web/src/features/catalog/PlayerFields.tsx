@@ -17,7 +17,7 @@ import { Input, Select } from '@/components/ui/Field';
 import { Modal } from '@/components/ui/Modal';
 import { onlyDigits } from '@/lib/utils';
 import { DEFAULT_PLAYER_FIELD, type Game, type PlayerField } from '@/types/models';
-import { resolveFazerValidationCategory } from './validation';
+import { resolvePlayerValidationCategory } from './validation';
 
 const ID_KEYS = new Set([
   'player_id',
@@ -165,7 +165,7 @@ export function gameFields(game: Game | null | undefined): PlayerField[] {
   // etiquetas y listas de servidores reales): forzar aquí el par User ID /
   // Zone ID de MLBB los pisaría con claves que el proveedor no pide.
   const validation =
-    game.provider === 'centralone' && sanitizedDeclared.length > 0 ? null : resolveFazerValidationCategory(game);
+    game.provider === 'centralone' && sanitizedDeclared.length > 0 ? null : resolvePlayerValidationCategory(game);
   if (
     validation?.categoryId === 'mobile_legends' ||
     validation?.categoryId === 'magic_chess_gogo_global' ||

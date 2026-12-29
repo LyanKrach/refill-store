@@ -9,7 +9,7 @@ const SUPPORT_EMAIL = 'soporte@recargasrefillstore.com';
 function PolicySection({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className="space-y-2">
-      <h2 className="text-base font-bold text-white">{title}</h2>
+      <h2 className="text-[1rem] font-bold text-white">{title}</h2>
       <div className="space-y-2 text-sm leading-relaxed text-slate-300">{children}</div>
     </section>
   );
@@ -116,7 +116,7 @@ export function TermsAndConditionsPage() {
         <PolicySection title="6. Marcas registradas de terceros">
           <p>
             Refill Store es un servicio independiente y no está afiliado, patrocinado ni respaldado
-            por Garena, Roblox, Tencent, Moonton, Krafton, Central One, FazerCards, Inefable ni
+            por Garena, Roblox, Tencent, Moonton, Krafton, Central One ni
             ninguna otra empresa propietaria de los juegos o productos ofrecidos. Los nombres de
             juegos, marcas, logotipos y demás signos distintivos pertenecen a sus respectivos
             titulares y se utilizan únicamente para identificar los productos.

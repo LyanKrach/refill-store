@@ -27,6 +27,7 @@ import type {
   OrderEvent,
   PlayerFieldLabel,
   Product,
+  ProviderRecord,
   ProvidersStatus,
   ProviderSync,
   RegistrationRequest,
@@ -64,6 +65,39 @@ export function useProvidersStatus() {
     // menudo que el resto de la configuración.
     staleTime: 60_000,
     refetchInterval: 180_000,
+  });
+}
+
+export function useAdminProviders(enabled = true) {
+  return useQuery({
+    queryKey: QUERY_KEYS.adminProvidersList,
+    queryFn: () => api.get<{ providers: ProviderRecord[] }>('/admin/providers'),
+    staleTime: 60_000,
+    enabled,
+  });
+}
+
+export function useCreateProvider() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { id?: string; name: string; notes?: string | null; active?: boolean }) =>
+      api.post<{ provider: ProviderRecord }>('/admin/providers', body),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.adminProvidersList });
+    },
+  });
+}
+
+export function useUpdateProvider() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (params: {
+      id: string;
+      data: { name?: string; active?: boolean; notes?: string | null };
+    }) => api.patch<{ provider: ProviderRecord }>(`/admin/providers/${params.id}`, params.data),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.adminProvidersList });
+    },
   });
 }
 
@@ -322,7 +356,7 @@ function useOrderInvalidator() {
 export interface CallProviderCheck {
   index: number;
   packageId: number | string;
-  provider: 'inefable' | 'fazercards' | 'centralone';
+  provider: string;
   providerOrderId: string | null;
   found: boolean;
   status: 'completed' | 'processing' | 'failed' | 'not_found' | 'unknown';

@@ -24,7 +24,7 @@ import {
   Zap,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { api, isFazerCardsStorefront, ApiError } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { useCatalog, useFamilyCatalog, useGameCatalog } from '@/hooks/useCatalog';
 import { usePricePreview } from '@/hooks/useOrders';
 import { useSavedPlayerIds, useWallet } from '@/hooks/useAccount';
@@ -48,7 +48,7 @@ import {
   isRobloxUserGame,
   normalizeRobloxUsername,
 } from '@/features/catalog/PlayerFields';
-import { resolveFazerValidationCategory } from '@/features/catalog/validation';
+import { resolvePlayerValidationCategory } from '@/features/catalog/validation';
 import { stepIndex, useRechargeTour } from '@/features/tour/useRechargeTour';
 import { AnimatedBackground } from '@/components/common/Decor';
 import { Input } from '@/components/ui/Field';
@@ -128,7 +128,7 @@ export function GamePage() {
   const { start: startTour, notify: notifyTour } = useRechargeTour();
 
   const catalog = useGameCatalog(slug);
-  const storefrontCatalog = useCatalog();
+  const mainCatalog = useCatalog();
   const [carouselStarted, setCarouselStarted] = useState(false);
   const family = catalog.data?.game?.providerFamily ?? 'topup';
   const familyCatalog = useFamilyCatalog(catalog.data?.game ? family : undefined, 12, carouselStarted);
@@ -200,7 +200,7 @@ export function GamePage() {
   const games = useMemo(() => {
     if (!game) return [];
     const family = game.providerFamily ?? 'topup';
-    const candidates = [...(storefrontCatalog.data?.games ?? []), ...(familyCatalog.data?.games ?? [])].filter(
+    const candidates = [...(mainCatalog.data?.games ?? []), ...(familyCatalog.data?.games ?? [])].filter(
       (item) => (item.providerFamily ?? 'topup') === family
     );
     // La portada entrega una muestra pequeña y priorizada por familia. Añade
@@ -209,7 +209,7 @@ export function GamePage() {
     const unique = new Map(candidates.map((item) => [item.id, item]));
     unique.set(game.id, game);
     return [...unique.values()].sort(compareCatalogGames);
-  }, [game, storefrontCatalog.data?.games, familyCatalog.data?.games]);
+  }, [game, mainCatalog.data?.games, familyCatalog.data?.games]);
 
   const loadMoreGames = () => {
     if (!carouselStarted) {
@@ -392,7 +392,7 @@ export function GamePage() {
   // Misma regla que `catalog.maxOrderQuantity` en el servidor: las recargas
   // del catálogo de Central One (juegos `co-*` y extras que la sincronización
   // cuelga de Free Fire) se compran de a una; las gift cards pueden ir varias y
-  // los productos de Central One sembrados en juegos de Inefable conservan su
+  // los productos de Central One sembrados en juegos base conservan su
   // tope de siempre.
   // Misma regla que catalog.maxOrderQuantity en el servidor:
   // Los pases de temporada (ej. Pase Booyah) y las subidas de nivel se limitan
@@ -436,17 +436,17 @@ export function GamePage() {
   const isRobloxOver500 = isRobloxUser && selectedRobuxTotal > 500;
   const roblox2FaMissingConfirm = isRobloxUser && requiresPlayerData && !roblox2FaConfirmed;
   const primaryField = fields[0];
-  const validationCategory = useMemo(() => resolveFazerValidationCategory(game), [game]);
+  const validationCategory = useMemo(() => resolvePlayerValidationCategory(game), [game]);
   // Los juegos de Central One dicen por sí mismos si el proveedor valida el ID
   // (`validatesPlayerId` sale de su cobertura en cada sincronización); el resto
   // sigue con la tabla por nombre de siempre.
-  const requiresFazerValidation =
+  const requiresPlayerValidation =
     game?.provider === 'centralone'
       ? game.requiresPlayerData !== false && game.validatesPlayerId === true
-      : Boolean(validationCategory && isFazerCardsStorefront());
+      : Boolean(validationCategory);
   const validationName = validationCategory?.name || game?.name || 'jugador';
   const playerIdVerified = Boolean(
-    requiresFazerValidation &&
+    requiresPlayerValidation &&
       playerValidation &&
       fields.every((field) => (playerValues[field.key] ?? '').trim() === (playerValidation.values[field.key] ?? ''))
   );
@@ -710,7 +710,7 @@ export function GamePage() {
   // tecla. Cada cambio cancela el temporizador y la petición en curso; el
   // botón «Verificar ID» sigue disponible como respaldo manual.
   useEffect(() => {
-    if (!requiresFazerValidation || !idIsValid || !game) return undefined;
+    if (!requiresPlayerValidation || !idIsValid || !game) return undefined;
     const key = validationKey(playerValues);
     if (key === lastVerifiedKeyRef.current) return undefined;
 
@@ -727,9 +727,9 @@ export function GamePage() {
     };
     // `validationKey` ya resume juego, campos y valores.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [game?.id, idIsValid, requiresFazerValidation, playerValues]);
+  }, [game?.id, idIsValid, requiresPlayerValidation, playerValues]);
 
-  if (catalog.isLoading || storefrontCatalog.isLoading) return <FullPageLoader label="Cargando el catálogo…" />;
+  if (catalog.isLoading || mainCatalog.isLoading) return <FullPageLoader label="Cargando el catálogo…" />;
 
   if (catalog.error || !game) {
     return (
@@ -759,7 +759,7 @@ export function GamePage() {
     !idIsValid ||
     robloxAgeMissing ||
     !roblox2FaActiveSelected ||
-    (requiresFazerValidation && !playerIdVerified) ||
+    (requiresPlayerValidation && !playerIdVerified) ||
     selectedLevelUpEligibility.blocked ||
     levelUpMissingConfirm ||
     roblox2FaMissingConfirm;
@@ -771,7 +771,7 @@ export function GamePage() {
         ? 'Selecciona la edad de la cuenta (18+ o -18) para continuar'
         : !roblox2FaActiveSelected
           ? 'Selecciona "Sí, la tengo activa" en la verificación en 2 pasos para continuar'
-          : requiresFazerValidation && !playerIdVerified
+          : requiresPlayerValidation && !playerIdVerified
             ? `Verifica tu ID de ${validationName} para continuar`
             : selectedLevelUpEligibility.blocked
               ? selectedLevelUpEligibility.reason || 'Paquete no disponible para esta cuenta'
@@ -790,7 +790,7 @@ export function GamePage() {
     navigate(ROUTES.checkout(selected.id), {
       state: {
         playerFields: requiresPlayerData ? cleanValues(fields, playerValues) : {},
-        playerIdVerified: requiresFazerValidation && playerIdVerified,
+        playerIdVerified: requiresPlayerValidation && playerIdVerified,
         playerNickname: playerValidation?.playerName || null,
         quantity,
         couponCode: couponCode.trim() || null,
@@ -949,7 +949,7 @@ export function GamePage() {
 
     // El proveedor de estos juegos acepta cualquier número y cobra igual: un
     // dígito mal escrito se pierde. Por eso se pide confirmar antes de cobrar.
-    if (requiresPlayerData && game.validatesPlayerId === false && !requiresFazerValidation) {
+    if (requiresPlayerData && game.validatesPlayerId === false && !requiresPlayerValidation) {
       setConfirmOpen(true);
       return;
     }
@@ -958,7 +958,7 @@ export function GamePage() {
   };
 
   const verifyPlayerId = async (auto = false) => {
-    if (!idIsValid || validatingPlayer || !game || !requiresFazerValidation) {
+    if (!idIsValid || validatingPlayer || !game || !requiresPlayerValidation) {
       if (!auto) setTouched(true);
       return;
     }
@@ -1267,7 +1267,7 @@ export function GamePage() {
                   isRobloxUser={isRobloxUser}
                 />
 
-                {requiresFazerValidation && (
+                {requiresPlayerValidation && (
                   <div className="mt-3 space-y-2">
                     <div data-tour="verify-id-button" className="w-fit">
                       <Button
@@ -1356,7 +1356,7 @@ export function GamePage() {
               </div>
             )}
 
-            {game.validatesPlayerId === false && !requiresFazerValidation && (
+            {game.validatesPlayerId === false && !requiresPlayerValidation && (
               <p className="mt-3 flex items-start gap-1.5 rounded-xl bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
                 <span>

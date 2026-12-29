@@ -1,9 +1,9 @@
 /**
  * Configuración de validación de IDs de jugadores.
- * Soporta Central One y FazerCards.
+ * Soporta Central One y categorías conocidas de recarga directa.
  */
 
-export interface FazerValidationCategoryConfig {
+export interface PlayerValidationCategoryConfig {
   categoryId:
     | 'free_fire'
     | 'blood_strike'
@@ -16,7 +16,7 @@ export interface FazerValidationCategoryConfig {
   requiredFields: Array<'player_id' | 'zone_id'>;
 }
 
-export const FAZER_VALIDATION_CATEGORIES: Record<string, FazerValidationCategoryConfig> = {
+export const PLAYER_VALIDATION_CATEGORIES: Record<string, PlayerValidationCategoryConfig> = {
   free_fire: {
     categoryId: 'free_fire',
     name: 'Free Fire',
@@ -57,9 +57,9 @@ export const FAZER_VALIDATION_CATEGORIES: Record<string, FazerValidationCategory
 /**
  * Resuelve si un juego soporta validación de Player ID.
  */
-export function resolveFazerValidationCategory(
+export function resolvePlayerValidationCategory(
   game: { id?: string; apiGameId?: string | number; name?: string } | null | undefined
-): FazerValidationCategoryConfig | null {
+): PlayerValidationCategoryConfig | null {
   if (!game) return null;
   const id = (game.id ?? '').toLowerCase();
   const apiId = String(game.apiGameId ?? '').toLowerCase();
@@ -75,7 +75,7 @@ export function resolveFazerValidationCategory(
     apiId.startsWith('free_fire') ||
     name.includes('free fire')
   ) {
-    return FAZER_VALIDATION_CATEGORIES.free_fire;
+    return PLAYER_VALIDATION_CATEGORIES.free_fire;
   }
 
   // Blood Strike
@@ -86,7 +86,7 @@ export function resolveFazerValidationCategory(
     id.includes('bloodstrike') ||
     name.includes('blood strike')
   ) {
-    return FAZER_VALIDATION_CATEGORIES.blood_strike;
+    return PLAYER_VALIDATION_CATEGORIES.blood_strike;
   }
 
   // Arena Breakout (excluyendo Infinite de PC)
@@ -100,7 +100,7 @@ export function resolveFazerValidationCategory(
       id.includes('arenabreakout') ||
       name.includes('arena breakout'))
   ) {
-    return FAZER_VALIDATION_CATEGORIES.arena_breakout;
+    return PLAYER_VALIDATION_CATEGORIES.arena_breakout;
   }
 
   // PUBG Mobile
@@ -111,7 +111,7 @@ export function resolveFazerValidationCategory(
     apiId.startsWith('pubg_mobile') ||
     (name.includes('pubg') && name.includes('mobile'))
   ) {
-    return FAZER_VALIDATION_CATEGORIES.pubg_mobile;
+    return PLAYER_VALIDATION_CATEGORIES.pubg_mobile;
   }
 
   // Magic Chess Go Go (RU)
@@ -121,7 +121,7 @@ export function resolveFazerValidationCategory(
     apiId === 'magic_chess_gogo_ru' ||
     (name.includes('magic chess') && name.includes('ru'))
   ) {
-    return FAZER_VALIDATION_CATEGORIES.magic_chess_gogo_ru;
+    return PLAYER_VALIDATION_CATEGORIES.magic_chess_gogo_ru;
   }
 
   // Magic Chess Go Go (Global)
@@ -131,7 +131,7 @@ export function resolveFazerValidationCategory(
     apiId.startsWith('magic_chess_gogo') ||
     name.includes('magic chess')
   ) {
-    return FAZER_VALIDATION_CATEGORIES.magic_chess_gogo_global;
+    return PLAYER_VALIDATION_CATEGORIES.magic_chess_gogo_global;
   }
 
   // Mobile Legends (excluyendo Mobile Legends: Adventure que no soporta validación)
@@ -145,7 +145,7 @@ export function resolveFazerValidationCategory(
       apiId.startsWith('mobile_legends') ||
       name.includes('mobile legends'))
   ) {
-    return FAZER_VALIDATION_CATEGORIES.mobile_legends;
+    return PLAYER_VALIDATION_CATEGORIES.mobile_legends;
   }
 
   return null;

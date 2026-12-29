@@ -50,8 +50,8 @@ import * as notificationsService from '../services/notifications';
 import * as pushNotifications from '../services/pushNotifications';
 import * as pabilo from '../services/pabilo';
 import * as adminPaymentVerifier from '../services/adminPaymentVerifier';
-import * as fazercards from '../services/fazercards';
 import * as centralOne from '../services/centralOne';
+import * as providersService from '../services/providers';
 import { checkOrderProviderStatus, orderDeliveryDoc } from '../services/dispatch';
 import { enqueueCentralOneSync, recordDeletedGame, unrecordDeletedGame } from '../services/centralOneCatalogSync';
 import { checkCentralOneMaintenance } from '../services/centralOneMonitor';
@@ -386,39 +386,93 @@ adminRouter.get(
 adminRouter.get(
   '/providers/status',
   asyncHandler(async (_req, res) => {
-    const [fazerBalance, coBalance, pabiloHealth] = await Promise.all([
-      fazercards.isFazerCardsConfigured()
-        ? fazercards.getBalance()
-        : Promise.resolve({
-            ok: false,
-            balanceUsd: null,
-            accountName: null,
-            message: 'Sin API key.',
-          }),
+    const [coBalance, pabiloHealth] = await Promise.all([
       centralOne.isCentralOneConfigured() ? centralOne.getBalance() : Promise.resolve(null),
-      // No basta con que el secreto exista: la cuenta puede haber dejado de
-      // existir en Pabilo y los pagos fallarían sin que nadie se entere.
       pabilo.checkAccount(),
     ]);
 
     ok(res, {
       pabilo: pabiloHealth,
-      inefable: {
-        configured: false,
-        reachable: false,
-        balanceUsd: null,
-        accountName: null,
-        message: 'Proveedor legado deshabilitado.',
-      },
-      fazercards: {
-        configured: fazercards.isFazerCardsConfigured(),
-        reachable: fazerBalance.ok,
-        balanceUsd: fazerBalance.balanceUsd,
-        accountName: fazerBalance.accountName,
-        message: fazerBalance.message,
-      },
       centralone: centralOneStatus(coBalance),
     });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// Proveedores dinámicos (builtIn + colección `providers/`)
+// ---------------------------------------------------------------------------
+
+const createProviderSchema = z.object({
+  id: z.string().trim().min(2).max(40).optional(),
+  name: z.string().trim().min(2).max(60),
+  dispatchMode: z.enum(['api_central_one', 'manual']).optional().default('manual'),
+  active: z.boolean().optional().default(true),
+  notes: z.string().trim().max(300).nullable().optional(),
+});
+
+const updateProviderSchema = z.object({
+  name: z.string().trim().min(2).max(60).optional(),
+  active: z.boolean().optional(),
+  notes: z.string().trim().max(300).nullable().optional(),
+  dispatchMode: z.enum(['api_central_one', 'manual']).optional(),
+});
+
+adminRouter.get(
+  '/providers',
+  requireAdmin,
+  asyncHandler(async (_req, res) => {
+    const list = await providersService.listProviders({ forceRefresh: true });
+    ok(res, { providers: list });
+  })
+);
+
+adminRouter.post(
+  '/providers',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const body = parseBody(req, createProviderSchema);
+    const created = await providersService.createProvider(body);
+    await audit.record({
+      action: audit.ACTIONS.CONFIG_UPDATED,
+      actorUid: currentUser(req).uid,
+      actorEmail: currentUser(req).email,
+      targetType: 'provider',
+      targetId: created.id,
+      summary: `Proveedor personalizado creado: ${created.name} (${created.id}, modo ${created.dispatchMode}).`,
+      ip: clientIp(req),
+    });
+    ok(res, { provider: created }, 201);
+  })
+);
+
+adminRouter.patch(
+  '/providers/:id',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const { id } = parseParams(req, idParam);
+    const body = parseBody(req, updateProviderSchema);
+    const updated = await providersService.updateProvider(id, body);
+    await audit.record({
+      action: audit.ACTIONS.CONFIG_UPDATED,
+      actorUid: currentUser(req).uid,
+      actorEmail: currentUser(req).email,
+      targetType: 'provider',
+      targetId: updated.id,
+      summary: `Proveedor actualizado: ${updated.name} (${updated.id}, activo: ${updated.active}).`,
+      data: body,
+      ip: clientIp(req),
+    });
+    ok(res, { provider: updated });
+  })
+);
+
+adminRouter.delete(
+  '/providers/:id',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const { id } = parseParams(req, idParam);
+    await providersService.deleteProvider(id);
+    ok(res, { deleted: false });
   })
 );
 
@@ -580,37 +634,6 @@ adminRouter.get(
     const snap = await providerSync().orderBy('createdAt', 'desc').limit(10).get();
     ok(res, { items: snap.docs.map((doc) => toSyncRun(doc.id, doc.data())) });
   })
-);
-
-/** Consulta de sólo lectura para copiar ofertas reales al editor de productos. */
-adminRouter.get(
-  '/providers/fazercards/offers',
-  asyncHandler(async (req, res) => {
-    const { categoryId } = parseQuery(req, z.object({ categoryId: z.string().trim().min(1).max(100) }));
-    const result = await fazercards.getTopupOffers(categoryId);
-    if (!result.ok) throw failedPrecondition(result.message ?? 'No se pudo consultar el catálogo de FazerCards.');
-    ok(res, { categoryId, offers: result.offers });
-  })
-);
-
-/**
- * La importación de FazerCards quedó retirada: el catálogo de la tienda sale
- * ahora de Central One y volver a importar reactivaría los juegos `fz-*` ya
- * retirados. 410 (y no 404) para que un panel viejo en caché muestre el motivo.
- * Despacho y consulta de órdenes viejas de FazerCards siguen funcionando.
- */
-adminRouter.post(
-  '/providers/fazercards/sync',
-  requireAdmin,
-  (_req, res) => {
-    res.status(410).json({
-      ok: false,
-      error: {
-        code: 'failed_precondition',
-        message: 'FazerCards fue reemplazado por Central One. Sincroniza el catálogo desde Central One.',
-      },
-    });
-  }
 );
 
 /** Top de productos del periodo, resuelto contra el catálogo. */
@@ -1031,7 +1054,7 @@ const gameSchema = z.object({
   shortName: z.string().trim().min(2).max(120).optional(),
   apiGameId: z.union([z.coerce.number().int(), z.string().trim().min(1).max(100)]),
   apiGameType: z.string().trim().min(1).max(40),
-  provider: z.enum(['fazercards', 'centralone', 'manual']).optional(),
+  provider: z.string().trim().min(2).max(40).optional(),
   providerFamily: z.enum(['topup', 'gift_card', 'game_key', 'streaming', 'ia']).optional(),
   loyaltyDiscountGroup: z.enum(['direct_game', 'other']).nullable().optional(),
   requiresPlayerData: z.boolean().optional(),
@@ -1136,11 +1159,13 @@ adminRouter.post(
     assertValidPattern(body.playerIdPattern);
     assertValidPlayerFields(body.playerFields);
 
-    const provider = body.provider ?? 'centralone';
-    const providerFamily =
-      provider === 'fazercards' || provider === 'centralone' ? body.providerFamily ?? 'topup' : undefined;
+    const requestedProvider = body.provider ?? 'manual';
+    const { storageId: provider, provider: resolvedProvider } =
+      await providersService.assertActiveProvider(requestedProvider);
+    const isCentralOne = providersService.isCentralOneProvider(provider);
+    const providerFamily = body.providerFamily ?? 'topup';
     // Central One sólo vende recargas y gift cards: no hay keys de juego.
-    if (provider === 'centralone' && providerFamily === 'game_key') {
+    if (isCentralOne && providerFamily === 'game_key') {
       throw invalidArgument('Central One no vende keys de juego: usa recarga o gift card.');
     }
     const requiresPlayerData = body.requiresPlayerData ?? (providerFamily !== 'gift_card' && providerFamily !== 'game_key');
@@ -1148,13 +1173,11 @@ adminRouter.post(
       throw invalidArgument('Agrega al menos un dato que se le pida al comprador.');
     }
 
-    // La tienda lista y busca las categorías de proveedor por el prefijo
-    // `fz-<familia>-` (FazerCards) o `co-<familia>-` (Central One); con otro ID
-    // el juego existiría pero nadie lo vería. `manual: true` hace que la
-    // sincronización de Central One no lo toque aunque coincida el ID.
+    // Los juegos de Central One usan prefijo `co-<familia>-` para las consultas
+    // indexadas; los manuales/personalizados conservan un slug limpio.
     const slug = slugify(body.id || body.name);
-    const prefix = providerFamily ? `${provider === 'centralone' ? 'co' : 'fz'}-${providerFamily}-` : '';
-    const id = slug.startsWith(prefix) ? slug : `${prefix}${slug}`;
+    const prefix = isCentralOne ? `co-${providerFamily}-` : '';
+    const id = prefix && !slug.startsWith(prefix) ? `${prefix}${slug}` : slug;
     const existing = await games().doc(id).get();
     if (existing.exists) throw failedPrecondition('Ya existe un juego con ese identificador.');
 
@@ -1174,7 +1197,7 @@ adminRouter.post(
       apiGameId: body.apiGameId,
       apiGameType: body.apiGameType,
       provider,
-      ...(providerFamily ? { providerFamily } : {}),
+      providerFamily,
       requiresPlayerData,
       manual: true,
       productCount: 0,
@@ -1204,7 +1227,7 @@ adminRouter.post(
       actorEmail: currentUser(req).email,
       targetType: 'game',
       targetId: id,
-      summary: `Juego creado manualmente: ${body.name} (${provider}${providerFamily ? `/${providerFamily}` : ''}).`,
+      summary: `Juego creado manualmente: ${body.name} (${resolvedProvider.id}/${providerFamily}).`,
       ip: clientIp(req),
     });
 
@@ -1219,13 +1242,25 @@ adminRouter.patch(
   requireAdmin,
   asyncHandler(async (req, res) => {
     const { id } = parseParams(req, idParam);
-    // La familia forma parte del ID (`fz-<familia>-…`): cambiarla dejaría el
-    // juego fuera de la lista donde la tienda lo busca.
-    const body = parseBody(req, gameSchema.omit({ providerFamily: true, provider: true }).partial());
+    const body = parseBody(req, gameSchema.omit({ providerFamily: true }).partial());
     assertValidPattern(body.playerIdPattern);
     assertValidPlayerFields(body.playerFields);
 
     const current = await catalog.getGame(id);
+    const patch: Record<string, unknown> = { ...body };
+    if (body.provider !== undefined) {
+      const requestedCanonical = providersService.normalizeProviderId(body.provider);
+      const currentCanonical = providersService.normalizeProviderId(current.provider);
+      if (requestedCanonical !== currentCanonical) {
+        if (current.providerSyncedAt) {
+          throw failedPrecondition('No se puede cambiar el proveedor de un juego sincronizado automáticamente.');
+        }
+        const { storageId } = await providersService.assertActiveProvider(body.provider);
+        patch.provider = storageId;
+      } else {
+        delete patch.provider;
+      }
+    }
     // Encender o apagar a mano es una decisión del admin que manda sobre el
     // motivo con que lo ocultó la sincronización: sin borrar `hiddenReason`,
     // la próxima sync podría volver a mostrar un juego que el admin apagó.
@@ -1234,7 +1269,7 @@ adminRouter.patch(
       .doc(id)
       .set(
         {
-          ...body,
+          ...patch,
           ...legacyIdFields(body.playerFields),
           ...(adminToggled ? { hiddenReason: null } : {}),
           updatedAt: now(),
@@ -1332,7 +1367,7 @@ const productSchema = z.object({
   description: z.string().trim().max(2000).optional(),
   fulfillment: z.enum(['auto', 'manual']),
   kind: z.enum(['package', 'combo', 'special', 'level_up']),
-  provider: z.enum(['fazercards', 'centralone', 'manual']).optional(),
+  provider: z.string().trim().min(2).max(40).optional(),
   manualFlow: z.enum(['notify', 'whatsapp', 'phone']).optional(),
   amount: z.coerce.number().int().min(0),
   bonus: z.coerce.number().int().min(0),
@@ -1345,7 +1380,7 @@ const productSchema = z.object({
   calls: z
     .array(
       z.object({
-        // Inefable usa IDs numéricos; FazerCards usa IDs de oferta alfanuméricos.
+        // Los IDs de oferta pueden ser numéricos o alfanuméricos.
         packageId: z.union([z.coerce.number().int(), z.string().trim().min(1).max(120)]),
         quantity: z.coerce.number().int().min(1).max(10),
         // Permite sacar un paquete suelto de otra «tienda» del proveedor.
@@ -1353,7 +1388,7 @@ const productSchema = z.object({
           .union([z.coerce.number().int(), z.string().trim().min(1).max(100)])
           .nullable()
           .optional(),
-        provider: z.enum(['fazercards', 'centralone', 'manual']).optional(),
+        provider: z.string().trim().min(2).max(40).optional(),
         // Claves de `target_payload` de Central One; `[]` = gift card.
         targetFields: targetFieldsSchema.optional(),
       })
@@ -1394,13 +1429,39 @@ adminRouter.post(
   requireAdmin,
   asyncHandler(async (req, res) => {
     const body = parseBody(req, productSchema.extend({ id: z.string().trim().max(60).optional() }));
-    assertCallsConsistent(body);
-    await catalog.getGame(body.gameId);
+
+    let resolvedProviderStorageId: string | undefined;
+    if (body.provider !== undefined) {
+      const checked = await providersService.assertActiveProvider(body.provider);
+      resolvedProviderStorageId = checked.storageId;
+    }
+
+    const effectiveProductFulfillment: 'auto' | 'manual' =
+      resolvedProviderStorageId !== undefined &&
+      !providersService.isCentralOneProvider(resolvedProviderStorageId) &&
+      (await providersService.resolveDispatchMode(resolvedProviderStorageId)) === 'manual'
+        ? 'manual'
+        : body.fulfillment;
+
+    assertCallsConsistent({
+      fulfillment: effectiveProductFulfillment,
+      calls: body.calls,
+    });
+
+    const normalizedCalls = body.calls
+      ? await Promise.all(
+          body.calls.map(async (call) => {
+            if (call.provider === undefined) return call;
+            const checked = await providersService.assertActiveProvider(call.provider);
+            return { ...call, provider: checked.storageId };
+          })
+        )
+      : [];
 
     const game = await catalog.getGame(body.gameId);
     const config = await getConfig();
     const isDirect = isDirectRechargeGame(game, {
-      fulfillment: body.fulfillment,
+      fulfillment: effectiveProductFulfillment,
       loyaltyDiscountGroup: body.loyaltyDiscountGroup ?? null,
     });
     const nonDirectRule = normalizeNonDirectPricing(config.nonDirectPricing);
@@ -1428,10 +1489,10 @@ adminRouter.post(
       sku: body.sku,
       name: body.name,
       description: body.description ?? '',
-      fulfillment: body.fulfillment,
+      fulfillment: effectiveProductFulfillment,
       manualFlow: body.manualFlow ?? 'notify',
       kind: body.kind,
-      ...(body.provider ? { provider: body.provider } : {}),
+      ...(resolvedProviderStorageId ? { provider: resolvedProviderStorageId } : {}),
       ...(targetFields !== undefined ? { targetFields } : {}),
       amount: body.amount,
       bonus: body.bonus,
@@ -1453,7 +1514,7 @@ adminRouter.post(
         ? { loyaltyDiscountGroup: body.loyaltyDiscountGroup }
         : {}),
       compareAtUsd: body.compareAtUsd ?? null,
-      calls: body.calls ?? [],
+      calls: normalizedCalls,
       imageUrl: body.imageUrl ?? '',
       badge: body.badge ?? null,
       active: body.active ?? true,
@@ -1489,13 +1550,38 @@ adminRouter.patch(
     const body = parseBody(req, productSchema.partial());
     const current = await catalog.getProduct(id);
 
-    assertCallsConsistent({
-      fulfillment: body.fulfillment ?? current.fulfillment,
-      calls: body.calls ?? current.calls,
-    });
-
     const patch: Record<string, unknown> = { ...body, updatedAt: now() };
-    if (body.calls) patch.calls = preserveCallProviderData(body.calls, current.calls ?? []);
+    if (body.provider !== undefined) {
+      const requestedCanonical = providersService.normalizeProviderId(body.provider);
+      const currentCanonical = providersService.normalizeProviderId(current.provider);
+      if (requestedCanonical !== currentCanonical) {
+        const checked = await providersService.assertActiveProvider(body.provider);
+        patch.provider = checked.storageId;
+        if (
+          !providersService.isCentralOneProvider(checked.storageId) &&
+          (await providersService.resolveDispatchMode(checked.storageId)) === 'manual'
+        ) {
+          patch.fulfillment = 'manual';
+        }
+      } else {
+        delete patch.provider;
+      }
+    }
+    if (body.calls) {
+      const normalizedCalls = await Promise.all(
+        body.calls.map(async (call) => {
+          if (call.provider === undefined) return call;
+          const checked = await providersService.assertActiveProvider(call.provider);
+          return { ...call, provider: checked.storageId };
+        })
+      );
+      patch.calls = preserveCallProviderData(normalizedCalls, current.calls ?? []);
+    }
+    // Verifica consistencia después de resolver el modo del proveedor.
+    assertCallsConsistent({
+      fulfillment: (patch.fulfillment as 'auto' | 'manual' | undefined) ?? body.fulfillment ?? current.fulfillment,
+      calls: (patch.calls as DispatchCall[] | undefined) ?? current.calls,
+    });
     if (body.costUsd !== undefined) patch.costUsd = round(body.costUsd, 4);
     if (body.priceUsd !== undefined) patch.priceUsd = round(body.priceUsd, 2);
     if (body.fixedProfitUsd !== undefined) {

@@ -320,7 +320,6 @@ firebaseModule.auth = { getUser: async () => ({ email: 'cliente@gmail.com' }) };
 const settings = require(lib('services/settings.js'));
 const catalog = require(lib('services/catalog.js'));
 const centralOne = require(lib('services/centralOne.js'));
-const fazercards = require(lib('services/fazercards.js'));
 const adminAlerts = require(lib('services/adminAlerts.js'));
 const orderEmails = require(lib('services/orderEmails.js'));
 const notifications = require(lib('services/notifications.js'));
@@ -380,13 +379,32 @@ adminAlerts.alert = async (input) => {
 };
 
 let centralOneCalls = [];
-let fazerCalls = [];
-let failNextFazer = false;
+let failNextCentralOne = false;
+let failOnPlayerId = null;
 let c1OrderCounter = 0;
-let fazerOrderCounter = 0;
 
 centralOne.createOrder = async (payload) => {
   centralOneCalls.push(clone(payload));
+  if (
+    failNextCentralOne ||
+    (failOnPlayerId &&
+      (payload?.targetPayload?.player_id === failOnPlayerId ||
+        payload?.targetPayload?.game_user_id === failOnPlayerId))
+  ) {
+    failNextCentralOne = false;
+    failOnPlayerId = null;
+    return {
+      success: false,
+      orderId: null,
+      status: 'failed',
+      referenceCode: null,
+      httpStatus: 422,
+      failureCode: 'rejected',
+      failureAction: 'do_not_retry',
+      errorMessage: 'Temporalmente no disponible',
+      raw: { ok: false, error: 'Temporalmente no disponible' },
+    };
+  }
   const id = `c1-${++c1OrderCounter}`;
   return {
     success: true,
@@ -411,41 +429,6 @@ centralOne.getOrder = async (orderId) => ({
   httpStatus: 200,
   raw: { ok: true, order: { id: orderId, status: 'completed' } },
 });
-
-fazercards.getTopupFieldKeys = async (categoryId) =>
-  String(categoryId) === 'mlbb' ? ['player_id', 'server_id'] : ['player_id'];
-
-fazercards.createTopup = async (payload) => {
-  fazerCalls.push(clone(payload));
-  if (failNextFazer) {
-    failNextFazer = false;
-    return {
-      success: false,
-      processing: false,
-      httpStatus: 502,
-      providerOrderId: null,
-      providerStatus: 'failed',
-      playerName: null,
-      providerReference: null,
-      remainingBalance: 200,
-      message: 'Temporalmente no disponible',
-      raw: { ok: false, error: 'Temporalmente no disponible' },
-    };
-  }
-  const id = `fz-${++fazerOrderCounter}`;
-  return {
-    success: true,
-    processing: false,
-    httpStatus: 200,
-    providerOrderId: id,
-    providerStatus: 'completed',
-    playerName: 'JugadorTest',
-    providerReference: `FZ-${id}`,
-    remainingBalance: 200,
-    message: 'OK',
-    raw: { ok: true, order_id: id, status: 'completed' },
-  };
-};
 
 const baseUser = {
   uid: 'user-1',
@@ -489,10 +472,8 @@ function seedCatalog() {
   store.clear();
   capturedAlerts = [];
   centralOneCalls = [];
-  fazerCalls = [];
-  failNextFazer = false;
+  failNextCentralOne = false;
   c1OrderCounter = 0;
-  fazerOrderCounter = 0;
   catalog.invalidateCatalogCache();
 
   store.set('config/app', clone(defaultConfig));
@@ -529,7 +510,7 @@ function seedCatalog() {
   store.set('games/blood-strike', {
     name: 'Blood Strike',
     apiGameId: 'blood_strike',
-    provider: 'fazercards',
+    provider: 'centralone',
     providerFamily: 'topup',
     active: true,
     playerFields: [{ key: 'playerId', label: 'User ID', providerField: 'player_id', required: true, pattern: '^\\d{5,15}$' }],
@@ -545,8 +526,8 @@ function seedCatalog() {
     bonus: 0,
     costUsd: 3.5,
     priceUsd: 5.0,
-    provider: 'fazercards',
-    calls: [{ packageId: 'fz-bs-pase', quantity: 1, provider: 'fazercards', providerGameId: 'blood_strike' }],
+    provider: 'centralone',
+    calls: [{ packageId: 'fz-bs-pase', quantity: 1, provider: 'centralone', providerGameId: 'blood_strike' }],
     active: true,
     stock: 10,
   });
@@ -561,8 +542,8 @@ function seedCatalog() {
     bonus: 0,
     costUsd: 1.25,
     priceUsd: 2.0,
-    provider: 'fazercards',
-    calls: [{ packageId: 'fz-bs-bolsa', quantity: 1, provider: 'fazercards', providerGameId: 'blood_strike' }],
+    provider: 'centralone',
+    calls: [{ packageId: 'fz-bs-bolsa', quantity: 1, provider: 'centralone', providerGameId: 'blood_strike' }],
     active: true,
     stock: 10,
   });
@@ -571,7 +552,7 @@ function seedCatalog() {
   store.set('games/mobile-legends', {
     name: 'Mobile Legends',
     apiGameId: 'mlbb',
-    provider: 'fazercards',
+    provider: 'centralone',
     providerFamily: 'topup',
     active: true,
     playerFields: [
@@ -590,8 +571,8 @@ function seedCatalog() {
     bonus: 0,
     costUsd: 1.0,
     priceUsd: 1.5,
-    provider: 'fazercards',
-    calls: [{ packageId: 'fz-ml-86', quantity: 1, provider: 'fazercards', providerGameId: 'mlbb' }],
+    provider: 'centralone',
+    calls: [{ packageId: 'fz-ml-86', quantity: 1, provider: 'centralone', providerGameId: 'mlbb' }],
     active: true,
     stock: null,
   });
@@ -606,8 +587,8 @@ function seedCatalog() {
     bonus: 0,
     costUsd: 2.0,
     priceUsd: 3.0,
-    provider: 'fazercards',
-    calls: [{ packageId: 'fz-ml-172', quantity: 1, provider: 'fazercards', providerGameId: 'mlbb' }],
+    provider: 'centralone',
+    calls: [{ packageId: 'fz-ml-172', quantity: 1, provider: 'centralone', providerGameId: 'mlbb' }],
     active: true,
     stock: null,
   });
@@ -782,7 +763,7 @@ test('2) Carrito mismo juego: Blood Strike Pase x1 + Bolsa x2 genera 3 llamadas 
 // ---------------------------------------------------------------------------
 test('3) Carrito multi-juego automático: despacha por proveedor/ID y retrySingleCall respeta call.provider y call.playerId', async () => {
   seedCatalog();
-  failNextFazer = true;
+  failOnPlayerId = '999888777';
 
   const order = await ordersService.createCartOrder(baseUser, makeProfile(100), {
     items: [
@@ -797,21 +778,17 @@ test('3) Carrito multi-juego automático: despacha por proveedor/ID y retrySingl
   assert.equal(order.gameId, 'multi');
   assert.equal(order.playerId.includes(','), false);
   assert.equal(order.status, 'in_review');
-  assert.equal(centralOneCalls.length, 1);
+  assert.equal(centralOneCalls.length, 2);
   assert.equal(centralOneCalls[0].targetPayload.player_id, '111222333');
-  assert.equal(fazerCalls.length, 1);
-  assert.equal(fazerCalls[0].categoryId, 'blood_strike');
-  assert.equal(fazerCalls[0].fields.player_id, '999888777');
+  assert.equal(centralOneCalls[1].targetPayload.game_user_id ?? centralOneCalls[1].targetPayload.player_id, '999888777');
   assert.equal(order.items[0].status, 'completed');
   assert.equal(order.items[1].status, 'failed');
 
-  // Reintentar solo la llamada #1 (Blood Strike / FazerCards)
+  // Reintentar solo la llamada #1 (Blood Strike)
   const retryResult = await ordersService.retryDispatchCall(adminUser, order.id, 1);
   assert.equal(retryResult.order.status, 'completed');
-  assert.equal(centralOneCalls.length, 1); // NO repitió Free Fire
-  assert.equal(fazerCalls.length, 2);
-  assert.equal(fazerCalls[1].categoryId, 'blood_strike');
-  assert.equal(fazerCalls[1].fields.player_id, '999888777');
+  assert.equal(centralOneCalls.length, 3);
+  assert.equal(centralOneCalls[2].targetPayload.game_user_id ?? centralOneCalls[2].targetPayload.player_id, '999888777');
   assert.equal(retryResult.order.items[0].status, 'completed');
   assert.equal(retryResult.order.items[1].status, 'completed');
 });

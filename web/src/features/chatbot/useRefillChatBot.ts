@@ -28,7 +28,7 @@ import {
   gameFields,
   normalizeFieldValue,
 } from '@/features/catalog/PlayerFields';
-import { resolveFazerValidationCategory } from '@/features/catalog/validation';
+import { resolvePlayerValidationCategory } from '@/features/catalog/validation';
 import { useAuth } from '@/providers/AuthProvider';
 import { useConfig } from '@/providers/ConfigProvider';
 import { api, ApiError, isGatewayTimeout } from '@/lib/api';
@@ -59,7 +59,7 @@ const MAX_POOL_GAMES = 600;
 
 const FAMILIES: ChatFamily[] = ['topup', 'gift_card', 'game_key', 'streaming', 'ia'];
 
-// Sin «Game Keys»: Central One no vende claves y las de FazerCards se
+// Sin «Game Keys»: Central One no vende claves.
 // retiraron. La familia sigue en `FAMILIES` por si el admin crea alguna a mano
 // (aparece en las búsquedas), pero no se ofrece un botón que lleve a una lista vacía.
 const CATEGORY_OPTIONS: ChatOption[] = [
@@ -439,7 +439,7 @@ export function useRefillChatBot() {
     }
 
     const isFreeFire = selected.id === 'free-fire' || (selected as any).slug === 'free-fire' || selected.id === 'freefire' || selected.name?.toLowerCase().includes('free fire');
-    const validationCategory = resolveFazerValidationCategory(selected);
+    const validationCategory = resolvePlayerValidationCategory(selected);
     const validatesPlayerId = selected.validatesPlayerId === true || Boolean(validationCategory);
     
     if (isFreeFire || validatesPlayerId) {

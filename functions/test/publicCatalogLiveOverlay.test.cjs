@@ -140,12 +140,12 @@ stubModule('../lib/services/centralOne.js', {
 const realCatalog = require('../lib/services/catalog.js');
 stubModule('../lib/services/catalog.js', {
   ...realCatalog,
-  listStorefrontHomeGamesByFamily: async (family) => {
+  listCatalogHomeGamesByFamily: async (family) => {
     catalogBaseReads += 1;
     return family === 'topup' ? [sampleGame] : [];
   },
-  countStorefrontGamesByFamily: async (family) => (family === 'topup' ? 1 : 0),
-  listManualInefableGames: async () => [],
+  countCatalogGamesByFamily: async (family) => (family === 'topup' ? 1 : 0),
+  listManualTopupGames: async () => [],
   listManualGamesByFamily: async () => [],
   listOutOfStockCentralOneGames: async () => [],
   getGame: async (id) => {
