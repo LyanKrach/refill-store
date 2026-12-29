@@ -22,12 +22,12 @@ if (wantsApply && !hasConfirm) {
 const dryRun = !wantsApply;
 
 const { users } = require('../lib/config/firebase');
-const { normalizePhone, normalizeWhatsappPhoneE164 } = require('../lib/phone');
+const { normalizePhone, normalizeWhatsappPhoneE164 } = require('../lib/lib/phone');
 const {
   claimGuestWhatsappOrdersForUser,
   maskPhoneForLog,
 } = require('../lib/services/whatsappOrderClaim');
-const { round } = require('../lib/money');
+const { round } = require('../lib/lib/money');
 
 function isAdminLike(data) {
   const role = String(data?.role ?? '').toLowerCase();
