@@ -151,8 +151,17 @@ export function OrderPage() {
       <div className="card">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
-              Orden <span className="tabular text-slate-300">{order.code}</span>
+            <p className="flex flex-wrap items-center gap-2 text-xs font-medium uppercase tracking-wide text-slate-400">
+              <span>
+                Orden <span className="tabular text-slate-300">{order.code}</span>
+              </span>
+              {(order.canal === 'WHATSAPP' ||
+                order.origen === 'WHATSAPP' ||
+                order.code.startsWith('WA-')) && (
+                <span className="inline-flex items-center rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold normal-case tracking-normal text-emerald-300">
+                  WhatsApp
+                </span>
+              )}
             </p>
             <h1 className="mt-1 text-xl font-bold text-white">{describeOrder(order)}</h1>
             <p className="mt-0.5 text-sm text-slate-400">{order.gameName}</p>

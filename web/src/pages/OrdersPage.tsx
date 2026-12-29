@@ -104,9 +104,17 @@ export function OrdersPage() {
                   <p className="mt-1 truncate text-xs text-slate-400">
                     {order.gameName} · ID {order.playerId}
                   </p>
-                  <p className="mt-0.5 text-xs text-slate-500">
-                    <span className="tabular">{order.code}</span> ·{' '}
-                    {formatRelative(order.createdAt)}
+                  <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                    <span className="tabular">{order.code}</span>
+                    {(order.canal === 'WHATSAPP' ||
+                      order.origen === 'WHATSAPP' ||
+                      order.code.startsWith('WA-')) && (
+                      <span className="inline-flex items-center rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                        WhatsApp
+                      </span>
+                    )}
+                    <span>·</span>
+                    <span>{formatRelative(order.createdAt)}</span>
                   </p>
                 </div>
 

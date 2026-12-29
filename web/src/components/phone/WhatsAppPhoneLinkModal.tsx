@@ -12,6 +12,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { errorMessage } from '@/lib/utils';
 import { useAuth } from '@/providers/AuthProvider';
@@ -46,6 +47,7 @@ export function WhatsAppPhoneLinkModal({
   onVerified,
 }: WhatsAppPhoneLinkModalProps) {
   const { refreshProfile } = useAuth();
+  const queryClient = useQueryClient();
   const [state, setState] = useState<LinkModalState>('idle');
   const [challenge, setChallenge] = useState<PhoneLinkStartResponse | null>(null);
   const [verifiedPhone, setVerifiedPhone] = useState<string | null>(null);
@@ -112,6 +114,7 @@ export function WhatsAppPhoneLinkModal({
           setVerifiedPhone(phone);
           setState('verified');
           await refreshProfile().catch(() => undefined);
+          await queryClient.invalidateQueries({ queryKey: ['orders'] });
           toast.success('¡Tu WhatsApp quedó vinculado y verificado!');
           if (phone) onVerified?.(phone);
         } else if (res.status === 'conflict') {
@@ -129,7 +132,7 @@ export function WhatsAppPhoneLinkModal({
         pollingInFlightRef.current = false;
       }
     },
-    [onVerified, refreshProfile, stopTimers]
+    [onVerified, queryClient, refreshProfile, stopTimers]
   );
 
   useEffect(() => {

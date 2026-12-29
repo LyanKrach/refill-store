@@ -28,6 +28,7 @@ import { log } from '../lib/logger';
 import { getPhoneLookupVariants, isLidIdentifier, normalizePhone, normalizeWhatsappPhoneE164 } from '../lib/phone';
 import { getConfig } from './settings';
 import { normalizeWhatsappNumber } from './whatsapp';
+import { claimGuestWhatsappOrdersForUser, maskPhoneForLog } from './whatsappOrderClaim';
 import type { PhoneLinkStatus } from '../types/models';
 
 export const PHONE_LINK_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -341,22 +342,31 @@ export async function consumePhoneLinkWebhook(input: {
     (doc) => doc.id !== preChallenge.uid
   );
 
-  const result = await db.runTransaction<PhoneLinkWebhookResult>(async (tx) => {
+  const result = await db.runTransaction<{
+    response: PhoneLinkWebhookResult;
+    uid?: string;
+    challengeId?: string;
+    userSnapshot?: {
+      email: string | null;
+      displayName: string | null;
+      photoURL: string | null;
+    };
+  }>(async (tx) => {
     const codeSnap = await tx.get(codeRef);
     if (!codeSnap.exists) {
-      return { ok: false, status: 'expired' };
+      return { response: { ok: false, status: 'expired' } };
     }
     const challengeId = (codeSnap.data() as { challengeId?: string } | undefined)?.challengeId;
     if (!challengeId) {
       tx.delete(codeRef);
-      return { ok: false, status: 'expired' };
+      return { response: { ok: false, status: 'expired' } };
     }
 
     const challengeRef = challengesCol.doc(challengeId);
     const challengeSnap = await tx.get(challengeRef);
     if (!challengeSnap.exists) {
       tx.delete(codeRef);
-      return { ok: false, status: 'expired' };
+      return { response: { ok: false, status: 'expired' } };
     }
 
     const challenge = challengeSnap.data() as {
@@ -367,7 +377,7 @@ export async function consumePhoneLinkWebhook(input: {
     const uid = challenge.uid;
     if (!uid || challenge.status !== 'pending') {
       tx.delete(codeRef);
-      return { ok: false, status: 'expired' };
+      return { response: { ok: false, status: 'expired' } };
     }
 
     const timestamp = now();
@@ -378,7 +388,7 @@ export async function consumePhoneLinkWebhook(input: {
         { merge: true }
       );
       tx.delete(codeRef);
-      return { ok: false, status: 'expired' };
+      return { response: { ok: false, status: 'expired' } };
     }
 
     const userRef = users().doc(uid);
@@ -398,11 +408,17 @@ export async function consumePhoneLinkWebhook(input: {
         { merge: true }
       );
       tx.delete(codeRef);
-      return { ok: false, status: 'conflict' };
+      return { response: { ok: false, status: 'conflict' } };
     }
 
     const currentUserData = userSnap.data() as
-      | { phone?: string | null; phoneNormalized?: string | null }
+      | {
+          phone?: string | null;
+          phoneNormalized?: string | null;
+          email?: string | null;
+          displayName?: string | null;
+          photoURL?: string | null;
+        }
       | undefined;
     const oldRaw = currentUserData?.phoneNormalized ?? currentUserData?.phone ?? null;
     const oldKey = oldRaw
@@ -459,14 +475,50 @@ export async function consumePhoneLinkWebhook(input: {
 
     tx.delete(codeRef);
 
-    return { ok: true, status: 'verified', phone: normalizedPhone };
+    return {
+      response: { ok: true, status: 'verified', phone: normalizedPhone },
+      uid,
+      challengeId,
+      userSnapshot: {
+        email: currentUserData?.email ?? null,
+        displayName: currentUserData?.displayName ?? null,
+        photoURL: currentUserData?.photoURL ?? null,
+      },
+    };
   });
 
-  if (result.status === 'verified') {
-    log.info('Teléfono vinculado vía WhatsApp inverso', { phoneSuffix: normalizedPhone.slice(-4) });
+  if (result.response.status === 'verified' && result.uid && result.challengeId) {
+    // Unificación de órdenes históricas `wa_*` guest fuera de la tx principal,
+    // con await antes de responder `verified` (try/catch: si falla, el vínculo sigue válido).
+    try {
+      const claim = await claimGuestWhatsappOrdersForUser({
+        uid: result.uid,
+        normalizedPhone,
+        userEmail: result.userSnapshot?.email ?? null,
+        displayName: result.userSnapshot?.displayName ?? null,
+        photoURL: result.userSnapshot?.photoURL ?? null,
+        claimedVia: 'whatsapp_reverse',
+      });
+      await challengesCol.doc(result.challengeId).set(
+        {
+          claimedOrdersCount: claim.claimedCount,
+          updatedAt: now(),
+        },
+        { merge: true }
+      );
+    } catch (err) {
+      log.error('[WhatsappOrderClaim] Error unificando órdenes históricas tras verified', {
+        uid: result.uid,
+        normalizedPhone: maskPhoneForLog(normalizedPhone),
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    log.info('Teléfono vinculado vía WhatsApp inverso', {
+      phoneSuffix: normalizedPhone.slice(-4),
+    });
   } else {
-    log.info('Reto de vinculación WhatsApp no completado', { status: result.status });
+    log.info('Reto de vinculación WhatsApp no completado', { status: result.response.status });
   }
 
-  return result;
+  return result.response;
 }
