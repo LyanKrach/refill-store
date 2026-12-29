@@ -2432,6 +2432,7 @@ const configPatchSchema = z.object({
       manualProductsEnabled: z.boolean(),
       couponsEnabled: z.boolean(),
       referralsEnabled: z.boolean(),
+      requireWhatsappPhoneVerification: z.boolean(),
     })
     .partial()
     .optional(),

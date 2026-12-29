@@ -11,6 +11,8 @@ import {
   Lock,
   LogOut,
   Mail,
+  MessageCircle,
+  Phone,
   Receipt,
   Save,
   ShieldCheck,
@@ -33,6 +35,7 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Input, Switch } from '@/components/ui/Field';
 import { Modal } from '@/components/ui/Modal';
+import { WhatsAppPhoneLinkModal } from '@/components/phone/WhatsAppPhoneLinkModal';
 import { FullPageLoader, OrderStatusBadge } from '@/components/ui/Feedback';
 import { QUERY_KEYS, ROUTES } from '@/lib/constants';
 import { TIER_META, formatBs, formatRelative, formatUsd, formatRefillCoins } from '@/lib/format';
@@ -217,8 +220,8 @@ export function AccountPage() {
   const queryClient = useQueryClient();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const phoneInputRef = useRef<HTMLInputElement>(null);
   const [avatarUploading, setAvatarUploading] = useState(false);
+  const [phoneLinkModalOpen, setPhoneLinkModalOpen] = useState(false);
 
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [newPassword, setNewPassword] = useState('');
@@ -227,7 +230,6 @@ export function AccountPage() {
   const [changingPassword, setChangingPassword] = useState(false);
 
   const [displayName, setDisplayName] = useState('');
-  const [phone, setPhone] = useState('');
   const [notifyEmail, setNotifyEmail] = useState(true);
   const [notifyOrders, setNotifyOrders] = useState(true);
 
@@ -239,7 +241,6 @@ export function AccountPage() {
   useEffect(() => {
     if (!me) return;
     setDisplayName(me.profile.displayName ?? '');
-    setPhone(me.profile.phone ?? '');
     setNotifyEmail(me.profile.preferences.notifyEmail);
     setNotifyOrders(me.profile.preferences.notifyOrderUpdates);
   }, [me]);
@@ -364,7 +365,6 @@ export function AccountPage() {
 
   const dirty =
     displayName !== (me.profile.displayName ?? '') ||
-    phone !== (me.profile.phone ?? '') ||
     notifyEmail !== me.profile.preferences.notifyEmail ||
     notifyOrders !== me.profile.preferences.notifyOrderUpdates;
 
@@ -372,7 +372,6 @@ export function AccountPage() {
     updateProfile.mutate(
       {
         displayName: displayName.trim() || undefined,
-        phone: phone.trim() || null,
         preferences: { notifyEmail, notifyOrderUpdates: notifyOrders },
       },
       {
@@ -595,15 +594,59 @@ export function AccountPage() {
             onChange={(event) => setDisplayName(event.target.value.slice(0, 60))}
             placeholder="Tu nombre"
           />
-          <Input
-            ref={phoneInputRef}
-            containerId="telefono"
-            containerClassName="-mx-2.5 scroll-mt-24 rounded-2xl px-2.5 py-2 transition-all duration-500"
-            label="Teléfono (opcional)"
-            value={phone}
-            onChange={(event) => setPhone(event.target.value.slice(0, 20))}
-            placeholder="0412-0000000"
-            hint="Puedes usarlo para iniciar sesión o recuperar tu cuenta sin usar SMS."
+          <div
+            id="telefono"
+            className="scroll-mt-24 rounded-2xl border border-base-600 bg-base-900/60 p-3.5 transition-all duration-500"
+          >
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0">
+                <p className="flex items-center gap-1.5 text-xs font-medium text-slate-300">
+                  <Phone className="h-3.5 w-3.5 text-emerald-400" aria-hidden />
+                  Teléfono / WhatsApp
+                </p>
+                <div className="mt-1 flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-semibold text-white">
+                    {me.profile.phone || 'Sin teléfono vinculado'}
+                  </span>
+                  {me.profile.phone && me.profile.phoneVerified === true ? (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                      <ShieldCheck className="h-3 w-3" aria-hidden />
+                      Verificado por WhatsApp
+                    </span>
+                  ) : me.profile.phone ? (
+                    <span className="rounded-full border border-amber-500/30 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                      Sin verificar
+                    </span>
+                  ) : null}
+                </div>
+                <p className="mt-1 text-xs text-slate-400">
+                  Verifícalo enviando un código único al WhatsApp oficial para proteger tu cuenta sin SMS.
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant={me.profile.phone && me.profile.phoneVerified === true ? 'outline' : 'primary'}
+                onClick={() => setPhoneLinkModalOpen(true)}
+                leftIcon={<MessageCircle className="h-4 w-4" aria-hidden />}
+                className={
+                  me.profile.phone && me.profile.phoneVerified === true
+                    ? 'shrink-0'
+                    : 'shrink-0 bg-emerald-600 text-white hover:bg-emerald-500'
+                }
+              >
+                {me.profile.phone && me.profile.phoneVerified === true
+                  ? 'Cambiar por WhatsApp'
+                  : 'Vincular con WhatsApp'}
+              </Button>
+            </div>
+          </div>
+
+          <WhatsAppPhoneLinkModal
+            open={phoneLinkModalOpen}
+            onClose={() => setPhoneLinkModalOpen(false)}
+            currentPhone={me.profile.phone}
+            isVerified={me.profile.phoneVerified === true}
           />
 
           <div className="space-y-3 border-t border-base-600 pt-4">

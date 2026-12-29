@@ -121,6 +121,14 @@ export const INEFABLE_WEBHOOK_TOKEN = defineSecret('INEFABLE_WEBHOOK_TOKEN');
  */
 export const SYNC_SECRET_KEY = defineSecret('SYNC_SECRET_KEY');
 
+/**
+ * Secreto compartido para `POST /api/webhooks/whatsapp-link` desde RefillBot.
+ * Vive en Secret Manager; el mismo valor va en `WHATSAPP_LINK_WEBHOOK_SECRET` del .env del bot.
+ *
+ *   firebase functions:secrets:set WHATSAPP_LINK_WEBHOOK_SECRET
+ */
+export const WHATSAPP_LINK_WEBHOOK_SECRET = defineSecret('WHATSAPP_LINK_WEBHOOK_SECRET');
+
 /** Todos los secretos que necesita la función `api`. */
 export const API_SECRETS = [
   PABILO_API_KEY,
@@ -141,6 +149,7 @@ export const API_SECRETS = [
   INEFABLE_WEBHOOK_SECRET,
   INEFABLE_WEBHOOK_TOKEN,
   SYNC_SECRET_KEY,
+  WHATSAPP_LINK_WEBHOOK_SECRET,
   TELEGRAM_SUPPORT_BOT_TOKEN,
   TELEGRAM_SUPPORT_WEBHOOK_SECRET,
 ];
@@ -204,6 +213,22 @@ export const syncSecretKey = (): string => {
     // Fuera de Cloud Functions el secreto no esta enlazado.
   }
   return fromEnv('SYNC_SECRET_KEY', '');
+};
+
+/**
+ * Secreto compartido para el webhook `POST /api/webhooks/whatsapp-link` desde RefillBot.
+ * Devuelve `null` si no está configurado o contiene un marcador placeholder.
+ */
+export const whatsappLinkWebhookSecret = (): string | null => {
+  let raw = '';
+  try {
+    raw = WHATSAPP_LINK_WEBHOOK_SECRET.value().trim();
+  } catch {
+    // Fuera de Cloud Functions el secreto no está enlazado.
+  }
+  if (!raw) raw = fromEnv('WHATSAPP_LINK_WEBHOOK_SECRET', '');
+  if (isPlaceholder(raw)) return null;
+  return raw;
 };
 
 /** Base v2 de FazerCards. */

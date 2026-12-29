@@ -95,6 +95,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     couponsEnabled: true,
     referralsEnabled: true,
     creatorsEnabled: true,
+    requireWhatsappPhoneVerification: false,
   },
   centralOneMaintenance: { ...DEFAULT_CENTRAL_ONE_MAINTENANCE_STATE },
   announcement: {
@@ -425,6 +426,7 @@ export function toPublicConfig(config: AppConfig): PublicConfig {
       couponsEnabled: config.features.couponsEnabled,
       referralsEnabled: config.features.referralsEnabled,
       creatorsEnabled: config.features.creatorsEnabled,
+      requireWhatsappPhoneVerification: Boolean(config.features.requireWhatsappPhoneVerification),
     },
     centralOneMaintenance: {
       active: Boolean(centralOneMaintenance.active),

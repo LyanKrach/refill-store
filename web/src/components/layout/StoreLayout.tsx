@@ -53,6 +53,7 @@ import { cn, initials, isImageUrl } from '@/lib/utils';
 import { captureCreatorCodeFromUrl } from '@/lib/creatorCode';
 import { StoreModals } from '@/components/common/StoreModals';
 import { FirstRechargePrompt } from '@/components/common/FirstRechargePrompt';
+import { WhatsAppPhoneLinkModal } from '@/components/phone/WhatsAppPhoneLinkModal';
 import { RefillChatbot } from '@/features/chatbot';
 import { useRechargeTour } from '@/features/tour/useRechargeTour';
 import { useCatalog } from '@/hooks/useCatalog';
@@ -759,19 +760,29 @@ function Footer() {
   );
 }
 
-function AnnouncementBar() {
+function isPhoneLinkNotice(notice: StoreNotice): boolean {
+  const navTarget = resolveNavigationTarget(notice.linkUrl, notice.scrollTarget);
+  if (navTarget.scrollTarget === 'telefono') return true;
+  const combined = `${notice.text ?? ''} ${notice.highlightText ?? ''} ${notice.linkText ?? ''}`;
+  return /vincula.*(tel[eé]fono|whatsapp)/i.test(combined);
+}
+
+function AnnouncementBar({ onOpenPhoneLink }: { onOpenPhoneLink?: () => void }) {
   const { config } = useConfig();
+  const { user, me } = useAuth();
   const location = useLocation();
   const smartNavigate = useSmartStoreNavigate();
+  const hasVerifiedPhone = Boolean(user && me?.profile?.phoneVerified === true);
   const activeNotices = useMemo<StoreNotice[]>(() => {
     const stored = Array.isArray(config?.announcement.notices) ? config.announcement.notices : [];
-    if (stored.length === 0) {
-      const legacyText = config?.announcement.text?.trim();
-      return legacyText ? [{ id: 'legacy-announcement', text: legacyText, active: true }] : [];
-    }
-    const active = stored.filter((notice) => notice.active && notice.text.trim());
-    return active;
-  }, [config?.announcement.notices, config?.announcement.text]);
+    const list =
+      stored.length === 0
+        ? config?.announcement.text?.trim()
+          ? [{ id: 'legacy-announcement', text: config.announcement.text.trim(), active: true }]
+          : []
+        : stored.filter((notice) => notice.active && notice.text.trim());
+    return hasVerifiedPhone ? list.filter((notice) => !isPhoneLinkNotice(notice)) : list;
+  }, [config?.announcement.notices, config?.announcement.text, hasVerifiedPhone]);
   const intervalMs = Math.min(60, Math.max(2, config?.announcement.intervalSeconds ?? 5)) * 1000;
   const [currentIndex, setCurrentIndex] = useState(0);
 
@@ -794,6 +805,7 @@ function AnnouncementBar() {
   const notice = activeNotices[currentIndex] ?? activeNotices[0];
   const navTarget = resolveNavigationTarget(notice.linkUrl, notice.scrollTarget);
   const isExternal = navTarget.isExternal;
+  const opensPhoneLinkModal = Boolean(user && !hasVerifiedPhone && isPhoneLinkNotice(notice) && onOpenPhoneLink);
 
   const innerContent = (
     <div className="flex flex-wrap items-center justify-center gap-1.5">
@@ -827,7 +839,15 @@ function AnnouncementBar() {
     </div>
   );
 
-  const content = navTarget.fullHref ? (
+  const content = opensPhoneLinkModal ? (
+    <button
+      type="button"
+      onClick={() => onOpenPhoneLink?.()}
+      className="block w-full cursor-pointer hover:opacity-90"
+    >
+      {innerContent}
+    </button>
+  ) : navTarget.fullHref ? (
     isExternal ? (
       <a
         href={navTarget.fullHref}
@@ -1146,6 +1166,8 @@ function MobileCategoryDock() {
 
 export function StoreLayout() {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [phoneLinkOpen, setPhoneLinkOpen] = useState(false);
+  const { me } = useAuth();
   const location = useLocation();
   const skipScrollRestoreRef = useRef(false);
   const previousPathRef = useRef(location.pathname);
@@ -1195,7 +1217,7 @@ export function StoreLayout() {
       <Header onOpenMenu={openMenu} />
       <EmailVerificationBanner />
       <CategoryNav />
-      <AnnouncementBar />
+      <AnnouncementBar onOpenPhoneLink={() => setPhoneLinkOpen(true)} />
 
       {/* pb-24 deja aire para la navegación inferior en móvil. */}
       <main className="w-full max-w-full flex-1 overflow-x-hidden pb-24 md:pb-0">
@@ -1204,6 +1226,12 @@ export function StoreLayout() {
 
       <StoreModals />
       <FirstRechargePrompt />
+      <WhatsAppPhoneLinkModal
+        open={phoneLinkOpen}
+        onClose={() => setPhoneLinkOpen(false)}
+        currentPhone={me?.profile?.phone}
+        isVerified={me?.profile?.phoneVerified === true}
+      />
 
       <Footer />
       <BottomNav />

@@ -251,6 +251,16 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Retos temporales de vinculación inversa de teléfono por WhatsApp. Sólo Admin SDK.
+    match /phoneLinkChallenges/{challengeId} {
+      allow read, write: if false;
+    }
+
+    // Índice temporal codeHash -> { challengeId, expiresAt } para búsqueda O(1). Sólo Admin SDK.
+    match /phoneLinkCodes/{codeHash} {
+      allow read, write: if false;
+    }
+
     // Reservas y consumos atómicos de cupones. Sólo Admin SDK.
     match /couponRedemptions/{redemptionId} {
       allow read, write: if false;

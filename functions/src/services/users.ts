@@ -754,15 +754,18 @@ export async function updateUserPhoneAtomically(
     if (newLockRef && lockKey) {
       tx.set(newLockRef, { uid, phone: lockKey, updatedAt: timestamp }, { merge: true });
     }
-    tx.set(
-      userRef,
-      {
-        phone: normalized,
-        phoneNormalized: normalizedE164,
-        updatedAt: timestamp,
-      },
-      { merge: true }
-    );
+    const phoneChanged = oldKey !== lockKey;
+    const userPatch: Record<string, unknown> = {
+      phone: normalized,
+      phoneNormalized: normalizedE164,
+      updatedAt: timestamp,
+    };
+    if (phoneChanged || isClearing) {
+      userPatch.phoneVerified = false;
+      userPatch.phoneVerifiedAt = null;
+      userPatch.phoneVerifiedVia = null;
+    }
+    tx.set(userRef, userPatch, { merge: true });
   });
 
   return { phone: normalized, phoneNormalized: normalizedE164 };

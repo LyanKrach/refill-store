@@ -26,7 +26,7 @@
  * pueden cambiar costo, stock y precio con margen de ofertas que ya existen.
  */
 import { Router } from 'express';
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import {
   FAZERCARDS_WEBHOOK_SECRET,
   FAZERCARDS_WEBHOOK_TOKEN,
@@ -57,6 +57,11 @@ import {
   resolveProcessingOrder,
 } from '../services/dispatch';
 import { getConfig } from '../services/settings';
+import {
+  consumePhoneLinkWebhook,
+  normalizeVerifiedWhatsappPhone,
+  verifyWhatsappLinkSecret,
+} from '../services/phoneLink';
 import { handleTelegramSupportWebhook } from '../services/telegramSupportBot';
 import type { Product } from '../types/models';
 
@@ -917,5 +922,61 @@ webhooksRouter.post(
       });
     }
     return res.status(200).json({ ok: true });
+  })
+);
+
+const whatsappLinkPhoneRateLimit = rateLimit({
+  name: 'webhook_whatsapp_link_phone',
+  max: 10,
+  windowSeconds: 900,
+  keyResolver: (req) => {
+    const normalized = normalizeVerifiedWhatsappPhone(req.body?.phone);
+    return normalized
+      ? createHash('sha256').update(normalized, 'utf8').digest('hex').slice(0, 32)
+      : 'invalid';
+  },
+  message: 'Demasiados intentos de vinculación para este teléfono.',
+});
+
+/**
+ * Webhook de vinculación inversa de teléfono desde RefillBot:
+ * `POST /api/webhooks/whatsapp-link`.
+ *
+ * Fail-closed: exige `X-Bot-Link-Secret` validado en tiempo constante.
+ */
+webhooksRouter.post(
+  '/whatsapp-link',
+  webhookRateLimit,
+  asyncHandler(async (req, res, next) => {
+    const authResult = verifyWhatsappLinkSecret(req.headers['x-bot-link-secret']);
+    if (!authResult.ok) {
+      log.warn('Webhook de whatsapp-link rechazado', { reason: authResult.reason });
+      res.status(authResult.status).json({
+        ok: false,
+        error: authResult.reason,
+      });
+      return;
+    }
+    res.locals.whatsappLinkSecret = authResult.secret;
+    next();
+  }),
+  (req, res, next) => {
+    if (!normalizeVerifiedWhatsappPhone(req.body?.phone)) {
+      return next();
+    }
+    return whatsappLinkPhoneRateLimit(req, res, next);
+  },
+  asyncHandler(async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      code?: unknown;
+      phone?: unknown;
+    };
+    const secret = String(res.locals.whatsappLinkSecret ?? '');
+    const result = await consumePhoneLinkWebhook({
+      rawCode: body.code,
+      rawPhone: body.phone,
+      secret,
+    });
+    res.status(200).json(result);
   })
 );

@@ -67,6 +67,10 @@ export const COLLECTIONS = {
   accountInventory: 'accountInventory',
   /** Candado atómico de unicidad de teléfono (doc id = teléfono E.164). */
   phoneLocks: 'phoneLocks',
+  /** Retos temporales de vinculación inversa de teléfono por WhatsApp. */
+  phoneLinkChallenges: 'phoneLinkChallenges',
+  /** Índice temporal `codeHash -> { challengeId, expiresAt }` para búsqueda O(1). */
+  phoneLinkCodes: 'phoneLinkCodes',
   /** Reservas y consumos atómicos de cupones. */
   couponRedemptions: 'couponRedemptions',
   /** Carritos sincronizados entre dispositivos por UID (expiran a las 24h). */
@@ -99,6 +103,8 @@ export const bcvRates = () => db.collection(COLLECTIONS.bcvRates);
 export const registrationRequests = () => db.collection(COLLECTIONS.registrationRequests);
 export const accountInventory = () => db.collection(COLLECTIONS.accountInventory);
 export const phoneLocks = () => db.collection(COLLECTIONS.phoneLocks);
+export const phoneLinkChallenges = () => db.collection(COLLECTIONS.phoneLinkChallenges);
+export const phoneLinkCodes = () => db.collection(COLLECTIONS.phoneLinkCodes);
 export const couponRedemptions = () => db.collection(COLLECTIONS.couponRedemptions);
 export const userCarts = () => db.collection(COLLECTIONS.userCarts);
 export const configDoc = () => db.collection(COLLECTIONS.config).doc(CONFIG_DOC_ID);

@@ -664,12 +664,31 @@ export type UserTier =
 
 export type ApprovalStatus = 'approved' | 'pending' | 'rejected';
 
+export type PhoneLinkStatus = 'pending' | 'verified' | 'conflict' | 'expired';
+
+export interface PhoneLinkStartResponse {
+  challengeId: string;
+  code: string;
+  expiresAt: string;
+  waUrl: string;
+}
+
+export interface PhoneLinkStatusResponse {
+  status: PhoneLinkStatus;
+  phone: string | null;
+  reason: string | null;
+}
+
 export interface UserProfile {
   uid: string;
   email: string | null;
   displayName: string | null;
   photoURL: string | null;
   phone: string | null;
+  phoneNormalized?: string | null;
+  phoneVerified?: boolean;
+  phoneVerifiedAt?: TimestampLike | null;
+  phoneVerifiedVia?: 'whatsapp_reverse' | null;
   role: UserRole;
   banned: boolean;
   bannedReason: string | null;
@@ -897,6 +916,7 @@ export interface PublicConfig {
     couponsEnabled: boolean;
     referralsEnabled: boolean;
     creatorsEnabled: boolean;
+    requireWhatsappPhoneVerification?: boolean;
   };
   centralOneMaintenance?: Pick<CentralOneMaintenanceState, 'active'> &
     Partial<Omit<CentralOneMaintenanceState, 'active'>>;

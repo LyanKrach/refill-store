@@ -14,7 +14,9 @@ import * as adminAlerts from '../services/adminAlerts';
 import * as emailService from '../services/email';
 import * as ordersService from '../services/orders';
 import * as catalog from '../services/catalog';
+import * as phoneLinkService from '../services/phoneLink';
 import { getConfig } from '../services/settings';
+import { normalizePhone, normalizeWhatsappPhoneE164 } from '../lib/phone';
 import { buildSupportUrl } from '../services/whatsapp';
 import type { SavedPlayerId, Ticket, TicketMessage, UserNotification } from '../types/models';
 
@@ -91,7 +93,24 @@ meRouter.patch(
     });
 
     if (body.phone !== undefined) {
-      await usersService.updateUserPhoneAtomically(user.uid, body.phone);
+      const config = await getConfig();
+      const incomingTrimmed = body.phone === null ? '' : body.phone.trim();
+      const incomingNormalized = incomingTrimmed
+        ? (normalizeWhatsappPhoneE164(incomingTrimmed) ?? normalizePhone(incomingTrimmed))
+        : null;
+      const currentRaw = profile.phoneNormalized ?? profile.phone ?? null;
+      const currentNormalized = currentRaw
+        ? (normalizeWhatsappPhoneE164(currentRaw) ?? normalizePhone(currentRaw))
+        : null;
+
+      if (incomingNormalized !== currentNormalized) {
+        if (config.features.requireWhatsappPhoneVerification === true) {
+          throw forbidden(
+            'Para vincular o cambiar tu teléfono, verifícalo enviando el código por WhatsApp.'
+          );
+        }
+        await usersService.updateUserPhoneAtomically(user.uid, body.phone);
+      }
     }
 
     const patch: Record<string, unknown> = { updatedAt: now() };
@@ -104,6 +123,66 @@ meRouter.patch(
       await users().doc(user.uid).set(patch, { merge: true });
     }
     ok(res, { profile: await usersService.getProfile(user.uid) });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// Vinculación inversa de teléfono por WhatsApp
+// ---------------------------------------------------------------------------
+
+const phoneLinkStartUidLimit = rateLimit({
+  name: 'phone_link_start_uid',
+  max: 5,
+  windowSeconds: 900,
+  keyResolver: (req) => req.user?.uid ?? 'anon',
+  message: 'Generaste demasiados códigos de vinculación. Espera 15 minutos e intenta de nuevo.',
+});
+
+const phoneLinkStartIpLimit = rateLimit({
+  name: 'phone_link_start_ip',
+  max: 5,
+  windowSeconds: 900,
+  keyResolver: (req) => clientIp(req) ?? 'anon',
+  message: 'Demasiadas solicitudes de vinculación desde tu red. Espera 15 minutos e intenta de nuevo.',
+});
+
+const phoneLinkStatusLimit = rateLimit({
+  name: 'phone_link_status_uid',
+  max: 60,
+  windowSeconds: 60,
+  keyResolver: (req) => req.user?.uid ?? 'anon',
+  message: 'Demasiadas consultas de estado. Espera unos segundos.',
+});
+
+meRouter.post(
+  '/phone/link/start',
+  phoneLinkStartUidLimit,
+  phoneLinkStartIpLimit,
+  asyncHandler(async (req, res) => {
+    const user = currentUser(req);
+    const profile = await usersService.ensureProfile(user, {
+      ip: clientIp(req),
+      userAgent: userAgent(req),
+    });
+    usersService.assertNotBanned(profile);
+    await usersService.assertEmailVerified(user, profile);
+
+    const challenge = await phoneLinkService.startPhoneLinkChallenge(user.uid);
+    ok(res, challenge);
+  })
+);
+
+meRouter.get(
+  '/phone/link/status/:challengeId',
+  phoneLinkStatusLimit,
+  asyncHandler(async (req, res) => {
+    const user = currentUser(req);
+    const { challengeId } = parseParams(
+      req,
+      z.object({ challengeId: z.string().trim().min(1).max(128) })
+    );
+    const status = await phoneLinkService.getPhoneLinkStatus(user.uid, challengeId);
+    ok(res, status);
   })
 );
 
