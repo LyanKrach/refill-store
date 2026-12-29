@@ -303,21 +303,21 @@ export function AdminPaymentVerifier() {
   const recentTotals = recentQuery.data?.totals;
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div>
+    <div className="min-w-0 max-w-full space-y-6 overflow-x-hidden">
+      <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div className="min-w-0 flex-1">
           <p className="text-xs font-semibold uppercase tracking-widest text-red-400">
             Ventas fuera de catálogo
           </p>
-          <h1 className="mt-1 font-display text-2xl font-bold text-white sm:text-3xl">
+          <h1 className="mt-1 break-words font-display text-2xl font-bold text-white sm:text-3xl">
             Verificador de Pagos / Venta Directa
           </h1>
-          <p className="mt-1 text-sm text-slate-400">
+          <p className="mt-1 whitespace-normal break-words text-sm text-slate-400">
             Verifica referencias en Pabilo, calcula tu ganancia al instante y registra la orden en
             Caja y Dashboard sin doble conteo.
           </p>
         </div>
-        <div className="rounded-xl border border-base-600 bg-base-800 px-3.5 py-2 text-xs text-slate-300">
+        <div className="min-w-0 max-w-full self-start break-words rounded-xl border border-base-600 bg-base-800 px-3.5 py-2 text-xs text-slate-300 sm:self-auto">
           Tasa activa:{' '}
           <span className="font-bold text-white tabular">
             {effectiveRate > 0 ? `${formatBs(effectiveRate)} / USD` : 'No disponible'}
@@ -327,16 +327,16 @@ export function AdminPaymentVerifier() {
 
       {/* Confirmación de orden registrada */}
       {registered && (
-        <Card className="border-emerald-500/40 bg-emerald-500/10 p-5">
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="space-y-1">
+        <Card className="min-w-0 max-w-full overflow-x-hidden border-emerald-500/40 bg-emerald-500/10 p-4 sm:p-5">
+          <div className="flex min-w-0 flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0 flex-1 space-y-1 break-words">
               <div className="flex items-center gap-2 text-emerald-300">
-                <CheckCircle2 className="h-5 w-5" />
+                <CheckCircle2 className="h-5 w-5 shrink-0" />
                 <span className="text-sm font-bold uppercase tracking-wide">
                   Orden registrada en Caja
                 </span>
               </div>
-              <p className="font-display text-xl font-bold text-white">
+              <p className="break-words font-display text-xl font-bold text-white">
                 {registered.order.code} · {registered.order.productName}
               </p>
               <p className="text-xs text-emerald-100/80">
@@ -367,18 +367,18 @@ export function AdminPaymentVerifier() {
         </Card>
       )}
 
-      <form onSubmit={handleRegisterSale} className="grid gap-6 lg:grid-cols-5">
+      <form onSubmit={handleRegisterSale} className="grid min-w-0 max-w-full gap-6 lg:grid-cols-5">
         {/* Columna izquierda: Bloque 1 y Bloque 3 */}
-        <div className="space-y-6 lg:col-span-3">
+        <div className="min-w-0 max-w-full space-y-6 lg:col-span-3">
           {/* Bloque 1: Verificación de Pago */}
-          <Card className="p-5 sm:p-6">
+          <Card className="min-w-0 max-w-full overflow-x-hidden p-4 sm:p-6">
             <CardHeader
               icon={<Search className="h-5 w-5" />}
               title="1. Verificación de Pago"
               description="Selecciona el método y consulta la referencia en Pabilo antes de guardar."
             />
 
-            <div className="mt-4 grid gap-2 sm:grid-cols-3">
+            <div className="mt-4 grid min-w-0 max-w-full gap-2 sm:grid-cols-3">
               {METHOD_OPTIONS.map((opt) => (
                 <button
                   key={opt.id}
@@ -390,20 +390,20 @@ export function AdminPaymentVerifier() {
                     setSkipBankVerification(false);
                   }}
                   className={cn(
-                    'rounded-xl border px-3 py-2.5 text-left transition',
+                    'w-full min-w-0 max-w-full whitespace-normal break-words rounded-xl border px-3 py-2.5 text-left transition',
                     paymentMethod === opt.id
                       ? 'border-neon-red bg-neon-red/15 text-white shadow-[0_0_0_1px_rgba(255,0,0,0.25)]'
                       : 'border-base-600 bg-base-900/60 text-slate-400 hover:border-base-500 hover:text-slate-200'
                   )}
                 >
-                  <p className="text-xs font-bold">{opt.label}</p>
-                  <p className="mt-0.5 text-[11px] opacity-80">{opt.hint}</p>
+                  <p className="break-words text-xs font-bold">{opt.label}</p>
+                  <p className="mt-0.5 break-words text-[11px] opacity-80">{opt.hint}</p>
                 </button>
               ))}
             </div>
 
-            <div className="mt-4 grid gap-3 sm:grid-cols-12">
-              <div className="sm:col-span-6">
+            <div className="mt-4 grid min-w-0 max-w-full gap-3 sm:grid-cols-12">
+              <div className="min-w-0 sm:col-span-6">
                 <FieldWrapper
                   label={
                     paymentMethod === 'pago_movil'
@@ -424,7 +424,7 @@ export function AdminPaymentVerifier() {
                   />
                 </FieldWrapper>
               </div>
-              <div className="sm:col-span-3">
+              <div className="min-w-0 sm:col-span-3">
                 <FieldWrapper label="Monto esperado Bs (opc.)">
                   <Input
                     value={expectedAmountBs}
@@ -434,7 +434,7 @@ export function AdminPaymentVerifier() {
                   />
                 </FieldWrapper>
               </div>
-              <div className="flex items-end sm:col-span-3">
+              <div className="flex min-w-0 items-end sm:col-span-3">
                 {paymentMethod === 'pago_movil' && (
                   <Button
                     type="button"
@@ -450,26 +450,26 @@ export function AdminPaymentVerifier() {
             </div>
 
             {checkError && (
-              <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-red-500/40 bg-red-500/10 p-3 text-sm text-red-200">
+              <div className="mt-4 flex min-w-0 max-w-full items-start gap-2.5 break-words rounded-xl border border-red-500/40 bg-red-500/10 p-3 text-sm text-red-200">
                 <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>{checkError}</span>
+                <span className="min-w-0 break-words">{checkError}</span>
               </div>
             )}
 
             {checkResult && checkResult.verified && (
-              <div className="mt-4 rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-4">
+              <div className="mt-4 min-w-0 max-w-full break-words rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-4">
                 <div className="flex items-center gap-2 text-emerald-300">
-                  <CheckCircle2 className="h-5 w-5" />
+                  <CheckCircle2 className="h-5 w-5 shrink-0" />
                   <span className="text-sm font-bold">Pago verificado y disponible</span>
                 </div>
-                <div className="mt-2 grid gap-2 text-sm text-slate-200 sm:grid-cols-3">
-                  <div>
+                <div className="mt-2 grid min-w-0 gap-2 text-sm text-slate-200 sm:grid-cols-3">
+                  <div className="min-w-0">
                     <p className="text-[11px] uppercase tracking-wider text-slate-400">Monto real</p>
                     <p className="font-bold text-white tabular">
                       {checkResult.amountBs ? formatBs(checkResult.amountBs) : '—'}
                     </p>
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <p className="text-[11px] uppercase tracking-wider text-slate-400">
                       Equivalente USD
                     </p>
@@ -477,11 +477,11 @@ export function AdminPaymentVerifier() {
                       {checkResult.amountUsd ? formatUsd(checkResult.amountUsd) : '—'}
                     </p>
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <p className="text-[11px] uppercase tracking-wider text-slate-400">
                       Referencia / Fecha
                     </p>
-                    <p className="font-mono text-xs text-slate-200">
+                    <p className="break-all font-mono text-xs text-slate-200 sm:break-words">
                       {checkResult.reference} · {checkResult.date}
                     </p>
                   </div>
@@ -490,7 +490,7 @@ export function AdminPaymentVerifier() {
             )}
 
             {checkResult && checkResult.alreadyUsed && (
-              <div className="mt-4 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4">
+              <div className="mt-4 min-w-0 max-w-full break-words rounded-xl border border-amber-500/40 bg-amber-500/10 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-amber-300">
                     <AlertTriangle className="h-5 w-5" />
@@ -531,15 +531,15 @@ export function AdminPaymentVerifier() {
           </Card>
 
           {/* Bloque 3: Cliente (opcional) */}
-          <Card className="p-5 sm:p-6">
+          <Card className="min-w-0 max-w-full overflow-x-hidden p-4 sm:p-6">
             <CardHeader
               icon={<UserCheck className="h-5 w-5" />}
               title="3. Cliente (Opcional · Vinculación automática)"
               description="Si el correo o teléfono coincide con una cuenta registrada, la orden aparecerá en su sección Mis Órdenes."
             />
 
-            <div className="mt-4 grid gap-3 sm:grid-cols-2">
-              <FieldWrapper label="Correo electrónico">
+            <div className="mt-4 grid min-w-0 gap-3 sm:grid-cols-2">
+              <FieldWrapper label="Correo electrónico" className="min-w-0">
                 <Input
                   type="email"
                   value={customerEmail}
@@ -547,7 +547,7 @@ export function AdminPaymentVerifier() {
                   placeholder="cliente@correo.com"
                 />
               </FieldWrapper>
-              <FieldWrapper label="Teléfono (WhatsApp)">
+              <FieldWrapper label="Teléfono (WhatsApp)" className="min-w-0">
                 <Input
                   value={customerPhone}
                   onChange={(e) => setCustomerPhone(e.target.value)}
@@ -597,8 +597,8 @@ export function AdminPaymentVerifier() {
         </div>
 
         {/* Columna derecha: Bloque 2 — Detalle, Costo y Ganancia en vivo */}
-        <div className="space-y-6 lg:col-span-2">
-          <Card className="p-5 sm:p-6">
+        <div className="min-w-0 max-w-full space-y-6 lg:col-span-2">
+          <Card className="min-w-0 max-w-full overflow-x-hidden p-4 sm:p-6">
             <CardHeader
               icon={<Sparkles className="h-5 w-5" />}
               title="2. Detalle y Ganancia"
@@ -615,8 +615,8 @@ export function AdminPaymentVerifier() {
                 />
               </FieldWrapper>
 
-              <div className="grid grid-cols-2 gap-3">
-                <FieldWrapper label="Precio venta (Bs)">
+              <div className="grid min-w-0 grid-cols-2 gap-3">
+                <FieldWrapper label="Precio venta (Bs)" className="min-w-0">
                   <Input
                     value={salePriceBsInput}
                     onChange={(e) => handleSaleBsChange(e.target.value)}
@@ -625,7 +625,7 @@ export function AdminPaymentVerifier() {
                     className="tabular"
                   />
                 </FieldWrapper>
-                <FieldWrapper label="Precio venta (USD)">
+                <FieldWrapper label="Precio venta (USD)" className="min-w-0">
                   <Input
                     value={salePriceUsdInput}
                     onChange={(e) => handleSaleUsdChange(e.target.value)}
@@ -637,7 +637,7 @@ export function AdminPaymentVerifier() {
               </div>
 
               <div>
-                <div className="mb-1.5 flex items-center justify-between">
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                   <label className="text-xs font-medium text-slate-300">
                     Costo real de la venta
                   </label>
@@ -752,7 +752,7 @@ export function AdminPaymentVerifier() {
       </form>
 
       {/* Tabla de últimas ventas del verificador */}
-      <Card className="p-5 sm:p-6">
+      <Card className="min-w-0 max-w-full overflow-x-hidden p-4 sm:p-6">
         <CardHeader
           icon={<BadgeCheck className="h-5 w-5" />}
           title="Últimas ventas directas"
@@ -784,7 +784,7 @@ export function AdminPaymentVerifier() {
             Aún no hay ventas registradas desde el verificador.
           </div>
         ) : (
-          <div className="mt-4 overflow-x-auto">
+          <div className="mt-4 max-w-full overflow-x-auto">
             <table className="w-full min-w-[720px] text-left text-sm">
               <thead>
                 <tr className="border-b border-base-700 text-[11px] uppercase tracking-wider text-slate-400">

@@ -33,19 +33,25 @@ interface CardHeaderProps {
 
 export function CardHeader({ title, description, action, icon, className }: CardHeaderProps) {
   return (
-    <div className={cn('mb-4 flex items-start justify-between gap-3', className)}>
-      <div className="flex min-w-0 items-start gap-3">
+    <div className={cn('mb-4 flex min-w-0 flex-wrap items-start justify-between gap-3', className)}>
+      <div className="flex min-w-0 flex-1 items-start gap-3">
         {icon && (
           <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-neon-red/15 text-neon-red">
             {icon}
           </div>
         )}
-        <div className="min-w-0">
-          <h3 className="truncate text-base font-semibold text-white">{title}</h3>
-          {description && <p className="mt-0.5 text-sm text-slate-400">{description}</p>}
+        <div className="min-w-0 flex-1">
+          <h3 className="whitespace-normal break-words text-[1rem] font-semibold leading-snug text-white">
+            {title}
+          </h3>
+          {description && (
+            <p className="mt-0.5 whitespace-normal break-words text-sm text-slate-400">
+              {description}
+            </p>
+          )}
         </div>
       </div>
-      {action && <div className="shrink-0">{action}</div>}
+      {action && <div className="min-w-0 max-w-full shrink-0">{action}</div>}
     </div>
   );
 }
