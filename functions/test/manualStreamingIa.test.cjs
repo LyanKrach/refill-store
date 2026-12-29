@@ -296,6 +296,7 @@ stubModule('../lib/services/users.js', {
   ensureProfile: async () => ({ tier: 'bronze', displayName: 'Test User', email: 'cliente@test.com' }),
   getProfile: async () => ({ tier: 'bronze', displayName: 'Test User', email: 'cliente@test.com' }),
   tierDiscountPercent: async () => 0,
+  tierDiscountRates: async () => ({ directPercent: 0, otherPercent: 0 }),
   moveWallet: async () => {},
   readWalletInTx: async () => ({ userSnap: { exists: false, data: () => ({}) }, movementSnap: { exists: false } }),
   writeWalletInTx: () => {},

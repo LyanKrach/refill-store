@@ -265,53 +265,36 @@ require.cache[firebaseModulePath] = {
   },
 };
 
-// Stubs for external services (email, notifications, adminAlerts, stats, audit, settings, inefable)
+// Stubs for external services (email, notifications, adminAlerts, stats, audit, settings, centralOne)
 const stubModule = (relPath, exportsObj) => {
   const full = path.resolve(__dirname, relPath);
   require.cache[full] = { id: full, filename: full, loaded: true, exports: exportsObj };
 };
 
-let inefableCreateHandler = async () => ({
-  success: false,
-  processing: false,
-  httpStatus: 422,
-  providerOrderId: null,
-  providerStatus: 'error',
-  playerName: null,
-  providerReference: null,
-  remainingBalance: 100,
-  message: '{"error":"Invalid player_id","details":{"raw":true}}',
-  raw: { error: 'Invalid player_id', details: { raw: true } },
-});
-
-let inefableStatusHandler = async () => ({
-  found: false,
-  status: null,
-  providerOrderId: null,
-  providerReference: null,
-  error: null,
-});
-
 let centralOneCreateHandler = async () => ({
   success: false,
   processing: false,
   httpStatus: 422,
-  providerOrderId: null,
-  providerStatus: 'error',
-  playerName: null,
-  providerReference: null,
-  remainingBalance: 100,
-  message: 'Error en Central One',
-  raw: {},
+  orderId: null,
+  status: 'failed',
+  referenceCode: null,
+  failureCode: 'rejected',
+  failureAction: 'do_not_retry',
+  errorMessage: '{"error":"Invalid player_id","details":{"raw":true}}',
+  raw: { error: 'Invalid player_id', details: { raw: true } },
 });
 
 let centralOneGetOrderHandler = async () => ({
   found: false,
   isSuccess: false,
+  isPending: false,
   isFailed: false,
+  orderId: null,
   orderStatus: null,
   lineStatus: null,
+  referenceCode: null,
   deliveredCount: 0,
+  httpStatus: 404,
   raw: {},
 });
 
@@ -320,14 +303,7 @@ stubModule('../lib/services/centralOne.js', {
   ...realCentralOne,
   createOrder: (...args) => centralOneCreateHandler(...args),
   getOrder: (...args) => centralOneGetOrderHandler(...args),
-});
-
-stubModule('../lib/services/inefable.js', {
-  createOrder: (...args) => inefableCreateHandler(...args),
-  getOrderStatus: (...args) => inefableStatusHandler(...args),
-  isSuccessStatus: (s) => ['completed', 'success', 'completada', 'completado', 'exitosa', 'exitoso'].includes(String(s).toLowerCase()),
-  isPendingStatus: (s) => s === 'processing' || s === 'procesando',
-  isFailureStatus: (s) => s === 'failed' || s === 'error',
+  isAmbiguousCreateFailure: () => false,
 });
 
 stubModule('../lib/services/orderEmails.js', {
@@ -416,8 +392,8 @@ async function seedUserAndOrder({
     user: { email: 'cliente@test.com', displayName: 'Cliente', photoURL: null },
     gameId: 'freefire',
     gameName: 'Free Fire',
-    providerGameId: 1,
-    provider: 'inefable',
+    providerGameId: 'freefire',
+    provider: 'centralone',
     providerFamily: 'topup',
     productId: 'ff-100',
     productName: '100 Diamantes',
@@ -665,7 +641,20 @@ test('f) Orden failed histórica con pricing.walletRefunded === true: reembolsar
 
 test('g) Respuesta tardía del proveedor: sobre in_review completa sin reembolso; sobre cancelled ignora y registra log.error', async () => {
   store.clear();
-  inefableStatusHandler = async () => ({ found: true, status: 'completed', providerOrderId: 'prov-1', error: null });
+  const origGetOrder = centralOneGetOrderHandler;
+  centralOneGetOrderHandler = async () => ({
+    found: true,
+    isSuccess: true,
+    isPending: false,
+    isFailed: false,
+    orderId: 'co-prov-1',
+    orderStatus: 'completed',
+    lineStatus: 'completed',
+    referenceCode: 'CO-REF-1',
+    deliveredCount: 0,
+    httpStatus: 200,
+    raw: {},
+  });
 
   // Caso 1: Éxito tardío sobre orden en `in_review` -> pasa a `completed`, sin reembolso
   await seedUserAndOrder({
@@ -680,12 +669,12 @@ test('g) Respuesta tardía del proveedor: sobre in_review completa sin reembolso
   await mockDb.collection('orders').doc('ord-late-ok').update({
     'dispatch.calls': [
       {
-        packageId: 10,
-        providerGameId: 1,
+        packageId: 'co-pkg-10',
+        providerGameId: 'freefire',
         index: 0,
         status: 'processing',
-        provider: 'inefable',
-        providerOrderId: 'prov-1',
+        provider: 'centralone',
+        providerOrderId: 'co-prov-1',
         providerStatus: 'processing',
         playerName: null,
         providerReference: null,
@@ -698,96 +687,108 @@ test('g) Respuesta tardía del proveedor: sobre in_review completa sin reembolso
     ],
   });
 
-  const res1 = await dispatchService.resolveProcessingOrder('RF-LATE07-1');
-  assert.equal(res1, 'resuelta');
-  const completedOrder = await ordersService.getOrder('ord-late-ok');
-  assert.equal(completedOrder.status, 'completed');
-  assert.equal(await getUserBalance('user-late-ok'), 0);
-
-  // Caso 2: Éxito tardío sobre orden ya `cancelled` / reembolsada -> no cambia estado y registra log.error
-  await seedUserAndOrder({
-    orderId: 'ord-late-cancel',
-    code: 'RF-LATE08',
-    uid: 'user-late-cancel',
-    initialWalletUsd: 0,
-    totalUsd: 6,
-    status: 'in_review',
-    reviewDeadline: Timestamp.fromMillis(Date.now() - 61 * 60_000),
-  });
-  await ordersService.refundOrder('ord-late-cancel', 'Expiró 1h');
-
-  const errorLogs = [];
-  const origError = logger.log.error;
-  logger.log.error = (msg, meta) => {
-    errorLogs.push({ msg, meta });
-  };
-
   try {
-    await dispatchService.resolveProcessingOrder('RF-LATE08-1');
-    await dispatchService.finalizeDispatch(
-      await ordersService.getOrder('ord-late-cancel'),
-      [
-        {
-          packageId: 10,
-          providerGameId: 1,
-          index: 0,
-          status: 'success',
-          providerOrderId: 'prov-late',
-          providerStatus: 'completed',
-          playerName: 'Player',
-          providerReference: 'ref-late',
-          error: null,
-          httpStatus: 200,
-          providerResponse: null,
-          attempts: 1,
-          completedAt: Timestamp.now(),
-        },
-      ],
-      true
+    const res1 = await dispatchService.resolveProcessingOrder('RF-LATE07-1');
+    assert.equal(res1, 'resuelta');
+    const completedOrder = await ordersService.getOrder('ord-late-ok');
+    assert.equal(completedOrder.status, 'completed');
+    assert.equal(await getUserBalance('user-late-ok'), 0);
+
+    // Caso 2: Éxito tardío sobre orden ya `cancelled` / reembolsada -> no cambia estado y registra log.error
+    await seedUserAndOrder({
+      orderId: 'ord-late-cancel',
+      code: 'RF-LATE08',
+      uid: 'user-late-cancel',
+      initialWalletUsd: 0,
+      totalUsd: 6,
+      status: 'in_review',
+      reviewDeadline: Timestamp.fromMillis(Date.now() - 61 * 60_000),
+    });
+    await ordersService.refundOrder('ord-late-cancel', 'Expiró 1h');
+
+    const errorLogs = [];
+    const origError = logger.log.error;
+    logger.log.error = (msg, meta) => {
+      errorLogs.push({ msg, meta });
+    };
+
+    try {
+      await dispatchService.resolveProcessingOrder('RF-LATE08-1');
+      await dispatchService.finalizeDispatch(
+        await ordersService.getOrder('ord-late-cancel'),
+        [
+          {
+            packageId: 'co-pkg-10',
+            providerGameId: 'freefire',
+            index: 0,
+            status: 'success',
+            providerOrderId: 'prov-late',
+            providerStatus: 'completed',
+            playerName: 'Player',
+            providerReference: 'ref-late',
+            error: null,
+            httpStatus: 200,
+            providerResponse: null,
+            attempts: 1,
+            completedAt: Timestamp.now(),
+          },
+        ],
+        true
+      );
+    } finally {
+      logger.log.error = origError;
+    }
+
+    const stillCancelled = await ordersService.getOrder('ord-late-cancel');
+    assert.equal(stillCancelled.status, 'cancelled');
+    assert.ok(
+      errorLogs.some((e) => e.msg.includes('entrega tardía en orden reembolsada: revisar manualmente')),
+      `Se esperaba log.error de entrega tardía, se obtuvo: ${JSON.stringify(errorLogs)}`
     );
   } finally {
-    logger.log.error = origError;
+    centralOneGetOrderHandler = origGetOrder;
   }
-
-  const stillCancelled = await ordersService.getOrder('ord-late-cancel');
-  assert.equal(stillCancelled.status, 'cancelled');
-  assert.ok(
-    errorLogs.some((e) => e.msg.includes('entrega tardía en orden reembolsada: revisar manualmente')),
-    `Se esperaba log.error de entrega tardía, se obtuvo: ${JSON.stringify(errorLogs)}`
-  );
 });
 
 
-test('h) checkOrderProviderStatus: reporta "not_found" explícitamente cuando found: false', async () => {
+test('h) checkOrderProviderStatus: reporta "not_found" explícitamente cuando la llamada no fue registrada en Central One', async () => {
   store.clear();
   await seedUserAndOrder({
     orderId: 'ord-chk-1',
     code: 'RF-NOTFOUND',
     uid: 'user-1',
     totalUsd: 5,
-    status: 'dispatching',
+    status: 'in_review',
+  });
+  await mockDb.collection('orders').doc('ord-chk-1').update({
+    'dispatch.calls': [
+      {
+        packageId: 'co-pkg-10',
+        providerGameId: 'freefire',
+        index: 0,
+        status: 'error',
+        provider: 'centralone',
+        providerOrderId: null,
+        providerStatus: 'failed',
+        errorCode: 'rejected',
+        playerName: null,
+        providerReference: null,
+        error: 'Rechazado',
+        httpStatus: 422,
+        providerResponse: null,
+        attempts: 1,
+        completedAt: null,
+      },
+    ],
   });
 
-  const origStatusHandler = inefableStatusHandler;
-  inefableStatusHandler = async () => ({
-    found: false,
-    status: null,
-    providerOrderId: null,
-    providerReference: null,
-    error: null,
-  });
-
-  try {
-    const res = await dispatchService.checkOrderProviderStatus('ord-chk-1', 'admin-1');
-    assert.equal(res.ok, true);
-    assert.equal(res.calls.length, 1);
-    assert.equal(res.calls[0].found, false);
-    assert.equal(res.calls[0].status, 'not_found');
-    assert.ok(res.calls[0].message.includes('No registrada en el proveedor'));
-    assert.ok(res.summary.includes('100% seguro usar el botón de Reintentar'));
-  } finally {
-    inefableStatusHandler = origStatusHandler;
-  }
+  const res = await dispatchService.checkOrderProviderStatus('ord-chk-1', 'admin-1');
+  assert.equal(res.ok, true);
+  assert.equal(res.calls.length, 1);
+  assert.equal(res.calls[0].found, false);
+  assert.equal(res.calls[0].status, 'not_found');
+  assert.ok(res.calls[0].message.includes('No registrada en Central One'));
+  assert.ok(res.summary.includes('100% seguro usar el botón de Reintentar'));
 });
 
 test('i) checkOrderProviderStatus: cuando proveedor confirma "completada", completa la orden via circuito existente', async () => {
@@ -799,14 +800,40 @@ test('i) checkOrderProviderStatus: cuando proveedor confirma "completada", compl
     totalUsd: 5,
     status: 'dispatching',
   });
+  await mockDb.collection('orders').doc('ord-chk-2').update({
+    'dispatch.calls': [
+      {
+        packageId: 'co-pkg-10',
+        providerGameId: 'freefire',
+        index: 0,
+        status: 'processing',
+        provider: 'centralone',
+        providerOrderId: 'co-71040',
+        providerStatus: 'processing',
+        playerName: null,
+        providerReference: null,
+        error: null,
+        httpStatus: 202,
+        providerResponse: null,
+        attempts: 1,
+        completedAt: null,
+      },
+    ],
+  });
 
-  const origStatusHandler = inefableStatusHandler;
-  inefableStatusHandler = async () => ({
+  const origGetOrder = centralOneGetOrderHandler;
+  centralOneGetOrderHandler = async () => ({
     found: true,
-    status: 'completada',
-    providerOrderId: '71040',
-    providerReference: 'WL-REF-123',
-    error: null,
+    isSuccess: true,
+    isPending: false,
+    isFailed: false,
+    orderId: 'co-71040',
+    orderStatus: 'completed',
+    lineStatus: 'completed',
+    referenceCode: 'WL-REF-123',
+    deliveredCount: 0,
+    httpStatus: 200,
+    raw: {},
   });
 
   try {
@@ -821,7 +848,7 @@ test('i) checkOrderProviderStatus: cuando proveedor confirma "completada", compl
     assert.equal(updatedOrder.dispatch.calls[0].status, 'success');
     assert.equal(updatedOrder.dispatch.calls[0].providerReference, 'WL-REF-123');
   } finally {
-    inefableStatusHandler = origStatusHandler;
+    centralOneGetOrderHandler = origGetOrder;
   }
 });
 
@@ -835,7 +862,6 @@ test('j) checkOrderProviderStatus (Combos a medias): llamada #1 completada y lla
     status: 'in_review',
   });
 
-  // Configurar la orden como un combo con 2 llamadas (llamada #1 histórica, llamada #2 Central One)
   await mockDb.collection('orders').doc('ord-chk-3').update({
     provider: 'centralone',
     providerGameId: 'freefire',
@@ -843,13 +869,14 @@ test('j) checkOrderProviderStatus (Combos a medias): llamada #1 completada y lla
       calls: [
         {
           index: 0,
-          packageId: 3,
-          provider: 'inefable',
-          status: 'error',
+          packageId: 'co-pkg-1',
+          provider: 'centralone',
+          providerGameId: 'freefire',
+          status: 'processing',
           attempts: 1,
-          providerOrderId: null,
-          providerStatus: null,
-          error: 'HTTP 0',
+          providerOrderId: 'co-71040',
+          providerStatus: 'processing',
+          error: null,
         },
         {
           index: 1,
@@ -864,29 +891,13 @@ test('j) checkOrderProviderStatus (Combos a medias): llamada #1 completada y lla
       ],
       startedAt: Timestamp.now(),
       completedAt: null,
-      lastError: 'HTTP 0',
+      lastError: null,
     },
   });
 
-  const origStatusHandler = inefableStatusHandler;
   const origCentralOneCreateHandler = centralOneCreateHandler;
   const origCentralOneGetOrderHandler = centralOneGetOrderHandler;
 
-  // Inefable confirma que la llamada #1 sí se completó
-  inefableStatusHandler = async (extId) => {
-    if (extId === 'RF-COMBO-1') {
-      return {
-        found: true,
-        status: 'completada',
-        providerOrderId: '71040',
-        providerReference: 'WL-REF-COMBO',
-        error: null,
-      };
-    }
-    return { found: false, status: null, providerOrderId: null, providerReference: null, error: null };
-  };
-
-  // Para la llamada #2 Central One tiene éxito
   centralOneCreateHandler = async () => ({
     success: true,
     processing: false,
@@ -894,6 +905,7 @@ test('j) checkOrderProviderStatus (Combos a medias): llamada #1 completada y lla
     orderId: 'co-71041',
     referenceCode: 'CO-REF-CALL2',
     providerOrderId: 'co-71041',
+    status: 'completed',
     providerStatus: 'completed',
     playerName: 'PlayerTest',
     providerReference: 'CO-REF-CALL2',
@@ -901,13 +913,17 @@ test('j) checkOrderProviderStatus (Combos a medias): llamada #1 completada y lla
     message: 'Recarga enviada.',
     raw: {},
   });
-  centralOneGetOrderHandler = async () => ({
+  centralOneGetOrderHandler = async (orderId) => ({
     found: true,
     isSuccess: true,
+    isPending: false,
     isFailed: false,
+    orderId,
     orderStatus: 'completed',
     lineStatus: 'completed',
-    deliveredCount: 1,
+    referenceCode: orderId === 'co-71040' ? 'WL-REF-COMBO' : 'CO-REF-CALL2',
+    deliveredCount: 0,
+    httpStatus: 200,
     raw: {},
   });
 
@@ -922,7 +938,6 @@ test('j) checkOrderProviderStatus (Combos a medias): llamada #1 completada y lla
     assert.equal(updatedOrder.dispatch.calls[0].status, 'success');
     assert.equal(updatedOrder.dispatch.calls[1].status, 'success');
   } finally {
-    inefableStatusHandler = origStatusHandler;
     centralOneCreateHandler = origCentralOneCreateHandler;
     centralOneGetOrderHandler = origCentralOneGetOrderHandler;
   }
@@ -939,13 +954,39 @@ test('k) refundStaleReviewOrders: si proveedor sigue procesando, NO reembolsa y 
     status: 'in_review',
     reviewDeadline: Timestamp.fromMillis(Date.now() - 61 * 60_000),
   });
+  await mockDb.collection('orders').doc('ord-stale-proc').update({
+    'dispatch.calls': [
+      {
+        packageId: 'co-pkg-10',
+        providerGameId: 'freefire',
+        index: 0,
+        status: 'processing',
+        provider: 'centralone',
+        providerOrderId: 'co-proc-1',
+        providerStatus: 'processing',
+        playerName: null,
+        providerReference: null,
+        error: null,
+        httpStatus: 202,
+        providerResponse: null,
+        attempts: 1,
+        completedAt: null,
+      },
+    ],
+  });
 
-  const origStatusHandler = inefableStatusHandler;
-  inefableStatusHandler = async () => ({
+  const origGetOrder = centralOneGetOrderHandler;
+  centralOneGetOrderHandler = async () => ({
     found: true,
-    status: 'procesando',
-    providerOrderId: 'prov-proc-1',
-    error: null,
+    isSuccess: false,
+    isPending: true,
+    isFailed: false,
+    orderId: 'co-proc-1',
+    orderStatus: 'processing',
+    lineStatus: 'processing',
+    deliveredCount: 0,
+    httpStatus: 200,
+    raw: {},
   });
 
   try {
@@ -954,10 +995,10 @@ test('k) refundStaleReviewOrders: si proveedor sigue procesando, NO reembolsa y 
 
     const order = await ordersService.getOrder('ord-stale-proc');
     assert.equal(order.status, 'dispatching');
-    assert.equal(order.estado, 'DESPACHANDO_INEFABLE');
+    assert.equal(order.estado, 'DESPACHANDO_CENTRAL_ONE');
     assert.equal(await getUserBalance('user-proc'), 0);
   } finally {
-    inefableStatusHandler = origStatusHandler;
+    centralOneGetOrderHandler = origGetOrder;
   }
 });
 
@@ -972,13 +1013,39 @@ test('l) refundStaleReviewOrders: si proveedor ya completó, pasa a completed y 
     status: 'in_review',
     reviewDeadline: Timestamp.fromMillis(Date.now() - 61 * 60_000),
   });
+  await mockDb.collection('orders').doc('ord-stale-compl').update({
+    'dispatch.calls': [
+      {
+        packageId: 'co-pkg-10',
+        providerGameId: 'freefire',
+        index: 0,
+        status: 'processing',
+        provider: 'centralone',
+        providerOrderId: 'co-compl-1',
+        providerStatus: 'processing',
+        playerName: null,
+        providerReference: null,
+        error: null,
+        httpStatus: 202,
+        providerResponse: null,
+        attempts: 1,
+        completedAt: null,
+      },
+    ],
+  });
 
-  const origStatusHandler = inefableStatusHandler;
-  inefableStatusHandler = async () => ({
+  const origGetOrder = centralOneGetOrderHandler;
+  centralOneGetOrderHandler = async () => ({
     found: true,
-    status: 'completada',
-    providerOrderId: 'prov-compl-1',
-    error: null,
+    isSuccess: true,
+    isPending: false,
+    isFailed: false,
+    orderId: 'co-compl-1',
+    orderStatus: 'completed',
+    lineStatus: 'completed',
+    deliveredCount: 0,
+    httpStatus: 200,
+    raw: {},
   });
 
   try {
@@ -989,7 +1056,7 @@ test('l) refundStaleReviewOrders: si proveedor ya completó, pasa a completed y 
     assert.equal(order.status, 'completed');
     assert.equal(await getUserBalance('user-compl'), 0);
   } finally {
-    inefableStatusHandler = origStatusHandler;
+    centralOneGetOrderHandler = origGetOrder;
   }
 });
 

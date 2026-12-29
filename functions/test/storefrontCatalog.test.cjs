@@ -196,7 +196,7 @@ test('resolvePlayerFields y resolvePlayerData: Roblox por usuario normaliza etiq
 
   const resolvedFields = catalog.resolvePlayerFields(robloxRaw);
   assert.equal(resolvedFields[0].label, 'Usuario de Roblox');
-  assert.equal(resolvedFields[0].placeholder, 'Usuario de Roblox');
+  assert.equal(resolvedFields[0].placeholder, 'Ej.: Builderman (sin @)');
   assert.equal(resolvedFields[1].label, '¿Verificación en 2 pasos activa?');
   assert.equal(resolvedFields[1].placeholder, 'Selecciona una opción');
   assert.deepEqual(resolvedFields[1].options, [{ value: 'si', label: 'Sí, la tengo activa' }]);
