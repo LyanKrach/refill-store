@@ -40,7 +40,16 @@ import { Switch } from '@/components/ui/Field';
 import { ConfirmDialog } from '@/components/ui/Modal';
 import { FullPageLoader, ErrorState, OrderStatusBadge, Badge } from '@/components/ui/Feedback';
 import { ROUTES } from '@/lib/constants';
-import { formatBs, formatDateTime, formatOrderPaymentMethod, formatUsd, formatRefillCoins } from '@/lib/format';
+import {
+  formatBs,
+  formatDateTime,
+  formatOrderPaymentMethod,
+  formatOrderPrimaryUsd,
+  formatUsd,
+  formatRefillCoins,
+  isBinancePay,
+  isUsdPaymentMethod,
+} from '@/lib/format';
 import { describeOrder, isDirectRechargeOrder } from '@/lib/orderItem';
 import { cartItemStatusMeta } from '@/lib/cartProductRules';
 import { cn, errorMessage, openWhatsapp } from '@/lib/utils';
@@ -164,12 +173,52 @@ export function AdminOrderDetail() {
   const playerFields = data.playerFieldLabels ?? [];
   const walletApplied = order.pricing.walletAppliedUsd ?? 0;
   const isWhatsapp = order.origen === 'WHATSAPP' || order.canal === 'WHATSAPP';
+  const isRealPhone = (value?: string | null): value is string => {
+    if (!value) return false;
+    const trimmed = value.trim();
+    return Boolean(trimmed) && !trimmed.includes('@');
+  };
+  const whatsappCandidates = [
+    order.customerPhoneNormalized,
+    order.customerPhone,
+    order.contactPhone,
+    order.clienteContacto,
+  ];
   const whatsappContact =
-    order.customerPhoneNormalized ??
-    order.customerPhone ??
-    order.clienteContacto ??
-    order.contactPhone ??
-    null;
+    whatsappCandidates.find((value) => Boolean(value && value.trim()))?.trim() ?? null;
+  const realPhone =
+    whatsappCandidates.find((value) => isRealPhone(value))?.trim() ?? null;
+  const isBinance = isBinancePay(order);
+  const isUsdOrder = isUsdPaymentMethod(order);
+  const paymentMethodLabel = formatOrderPaymentMethod(order);
+  const binanceDestination = order.payment.bankSnapshot?.binancePayId?.trim() || '';
+  const bankDestinationParts = [
+    order.payment.bankSnapshot?.code,
+    order.payment.bankSnapshot?.idNumber,
+    order.payment.method === 'transfer' ? 'Transferencia' : '',
+  ]
+    .map((part) => (part ?? '').trim())
+    .filter(Boolean);
+  const usdDestinationParts = [
+    order.payment.bankSnapshot?.binancePayId,
+    order.payment.bankSnapshot?.code,
+    order.payment.bankSnapshot?.idNumber,
+  ]
+    .map((part) => (part ?? '').trim())
+    .filter(Boolean);
+  const paymentDestinationRow = isBinance
+    ? binanceDestination
+      ? { label: 'Cuenta destino', value: binanceDestination }
+      : null
+    : isUsdOrder
+      ? order.payment.method === 'wallet' || paymentMethodLabel === 'RefillCoins'
+        ? null
+        : usdDestinationParts.length > 0
+          ? { label: 'Cuenta destino', value: usdDestinationParts.join(' · ') }
+          : null
+      : bankDestinationParts.length > 0
+        ? { label: 'Banco destino', value: bankDestinationParts.join(' · ') }
+        : null;
   const isWhatsappGuest = Boolean(
     order.isGuestWhatsapp ||
       order.customerSource === 'whatsapp_guest' ||
@@ -186,9 +235,9 @@ export function AdminOrderDetail() {
     rawGuestName.toLowerCase() !== 'soporterefillstore@gmail.com'
       ? rawGuestName
       : 'Cliente WhatsApp';
-  const guestPhone =
-    guestCustomerStats?.phoneNormalized ??
-    (whatsappContact && !whatsappContact.includes('@lid') ? whatsappContact : null);
+  const guestPhone = isRealPhone(guestCustomerStats?.phoneNormalized)
+    ? guestCustomerStats!.phoneNormalized!.trim()
+    : realPhone;
   const guestStats = guestCustomerStats ?? {
     completedOrders: order.status === 'completed' ? 1 : 0,
     totalSpentUsd:
@@ -345,19 +394,32 @@ export function AdminOrderDetail() {
           </div>
 
           <div className="text-right">
-            <p className="text-xl font-bold tabular text-white">
-              {formatBs(order.pricing.totalBs)}
-            </p>
-            <p className="text-xs tabular text-slate-400">
-              {formatUsd(order.pricing.totalUsd)} · tasa {order.pricing.rate}
-            </p>
-            {walletApplied > 0 && (
-              <p className="text-xs tabular text-amber-300">
-                RefillCoins aplicadas {formatRefillCoins(walletApplied)}
-                {order.pricing.totalBs > 0
-                  ? ` · Restante ${formatUsd(order.pricing.amountDueUsd ?? Math.max(0, order.pricing.totalUsd - walletApplied))}`
-                  : ' · sin transferencia'}
-              </p>
+            {isUsdOrder ? (
+              <>
+                <p className="text-xl font-bold tabular text-white">
+                  {formatOrderPrimaryUsd(order)}
+                </p>
+                <p className="text-xs tabular text-slate-400">
+                  {paymentMethodLabel}
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="text-xl font-bold tabular text-white">
+                  {formatBs(order.pricing.totalBs)}
+                </p>
+                <p className="text-xs tabular text-slate-400">
+                  {formatUsd(order.pricing.totalUsd)} · tasa {order.pricing.rate}
+                </p>
+                {walletApplied > 0 && (
+                  <p className="text-xs tabular text-amber-300">
+                    RefillCoins aplicadas {formatRefillCoins(walletApplied)}
+                    {order.pricing.totalBs > 0
+                      ? ` · Restante ${formatUsd(order.pricing.amountDueUsd ?? Math.max(0, order.pricing.totalUsd - walletApplied))}`
+                      : ' · sin transferencia'}
+                  </p>
+                )}
+              </>
             )}
             {order.pricing.profitUsd !== undefined && (
               <p className="text-xs tabular text-emerald-400">
@@ -470,7 +532,7 @@ export function AdminOrderDetail() {
               <div>
                 <p className="text-xs text-slate-400">Código de Amigo Steam</p>
                 <div className="mt-0.5 flex items-center gap-2">
-                  <span className="font-mono text-base font-bold text-white">
+                  <span className="font-mono text-[1rem] font-bold text-white">
                     {order.steamFriendCode ?? order.playerId}
                   </span>
                   <button
@@ -516,12 +578,12 @@ export function AdminOrderDetail() {
                 <dt className="text-slate-400">Teléfono / WhatsApp</dt>
                 <dd className="flex items-center gap-2">
                   <span className="tabular text-white">
-                    {guestPhone ?? whatsappContact ?? 'Sin teléfono'}
+                    {guestPhone ?? (isWhatsappGuest ? 'Sin teléfono' : '—')}
                   </span>
-                  {(guestPhone ?? whatsappContact) && (
+                  {guestPhone && (
                     <button
                       type="button"
-                      onClick={() => void copy((guestPhone ?? whatsappContact)!, 'phone')}
+                      onClick={() => void copy(guestPhone, 'phone')}
                       className="rounded p-1 text-slate-500 hover:text-white"
                       aria-label="Copiar teléfono"
                     >
@@ -642,7 +704,7 @@ export function AdminOrderDetail() {
           <CardHeader title="Pago" />
           <dl className="space-y-2 text-sm">
             <div className="flex items-center justify-between gap-3">
-              <dt className="text-slate-400">Referencia</dt>
+              <dt className="text-slate-400">{isBinance ? 'ID de orden Binance' : 'Referencia'}</dt>
               <dd className="flex items-center gap-2">
                 <span className="tabular text-white">{order.payment.reference ?? '—'}</span>
                 {order.payment.reference && (
@@ -650,7 +712,7 @@ export function AdminOrderDetail() {
                     type="button"
                     onClick={() => void copy(order.payment.reference!, 'ref')}
                     className="rounded p-1 text-slate-500 hover:text-white"
-                    aria-label="Copiar referencia"
+                    aria-label={isBinance ? 'Copiar ID de orden Binance' : 'Copiar referencia'}
                   >
                     <Copy className="h-3.5 w-3.5" aria-hidden />
                   </button>
@@ -667,15 +729,14 @@ export function AdminOrderDetail() {
             </div>
             <div className="flex justify-between gap-3">
               <dt className="text-slate-400">Método</dt>
-              <dd className="text-right text-white">{formatOrderPaymentMethod(order)}</dd>
+              <dd className="text-right text-white">{paymentMethodLabel}</dd>
             </div>
-            <div className="flex justify-between gap-3">
-              <dt className="text-slate-400">Banco destino</dt>
-              <dd className="text-white">
-                {order.payment.bankSnapshot.code} · {order.payment.bankSnapshot.idNumber}
-                {order.payment.method === 'transfer' ? ' · Transferencia' : order.payment.method === 'binance_pay' ? ' · Binance Pay' : ''}
-              </dd>
-            </div>
+            {paymentDestinationRow && (
+              <div className="flex justify-between gap-3">
+                <dt className="text-slate-400">{paymentDestinationRow.label}</dt>
+                <dd className="text-right text-white">{paymentDestinationRow.value}</dd>
+              </div>
+            )}
             {order.meta?.ip && (
               <div className="flex justify-between gap-3">
                 <dt className="text-slate-400">IP</dt>

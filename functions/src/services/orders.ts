@@ -84,6 +84,51 @@ import type {
 export const MAX_CART_ITEMS = 15;
 export const MAX_CART_LINE_QUANTITY = 10;
 
+export function formatCreatedOrderEventMessage(
+  order: Pick<Order, 'payment' | 'pricing'>,
+  options?: {
+    prefix?: string;
+    paidWithWallet?: boolean;
+    walletAppliedUsd?: number;
+    walletPaidLabel?: string;
+  }
+): string {
+  const prefix = options?.prefix ?? 'Orden creada';
+  const walletAppliedUsd = options?.walletAppliedUsd ?? order.pricing.walletAppliedUsd ?? 0;
+  const paidWithWallet = options?.paidWithWallet ?? order.payment.method === 'wallet';
+
+  if (paidWithWallet) {
+    const label = options?.walletPaidLabel ?? 'pagada con tu saldo a favor';
+    return `${prefix} y ${label} ($${walletAppliedUsd.toFixed(2)}).`;
+  }
+
+  const method = String(order.payment.method ?? '').toLowerCase();
+  const amountDueUsd =
+    typeof order.pricing.amountDueUsd === 'number'
+      ? order.pricing.amountDueUsd
+      : Math.max(0, order.pricing.totalUsd - walletAppliedUsd);
+
+  if (method === 'binance_pay') {
+    const details =
+      walletAppliedUsd > 0
+        ? `Binance Pay, se aplicaron $${walletAppliedUsd.toFixed(2)} de saldo`
+        : 'Binance Pay';
+    return `${prefix} por $${amountDueUsd.toFixed(2)} USDT (${details}).`;
+  }
+
+  if (method === 'wallet' || method === 'zinli' || order.pricing.totalBs <= 0) {
+    const suffix =
+      walletAppliedUsd > 0
+        ? ` (se aplicaron $${walletAppliedUsd.toFixed(2)} de saldo)`
+        : '';
+    return `${prefix} por $${amountDueUsd.toFixed(2)} USD${suffix}.`;
+  }
+
+  return walletAppliedUsd > 0
+    ? `${prefix} por ${order.pricing.totalBs.toFixed(2)} Bs (se aplicaron $${walletAppliedUsd.toFixed(2)} de saldo).`
+    : `${prefix} por ${order.pricing.totalBs.toFixed(2)} Bs.`;
+}
+
 export function isCartOrder(order: Pick<Order, 'isCartOrder' | 'items'>): boolean {
   return Boolean(order.isCartOrder && Array.isArray(order.items) && order.items.length > 0);
 }
@@ -973,11 +1018,10 @@ export async function createOrder(
     addEvent({
       orderId: orderRef.id,
       type: 'created',
-      message: paidWithWallet
-        ? `Orden creada y pagada con tu saldo a favor ($${walletAppliedUsd.toFixed(2)}).`
-        : walletAppliedUsd > 0
-          ? `Orden creada por ${order.pricing.totalBs.toFixed(2)} Bs (se aplicaron $${walletAppliedUsd.toFixed(2)} de saldo).`
-          : `Orden creada por ${order.pricing.totalBs.toFixed(2)} Bs.`,
+      message: formatCreatedOrderEventMessage(order, {
+        paidWithWallet,
+        walletAppliedUsd,
+      }),
       status: order.status,
       actor: 'customer',
       actorUid: user.uid,
@@ -1893,11 +1937,15 @@ export async function createCartOrder(
     addEvent({
       orderId: orderRef.id,
       type: 'created',
-      message: paidWithWallet
-        ? `Orden de carrito creada (${order.items!.length} ítem(s)) y pagada con saldo a favor ($${walletAppliedUsd.toFixed(2)}).`
-        : walletAppliedUsd > 0
-          ? `Orden de carrito creada por ${order.pricing.totalBs.toFixed(2)} Bs (se aplicaron $${walletAppliedUsd.toFixed(2)} de saldo).`
-          : `Orden de carrito creada (${order.items!.length} ítem(s)) por ${order.pricing.totalBs.toFixed(2)} Bs.`,
+      message: formatCreatedOrderEventMessage(order, {
+        prefix:
+          walletAppliedUsd > 0 && !paidWithWallet
+            ? 'Orden de carrito creada'
+            : `Orden de carrito creada (${order.items!.length} ítem(s))`,
+        paidWithWallet,
+        walletAppliedUsd,
+        walletPaidLabel: 'pagada con saldo a favor',
+      }),
       status: order.status,
       actor: 'customer',
       actorUid: user.uid,
@@ -2090,7 +2138,11 @@ export async function createWalletTopupOrder(
     addEvent({
       orderId: orderRef.id,
       type: 'created',
-      message: `Orden de recarga de saldo creada por ${totalBs.toFixed(2)} Bs.`,
+      message: formatCreatedOrderEventMessage(order, {
+        prefix: 'Orden de recarga de saldo creada',
+        paidWithWallet: false,
+        walletAppliedUsd: 0,
+      }),
       status: order.status,
       actor: 'customer',
       actorUid: user.uid,
@@ -2369,7 +2421,11 @@ export async function createSteamGiftOrder(
     addEvent({
       orderId: createdOrder.id,
       type: 'created',
-      message: `Orden de regalo Steam creada (${details.name}) por ${createdOrder.pricing.totalBs.toFixed(2)} Bs.`,
+      message: formatCreatedOrderEventMessage(createdOrder, {
+        prefix: `Orden de regalo Steam creada (${details.name})`,
+        paidWithWallet: false,
+        walletAppliedUsd: 0,
+      }),
       status: createdOrder.status,
       actor: 'customer',
       actorUid: user.uid,

@@ -379,6 +379,37 @@ export function formatProductBadge(product: {
   return product.badge;
 }
 
+export function isBinancePay(order: {
+  payment?: { method?: string | null } | null;
+}): boolean {
+  return (order.payment?.method ?? '').toLowerCase() === 'binance_pay';
+}
+
+export function isUsdPaymentMethod(order: {
+  payment?: { method?: string | null } | null;
+  pricing?: {
+    totalUsd?: number | null;
+    walletAppliedUsd?: number | null;
+    amountDueUsd?: number | null;
+  } | null;
+}): boolean {
+  const method = (order.payment?.method ?? '').toLowerCase();
+  if (method === 'binance_pay' || method === 'wallet' || method === 'zinli') {
+    return true;
+  }
+  const walletApplied = order.pricing?.walletAppliedUsd ?? 0;
+  const totalUsd = order.pricing?.totalUsd ?? 0;
+  const remainingUsd = order.pricing?.amountDueUsd ?? totalUsd - walletApplied;
+  return walletApplied > 0 && remainingUsd <= 0;
+}
+
+export function formatOrderPrimaryUsd(order: {
+  payment?: { method?: string | null } | null;
+  pricing?: { totalUsd?: number | null } | null;
+}): string {
+  return `${formatUsd(order.pricing?.totalUsd)} ${isBinancePay(order) ? 'USDT' : 'USD'}`;
+}
+
 /**
  * Etiqueta legible del método de pago, incluyendo combinación mixta cuando
  * parte de la orden se cubrió con RefillCoins y el resto con banco/Binance.
@@ -391,14 +422,17 @@ export function formatOrderPaymentMethod(order: {
     amountDueUsd?: number;
   };
 }): string {
+  const method = order.payment.method.toLowerCase();
   const methodLabel =
-    order.payment.method === 'transfer'
+    method === 'transfer'
       ? 'Transferencia'
-      : order.payment.method === 'binance_pay'
+      : method === 'binance_pay'
         ? 'Binance Pay'
-        : order.payment.method === 'wallet'
+        : method === 'wallet'
           ? 'RefillCoins'
-          : 'Pago Móvil';
+          : method === 'zinli'
+            ? 'Zinli'
+            : 'Pago Móvil';
 
   const walletApplied = order.pricing.walletAppliedUsd ?? 0;
   const remainingUsd = Math.max(
@@ -406,10 +440,10 @@ export function formatOrderPaymentMethod(order: {
     order.pricing.amountDueUsd ?? order.pricing.totalUsd - walletApplied
   );
 
-  if (walletApplied > 0 && remainingUsd > 0 && order.payment.method !== 'wallet') {
+  if (walletApplied > 0 && remainingUsd > 0 && method !== 'wallet') {
     return `RefillCoins (${formatUsd(walletApplied)}) + ${methodLabel} (${formatUsd(remainingUsd)})`;
   }
-  if (order.payment.method === 'wallet' || (walletApplied > 0 && remainingUsd <= 0)) {
+  if (method === 'wallet' || (walletApplied > 0 && remainingUsd <= 0)) {
     return 'RefillCoins';
   }
   return methodLabel;

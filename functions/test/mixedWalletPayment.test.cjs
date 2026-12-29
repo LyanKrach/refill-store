@@ -499,6 +499,15 @@ test('2. Mixed payment with custom walletAmountUsd applies requested partial amo
 
   const updatedUser = store.get(`users/${TEST_USER.uid}`);
   assert.equal(updatedUser.walletBalanceUsd, 1.5);
+
+  const eventEntries = [...store.entries()]
+    .filter(([key]) => key.startsWith(`orders/${order.id}/events/`))
+    .map(([, value]) => value);
+  assert.equal(eventEntries.length, 1);
+  assert.equal(
+    eventEntries[0].message,
+    'Orden creada por $2.00 USDT (Binance Pay, se aplicaron $1.00 de saldo).'
+  );
 });
 
 test('3. Server clamps excessive walletAmountUsd and ignores walletAmountUsd when useWallet is false', async () => {
@@ -672,4 +681,55 @@ test('6. Transaction atomicity prevents wallet deduction on write failure and bl
   const appliedSum = first.pricing.walletAppliedUsd + second.pricing.walletAppliedUsd;
   assert.equal(appliedSum, 3.0);
   assert.equal(store.get(`users/${TEST_USER.uid}`).walletBalanceUsd, 0);
+});
+
+test('7. Initial created event message matches payment currency (Binance Pay USDT, USD, and Bs)', async () => {
+  const profile = seedStore({ walletBalanceUsd: 0, productPriceUsd: 0.92 });
+
+  const binanceOrder = await ordersService.createOrder(TEST_USER, profile, {
+    gameId: 'free-fire',
+    productId: 'ff-300',
+    playerFields: { playerId: '123456789' },
+    quantity: 1,
+    paymentMethod: 'binance_pay',
+    useWallet: false,
+    ip: '127.0.0.1',
+    userAgent: 'node-test',
+  });
+  const binanceEvents = [...store.entries()]
+    .filter(([key]) => key.startsWith(`orders/${binanceOrder.id}/events/`))
+    .map(([, value]) => value);
+  assert.equal(binanceEvents.length, 1);
+  assert.equal(binanceEvents[0].message, 'Orden creada por $0.92 USDT (Binance Pay).');
+
+  const bsOrder = await ordersService.createOrder(TEST_USER, profile, {
+    gameId: 'free-fire',
+    productId: 'ff-300',
+    playerFields: { playerId: '123456789' },
+    quantity: 1,
+    paymentMethod: 'pagomovil_bdv',
+    useWallet: false,
+    ip: '127.0.0.1',
+    userAgent: 'node-test',
+  });
+  const bsEvents = [...store.entries()]
+    .filter(([key]) => key.startsWith(`orders/${bsOrder.id}/events/`))
+    .map(([, value]) => value);
+  assert.equal(bsEvents.length, 1);
+  assert.equal(bsEvents[0].message, 'Orden creada por 46.00 Bs.');
+
+  assert.equal(
+    ordersService.formatCreatedOrderEventMessage({
+      payment: { method: 'zinli' },
+      pricing: { totalUsd: 0.92, walletAppliedUsd: 0, amountDueUsd: 0.92, totalBs: 0 },
+    }),
+    'Orden creada por $0.92 USD.'
+  );
+  assert.equal(
+    ordersService.formatCreatedOrderEventMessage({
+      payment: { method: 'wallet' },
+      pricing: { totalUsd: 0.92, walletAppliedUsd: 0, amountDueUsd: 0.92, totalBs: 0 },
+    }, { paidWithWallet: false }),
+    'Orden creada por $0.92 USD.'
+  );
 });

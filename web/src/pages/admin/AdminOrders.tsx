@@ -10,7 +10,14 @@ import { Input, Select } from '@/components/ui/Field';
 import { EmptyState, OrderStatusBadge, Skeleton } from '@/components/ui/Feedback';
 import { LoadMore } from '@/components/common/LoadMore';
 import { ROUTES, ORDER_STATUS_OPTIONS } from '@/lib/constants';
-import { formatBs, formatDateTime, formatOrderPaymentMethod, formatUsd } from '@/lib/format';
+import {
+  formatBs,
+  formatDateTime,
+  formatOrderPaymentMethod,
+  formatOrderPrimaryUsd,
+  formatUsd,
+  isUsdPaymentMethod,
+} from '@/lib/format';
 import { shortOrderItem } from '@/lib/orderItem';
 import { downloadFile } from '@/lib/api';
 import { errorMessage } from '@/lib/utils';
@@ -19,6 +26,8 @@ import type { Order } from '@/types/models';
 function OrderRow({ order }: { order: Order }) {
   const complete = useCompleteOrder();
   const isWhatsapp = order.origen === 'WHATSAPP' || order.canal === 'WHATSAPP';
+  const isUsdOrder = isUsdPaymentMethod(order);
+  const paymentMethodLabel = formatOrderPaymentMethod(order);
   const canQuickComplete = order.fulfillment === 'manual' && order.status === 'awaiting_manual';
   const deliveryEmail = order.deliveryEmail ?? order.playerFields?.deliveryEmail ?? null;
   const customerContact =
@@ -79,14 +88,33 @@ function OrderRow({ order }: { order: Order }) {
         </div>
 
         <div className="shrink-0 text-right">
-          <p className="text-sm font-bold tabular text-white">
-            {order.pricing.totalBs > 0 ? formatBs(order.pricing.totalBs) : 'RefillCoins'}
-          </p>
-          <p className="text-xs tabular text-slate-500">{formatUsd(order.pricing.totalUsd)}</p>
-          {(order.pricing.walletAppliedUsd ?? 0) > 0 && (
-            <p className="text-[11px] tabular text-amber-300">
-              {formatOrderPaymentMethod(order)}
-            </p>
+          {isUsdOrder ? (
+            <>
+              <p className="text-sm font-bold tabular text-white">
+                {formatOrderPrimaryUsd(order)}
+              </p>
+              <p
+                className={
+                  (order.pricing.walletAppliedUsd ?? 0) > 0 && order.payment.method !== 'wallet'
+                    ? 'text-[11px] tabular text-amber-300'
+                    : 'text-xs text-slate-500'
+                }
+              >
+                {paymentMethodLabel}
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="text-sm font-bold tabular text-white">
+                {order.pricing.totalBs > 0 ? formatBs(order.pricing.totalBs) : 'RefillCoins'}
+              </p>
+              <p className="text-xs tabular text-slate-500">{formatUsd(order.pricing.totalUsd)}</p>
+              {(order.pricing.walletAppliedUsd ?? 0) > 0 && (
+                <p className="text-[11px] tabular text-amber-300">
+                  {paymentMethodLabel}
+                </p>
+              )}
+            </>
           )}
           {order.pricing.profitUsd !== undefined && (
             <p className="text-xs tabular text-emerald-400">
