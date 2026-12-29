@@ -812,7 +812,7 @@ export interface Order {
    */
   emailsSent: string[];
   /** Eventos push ya despachados para esta orden (idempotencia por clave). */
-  pushSent?: Record<string, TimestampLike>;
+  pushSent?: Record<string, TimestampLike | OrderPushSentEntry>;
   /** Diagnóstico del último envío de correo transaccional de la orden. */
   lastEmailError?: string | null;
   lastEmailErrorAt?: TimestampLike | null;
@@ -1069,6 +1069,14 @@ export interface UserNotification {
   read: boolean;
   readAt: TimestampLike | null;
   createdAt: TimestampLike;
+}
+
+export interface OrderPushSentEntry {
+  status: 'sending' | 'sent' | 'no_tokens' | 'failed';
+  sentCount: number;
+  failedCount: number;
+  at: TimestampLike;
+  errorCodes?: Record<string, number>;
 }
 
 export interface FcmTokenRecord {

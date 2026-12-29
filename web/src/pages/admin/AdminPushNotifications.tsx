@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { BellRing, CheckCircle2, Send, Smartphone, User, Users } from 'lucide-react';
+import { AlertTriangle, BellRing, CheckCircle2, Info, Send, Smartphone, User, Users, XCircle } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { Card, CardHeader } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -22,12 +22,27 @@ interface PushResponse {
   sentCount: number;
   failedCount: number;
   cleanedTokens: number;
+  errorCodes?: Record<string, number>;
   targetUser?: {
     uid: string;
     email: string | null;
     displayName: string | null;
     phone: string | null;
   };
+}
+
+function getPushOutcome(res: PushResponse): 'success' | 'partial' | 'failed' | 'no_tokens' {
+  if (res.totalTokens === 0) return 'no_tokens';
+  if (res.sentCount === 0) return 'failed';
+  if (res.failedCount > 0) return 'partial';
+  return 'success';
+}
+
+function formatErrorCodes(errorCodes?: Record<string, number>): string {
+  if (!errorCodes) return '';
+  const entries = Object.entries(errorCodes).filter(([, count]) => count > 0);
+  if (entries.length === 0) return '';
+  return entries.map(([code, count]) => `${code} (${count})`).join(', ');
 }
 
 const QUICK_DESTINATIONS = [
@@ -107,13 +122,23 @@ export function AdminPushNotifications() {
       setBody('');
       setLink('');
       if (mode === 'user') setTarget('');
-      toast.success(
-        response.totalTokens > 0
-          ? `Enviado: ${response.sentCount}/${response.totalTokens} tokens.`
-          : mode === 'user'
+      const outcome = getPushOutcome(response);
+      if (outcome === 'success') {
+        toast.success(`Enviado: ${response.sentCount}/${response.totalTokens} tokens.`);
+      } else if (outcome === 'partial') {
+        toast(`Entrega parcial: ${response.sentCount}/${response.totalTokens} enviados, ${response.failedCount} fallidos.`, {
+          icon: '⚠️',
+        });
+      } else if (outcome === 'failed') {
+        toast.error(`Falló el envío a los ${response.totalTokens} tokens activos.`);
+      } else {
+        toast(
+          mode === 'user'
             ? 'Notificación guardada in-app (el cliente no tiene tokens push activos).'
-            : 'No había tokens push activos para enviar.'
-      );
+            : 'No había tokens push activos para enviar.',
+          { icon: 'ℹ️' }
+        );
+      }
     } catch (error) {
       toast.error(errorMessage(error, 'No se pudo enviar la notificación.'));
     } finally {
@@ -133,23 +158,53 @@ export function AdminPushNotifications() {
         </div>
       </div>
 
-      {result && (
-        <div role="status" className="flex items-start gap-3 rounded-xl border border-emerald-500/25 bg-emerald-500/10 p-4 text-sm text-emerald-200">
-          <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" aria-hidden />
-          <div className="space-y-1">
-            <p className="font-semibold">
-              {result.mode === 'user'
-                ? `Envío completado para ${result.targetUser?.displayName || result.targetUser?.email || result.targetUser?.uid}`
-                : 'Envío broadcast completado'}
-            </p>
-            <p className="text-emerald-100/90 tabular">
-              Entregadas a FCM: <strong>{result.sentCount}</strong> / <strong>{result.totalTokens}</strong> tokens
-              {result.failedCount > 0 ? ` · Fallidas: ${result.failedCount}` : ''}
-              {result.cleanedTokens > 0 ? ` · Tokens inválidos limpiados: ${result.cleanedTokens}` : ''}
-            </p>
+      {result && (() => {
+        const outcome = getPushOutcome(result);
+        const errorSummary = formatErrorCodes(result.errorCodes);
+        const styles = outcome === 'success'
+          ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-200'
+          : outcome === 'partial'
+            ? 'border-amber-500/30 bg-amber-500/10 text-amber-200'
+            : outcome === 'failed'
+              ? 'border-red-500/30 bg-red-500/10 text-red-200'
+              : 'border-slate-500/30 bg-slate-500/10 text-slate-200';
+        const heading = outcome === 'success'
+          ? result.mode === 'user'
+            ? `Envío completado para ${result.targetUser?.displayName || result.targetUser?.email || result.targetUser?.uid}`
+            : 'Envío broadcast completado'
+          : outcome === 'partial'
+            ? 'Envío completado con fallos parciales'
+            : outcome === 'failed'
+              ? 'Falló el envío push'
+              : result.mode === 'user'
+                ? 'Guardada in-app (sin dispositivos push activos)'
+                : 'Sin dispositivos push activos';
+        const Icon = outcome === 'success'
+          ? CheckCircle2
+          : outcome === 'partial'
+            ? AlertTriangle
+            : outcome === 'failed'
+              ? XCircle
+              : Info;
+        return (
+          <div role="status" className={`flex items-start gap-3 rounded-xl border p-4 text-sm ${styles}`}>
+            <Icon className="mt-0.5 h-5 w-5 shrink-0" aria-hidden />
+            <div className="space-y-1">
+              <p className="font-semibold">{heading}</p>
+              <p className="opacity-90 tabular">
+                Entregadas a FCM: <strong>{result.sentCount}</strong> / <strong>{result.totalTokens}</strong> tokens
+                {result.failedCount > 0 ? ` · Fallidas: ${result.failedCount}` : ''}
+                {result.cleanedTokens > 0 ? ` · Tokens inválidos limpiados: ${result.cleanedTokens}` : ''}
+              </p>
+              {errorSummary && (
+                <p className="text-xs opacity-90 break-words">
+                  Códigos de error FCM: <span className="font-mono">{errorSummary}</span>
+                </p>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1.15fr)_minmax(18rem,0.85fr)]">
         <Card>

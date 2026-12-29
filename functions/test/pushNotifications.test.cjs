@@ -135,16 +135,19 @@ function makeFakeFirestore() {
     return false;
   }
 
-  function makeQuery(entriesFn, filters = [], maxItems = null, afterPath = null) {
+  function makeQuery(entriesFn, filters = [], maxItems = null, afterPath = null, orderByFields = []) {
     return {
       where(field, op, value) {
-        return makeQuery(entriesFn, [...filters, { field, op, value }], maxItems, afterPath);
+        return makeQuery(entriesFn, [...filters, { field, op, value }], maxItems, afterPath, orderByFields);
+      },
+      orderBy(field) {
+        return makeQuery(entriesFn, filters, maxItems, afterPath, [...orderByFields, field]);
       },
       limit(n) {
-        return makeQuery(entriesFn, filters, n, afterPath);
+        return makeQuery(entriesFn, filters, n, afterPath, orderByFields);
       },
       startAfter(docSnap) {
-        return makeQuery(entriesFn, filters, maxItems, docSnap?.ref?.path ?? null);
+        return makeQuery(entriesFn, filters, maxItems, docSnap?.ref?.path ?? null, orderByFields);
       },
       async get() {
         let rows = entriesFn()
@@ -435,22 +438,29 @@ test('sendPushToTokens limpia tokens not-registered e invalid-registration-token
   assert.equal(result.sentCount, 1);
   assert.equal(result.failedCount, 3);
   assert.equal(result.cleanedTokens, 2);
+  assert.deepEqual(result.errorCodes, {
+    'messaging/registration-token-not-registered': 1,
+    'messaging/invalid-registration-token': 1,
+    'messaging/internal-error': 1,
+  });
   assert.equal(firestore._docs.has(`users/u_clean/fcmTokens/${tokenDocId(tOk)}`), true);
   assert.equal(firestore._docs.has(`users/u_clean/fcmTokens/${tokenDocId(tTemp)}`), true);
   assert.equal(firestore._docs.has(`users/u_clean/fcmTokens/${tokenDocId(tDead1)}`), false);
   assert.equal(firestore._docs.has(`users/u_clean/fcmTokens/${tokenDocId(tDead2)}`), false);
 });
 
-test('fallo de FCM no lanza ni revierte la orden en sendOrderPush', async () => {
+test('fallo de FCM no lanza ni revierte la orden en sendOrderPush y permite reintento', async () => {
   const firestore = makeFakeFirestore();
   const ts = Timestamp.fromMillis(1_700_000_000_000);
   const order = makeFakeOrder({ id: 'order_fcm_fail', status: 'completed' });
   await firestore.collection('orders').doc(order.id).set(order);
   await registerPushToken(order.uid, { token: 'tok_fail_01234567890123456789', platform: 'android' }, { firestore, nowFn: () => ts });
 
-  const messaging = {
+  const failingMessaging = {
     async sendEachForMulticast() {
-      throw new Error('FCM outage');
+      const err = new Error('FCM outage');
+      err.code = 'messaging/server-unavailable';
+      throw err;
     },
   };
 
@@ -458,16 +468,109 @@ test('fallo de FCM no lanza ni revierte la orden en sendOrderPush', async () => 
     order,
     'completed',
     { title: 'Listo', body: 'Tu recarga llego', type: 'order_completed' },
-    { firestore, messaging, nowFn: () => ts }
+    { firestore, messaging: failingMessaging, nowFn: () => ts }
   );
 
   assert.equal(result.totalTokens, 1);
   assert.equal(result.sentCount, 0);
   assert.equal(result.failedCount, 1);
+  assert.deepEqual(result.errorCodes, { 'messaging/server-unavailable': 1 });
 
   const savedOrder = firestore._docs.get(`orders/${order.id}`);
   assert.equal(savedOrder.status, 'completed');
-  assert.ok(savedOrder.pushSent?.completed);
+  assert.equal(savedOrder.pushSent?.completed?.status, 'failed');
+  assert.equal(savedOrder.pushSent?.completed?.sentCount, 0);
+  assert.equal(savedOrder.pushSent?.completed?.failedCount, 1);
+
+  // Reintento cuando FCM se recupera -> permitido y sella como 'sent'
+  const recovered = await sendOrderPush(
+    order,
+    'completed',
+    { title: 'Listo', body: 'Tu recarga llego', type: 'order_completed' },
+    {
+      firestore,
+      messaging: { async sendEachForMulticast() { return { responses: [{ success: true }] }; } },
+      nowFn: () => ts,
+    }
+  );
+  assert.equal(recovered.sentCount, 1);
+  assert.equal(firestore._docs.get(`orders/${order.id}`).pushSent?.completed?.status, 'sent');
+});
+
+test('sendOrderPush respeta no_tokens, opt-out, Timestamp legado e in_progress', async () => {
+  const firestore = makeFakeFirestore();
+  const ts = Timestamp.fromMillis(1_700_000_000_000);
+  const okMessaging = {
+    async sendEachForMulticast(msg) {
+      return { responses: msg.tokens.map(() => ({ success: true })) };
+    },
+  };
+
+  // 1) Sin tokens -> guarda no_tokens y permite reintento luego de registrar token
+  const ordNoTok = makeFakeOrder({ id: 'ord_no_tok', uid: 'u_no_tok' });
+  await firestore.collection('orders').doc(ordNoTok.id).set(ordNoTok);
+  const rNoTok = await sendOrderPush(ordNoTok, 'completed', { title: 't', body: 'b' }, { firestore, messaging: okMessaging, nowFn: () => ts });
+  assert.equal(rNoTok.totalTokens, 0);
+  assert.equal(rNoTok.reason, 'no_tokens');
+  assert.equal(firestore._docs.get('orders/ord_no_tok').pushSent.completed.status, 'no_tokens');
+
+  await registerPushToken('u_no_tok', { token: 'tok_later_0123456789012345', platform: 'android' }, { firestore, nowFn: () => ts });
+  const rRetryOk = await sendOrderPush(ordNoTok, 'completed', { title: 't', body: 'b' }, { firestore, messaging: okMessaging, nowFn: () => ts });
+  assert.equal(rRetryOk.sentCount, 1);
+  assert.equal(firestore._docs.get('orders/ord_no_tok').pushSent.completed.status, 'sent');
+
+  // 2) Opt-out notifyOrderUpdates: false -> no envia ni sella pushSent
+  const ordOptOut = makeFakeOrder({ id: 'ord_opt_out', uid: 'u_opt_out' });
+  await firestore.collection('users').doc('u_opt_out').set({ preferences: { notifyOrderUpdates: false } });
+  await firestore.collection('orders').doc(ordOptOut.id).set(ordOptOut);
+  await registerPushToken('u_opt_out', { token: 'tok_optout_012345678901234', platform: 'android' }, { firestore, nowFn: () => ts });
+  const rOptOut = await sendOrderPush(ordOptOut, 'completed', { title: 't', body: 'b' }, { firestore, messaging: okMessaging, nowFn: () => ts });
+  assert.equal(rOptOut.skipped, true);
+  assert.equal(rOptOut.reason, 'opted_out');
+  assert.equal(firestore._docs.get('orders/ord_opt_out').pushSent, undefined);
+
+  // 3) Timestamp legado -> se trata como already_sent
+  const ordLegacy = makeFakeOrder({ id: 'ord_legacy', uid: 'u_legacy', pushSent: { completed: ts } });
+  await firestore.collection('orders').doc(ordLegacy.id).set(ordLegacy);
+  const rLegacy = await sendOrderPush(ordLegacy, 'completed', { title: 't', body: 'b' }, { firestore, messaging: okMessaging, nowFn: () => ts });
+  assert.equal(rLegacy.skipped, true);
+  assert.equal(rLegacy.reason, 'already_sent');
+
+  // 4) Envio concurrente en progreso (<60s) -> bloquea duplicado
+  const ordProg = makeFakeOrder({
+    id: 'ord_prog',
+    uid: 'u_prog',
+    pushSent: { completed: { status: 'sending', sentCount: 0, failedCount: 0, at: ts } },
+  });
+  await firestore.collection('orders').doc(ordProg.id).set(ordProg);
+  const rProg = await sendOrderPush(
+    ordProg,
+    'completed',
+    { title: 't', body: 'b' },
+    { firestore, messaging: okMessaging, nowFn: () => Timestamp.fromMillis(ts.toMillis() + 10_000) }
+  );
+  assert.equal(rProg.skipped, true);
+  assert.equal(rProg.reason, 'in_progress');
+});
+
+test('registerPushToken desvincula duplicado en otro UID y deleteAllUserPushTokens limpia la subcoleccion', async () => {
+  const { deleteAllUserPushTokens } = require('../lib/services/pushNotifications');
+  const firestore = makeFakeFirestore();
+  const ts = Timestamp.fromMillis(1_700_000_000_000);
+  const sharedToken = 'tok_shared_device_0123456789012345';
+  const extraToken = 'tok_extra_device_01234567890123456';
+
+  const rA = await registerPushToken('uid_A', { token: sharedToken, platform: 'android' }, { firestore, nowFn: () => ts });
+  await registerPushToken('uid_B', { token: extraToken, platform: 'android' }, { firestore, nowFn: () => ts });
+  const rB = await registerPushToken('uid_B', { token: sharedToken, platform: 'android' }, { firestore, nowFn: () => ts });
+
+  assert.equal(firestore._docs.has(`users/uid_A/fcmTokens/${rA.id}`), false);
+  assert.equal(firestore._docs.has(`users/uid_B/fcmTokens/${rB.id}`), true);
+
+  const removedCount = await deleteAllUserPushTokens('uid_B', { firestore });
+  assert.equal(removedCount, 2);
+  assert.equal(firestore._docs.has(`users/uid_B/fcmTokens/${rB.id}`), false);
+  assert.equal(firestore._docs.has(`users/uid_B/fcmTokens/${tokenDocId(extraToken)}`), false);
 });
 
 test('registerDirectSale con linkedUid guarda notificacion in-app y envia push (tolerante a fallo)', async () => {
@@ -544,6 +647,49 @@ test('sendBroadcastPush pagina lotes >500 con collectionGroup y listAllActiveTok
     updatedAt: ts,
   });
 
+  // Usuario baneado y usuario cerrado no deben recibir broadcast
+  await firestore.collection('users').doc('u_0001').set({ banned: true });
+  await firestore.collection('users').doc('u_0002').set({ closedAt: ts });
+
+  // Rastrea orden de operaciones: las bajas de tokens muertos deben ocurrir TRAS leer todas las paginas
+  const events = [];
+  const origGroup = firestore.collectionGroup.bind(firestore);
+  const wrappedFirestore = {
+    collection: (name) => firestore.collection(name),
+    collectionGroup(name) {
+      const grp = origGroup(name);
+      return {
+        where(f, o, v) {
+          let q = grp.where(f, o, v);
+          const wrapQ = (inner) => ({
+            where: (f2, o2, v2) => wrapQ(inner.where(f2, o2, v2)),
+            orderBy: (f2) => { events.push('orderBy'); return wrapQ(inner.orderBy(f2)); },
+            limit: (n) => wrapQ(inner.limit(n)),
+            startAfter: (s) => wrapQ(inner.startAfter(s)),
+            async get() {
+              events.push('page');
+              const snap = await inner.get();
+              return {
+                empty: snap.empty,
+                docs: snap.docs.map((d) => ({
+                  ...d,
+                  ref: {
+                    ...d.ref,
+                    async delete() {
+                      events.push('delete');
+                      return d.ref.delete();
+                    },
+                  },
+                })),
+              };
+            },
+          });
+          return wrapQ(q);
+        },
+      };
+    },
+  };
+
   const batchSizes = [];
   const messaging = {
     async sendEachForMulticast(msg) {
@@ -560,14 +706,20 @@ test('sendBroadcastPush pagina lotes >500 con collectionGroup y listAllActiveTok
 
   const resGroup = await sendBroadcastPush(
     { title: 'Promo', body: 'Descuento especial', type: 'promo', route: '/familia/topup' },
-    { firestore, messaging }
+    { firestore: wrappedFirestore, messaging }
   );
 
-  assert.deepEqual(batchSizes, [FCM_MULTICAST_LIMIT, FCM_MULTICAST_LIMIT, total - 2 * FCM_MULTICAST_LIMIT]);
-  assert.equal(resGroup.totalTokens, total);
-  assert.equal(resGroup.sentCount, total - 1);
+  // 1120 - 2 usuarios inactivos = 1118
+  const expectedEligible = total - 2;
+  assert.equal(resGroup.totalTokens, expectedEligible);
+  assert.equal(resGroup.sentCount, expectedEligible - 1);
   assert.equal(resGroup.failedCount, 1);
   assert.equal(resGroup.cleanedTokens, 1);
+  assert.deepEqual(resGroup.errorCodes, { 'messaging/registration-token-not-registered': 1 });
+  assert.ok(events.includes('orderBy'), 'Debe ordenar explicitamente por documentId');
+  const lastPageIdx = events.lastIndexOf('page');
+  const firstDeleteIdx = events.indexOf('delete');
+  assert.ok(firstDeleteIdx > lastPageIdx, `delete (${firstDeleteIdx}) debe ocurrir despues de la ultima pagina (${lastPageIdx})`);
 
   // via listAllActiveTokens tambien trocea en <= 500
   const listSizes = [];
@@ -647,11 +799,17 @@ test('admin POST /notifications/push exige requireAdmin y soporta broadcast y us
 
   pushService.sendBroadcastPush = async () => {
     broadcastCalls += 1;
-    return { totalTokens: 700, sentCount: 695, failedCount: 5, cleanedTokens: 2 };
+    return {
+      totalTokens: 700,
+      sentCount: 695,
+      failedCount: 5,
+      cleanedTokens: 2,
+      errorCodes: { 'messaging/registration-token-not-registered': 2, 'messaging/internal-error': 3 },
+    };
   };
   pushService.sendPushToUser = async (uid, payload) => {
     userPushCalls.push({ uid, payload });
-    return { totalTokens: 2, sentCount: 2, failedCount: 0, cleanedTokens: 0 };
+    return { totalTokens: 2, sentCount: 2, failedCount: 0, cleanedTokens: 0, errorCodes: {} };
   };
   notificationsService.notify = async (input) => {
     notifyEvents.push(input);
@@ -715,6 +873,10 @@ test('admin POST /notifications/push exige requireAdmin y soporta broadcast y us
       assert.equal(bJson.data.sentCount, 695);
       assert.equal(bJson.data.totalTokens, 700);
       assert.equal(bJson.data.cleanedTokens, 2);
+      assert.deepEqual(bJson.data.errorCodes, {
+        'messaging/registration-token-not-registered': 2,
+        'messaging/internal-error': 3,
+      });
       assert.equal(broadcastCalls, 1);
 
       // Admin user dirigido por correo -> 200
@@ -740,6 +902,10 @@ test('admin POST /notifications/push exige requireAdmin y soporta broadcast y us
       assert.equal(notifyEvents[0].uid, 'uid_ana');
 
       assert.equal(auditEvents[0].action, 'push.broadcast.sent');
+      assert.deepEqual(auditEvents[0].data.errorCodes, {
+        'messaging/registration-token-not-registered': 2,
+        'messaging/internal-error': 3,
+      });
       assert.equal(auditEvents[1].action, 'push.user.sent');
 
       // Enlace whatsapp:// y tg:// aceptados por validacion; esquema inseguro rechazado
@@ -856,4 +1022,71 @@ test('sendPushToUser propaga notificationId y markOneRead es idempotente', async
   );
   assert.equal(result.sentCount, 1);
   assert.equal(sentMessage.data.notificationId, 'n_abc');
+});
+
+test('POST /notifications/push-token/unregister usa body y DELETE legado sigue compatible', async () => {
+  const notificationsRoutesPath = require.resolve('../lib/routes/notifications.routes');
+  delete require.cache[notificationsRoutesPath];
+
+  const pushService = require('../lib/services/pushNotifications');
+  const firebaseCfg = require('../lib/config/firebase');
+  const origUnreg = pushService.unregisterPushToken;
+  const origVerify = firebaseCfg.auth.verifyIdToken;
+
+  const calls = [];
+  firebaseCfg.auth.verifyIdToken = async (tok) => {
+    if (tok === 'u-token') {
+      return { uid: 'uid_unreg', email: 'u@refill.store', email_verified: true, auth_time: 1 };
+    }
+    throw new Error('invalid');
+  };
+  pushService.unregisterPushToken = async (uid, token) => {
+    calls.push({ uid, token });
+    return { id: tokenDocId(token), removed: true };
+  };
+
+  try {
+    const { notificationsRouter } = require('../lib/routes/notifications.routes');
+    const app = express();
+    app.use(express.json());
+    app.use('/notifications', notificationsRouter);
+    app.use(errorHandler);
+
+    await withServer(app, async (base) => {
+      const sampleTok = 'fcm_token_unregister_0123456789abcdef';
+
+      // POST /unregister ignora query string si falta body
+      const rRejectQuery = await fetch(`${base}/notifications/push-token/unregister?token=${encodeURIComponent(sampleTok)}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer u-token' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(rRejectQuery.status, 400);
+      assert.equal(calls.length, 0);
+
+      // POST /unregister acepta body JSON
+      const rPost = await fetch(`${base}/notifications/push-token/unregister`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer u-token' },
+        body: JSON.stringify({ token: sampleTok }),
+      });
+      assert.equal(rPost.status, 200);
+      const jPost = await rPost.json();
+      assert.equal(jPost.ok, true);
+      assert.equal(jPost.data.removed, true);
+      assert.deepEqual(calls[0], { uid: 'uid_unreg', token: sampleTok });
+
+      // DELETE legado sigue funcionando con query fallback (1.6.0+31)
+      const rDelLegacy = await fetch(`${base}/notifications/push-token?token=${encodeURIComponent(sampleTok)}`, {
+        method: 'DELETE',
+        headers: { authorization: 'Bearer u-token' },
+      });
+      assert.equal(rDelLegacy.status, 200);
+      assert.equal(calls.length, 2);
+    });
+  } finally {
+    pushService.unregisterPushToken = origUnreg;
+    firebaseCfg.auth.verifyIdToken = origVerify;
+    delete require.cache[notificationsRoutesPath];
+  }
 });

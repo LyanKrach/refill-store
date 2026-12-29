@@ -140,7 +140,14 @@ adminRouter.post(
       topic: 'refill-store-app',
       notification: { title: body.title, body: body.body },
       data: { link: target, route: target, url: target },
-      android: { priority: 'high' },
+      android: {
+        priority: 'high',
+        notification: {
+          channelId: pushNotifications.FCM_ORDERS_CHANNEL_ID,
+          color: pushNotifications.FCM_NOTIFICATION_COLOR,
+          sound: 'default',
+        },
+      },
       apns: { payload: { aps: { sound: 'default' } } },
     });
 
@@ -263,6 +270,7 @@ adminRouter.post(
           sentCount: pushResult.sentCount,
           failedCount: pushResult.failedCount,
           cleanedTokens: pushResult.cleanedTokens,
+          errorCodes: pushResult.errorCodes ?? {},
         },
         ip: clientIp(req),
       });
@@ -274,6 +282,7 @@ adminRouter.post(
         sentCount: pushResult.sentCount,
         failedCount: pushResult.failedCount,
         cleanedTokens: pushResult.cleanedTokens,
+        errorCodes: pushResult.errorCodes ?? {},
       });
       return;
     }
@@ -301,6 +310,7 @@ adminRouter.post(
         sentCount: pushResult.sentCount,
         failedCount: pushResult.failedCount,
         cleanedTokens: pushResult.cleanedTokens,
+        errorCodes: pushResult.errorCodes ?? {},
       },
       ip: clientIp(req),
     });
@@ -311,6 +321,7 @@ adminRouter.post(
       sentCount: pushResult.sentCount,
       failedCount: pushResult.failedCount,
       cleanedTokens: pushResult.cleanedTokens,
+      errorCodes: pushResult.errorCodes ?? {},
     });
   })
 );

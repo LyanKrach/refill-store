@@ -3510,13 +3510,21 @@ export async function verifyPayment(
             newBalance: walletResult.balanceUsd,
           });
 
-          void notifications.notify({
-            uid: targetUid,
-            title: '¡RefillCoins acreditadas por pago excedente! 🪙',
-            body: `Transferiste ${surplusBs.toFixed(2)} Bs de más en la orden ${order.code}. Acreditamos $${surplusUsd.toFixed(2)} RefillCoins a tu cuenta.`,
-            type: 'order',
-            link: `/orden/${orderId}`,
-          }).catch(() => undefined);
+          try {
+            await notifications.notify({
+              uid: targetUid,
+              title: '¡RefillCoins acreditadas por pago excedente! 🪙',
+              body: `Transferiste ${surplusBs.toFixed(2)} Bs de más en la orden ${order.code}. Acreditamos $${surplusUsd.toFixed(2)} RefillCoins a tu cuenta.`,
+              type: 'order',
+              link: `/orden/${orderId}`,
+            });
+          } catch (notifyErr) {
+            log.warn('No se pudo crear la notificación de excedente', {
+              orderId,
+              targetUid,
+              error: notifyErr instanceof Error ? notifyErr.message : String(notifyErr),
+            });
+          }
         } catch (err) {
           log.error('Error al acreditar excedente a RefillCoins', {
             orderId,

@@ -32,11 +32,23 @@ notificationsRouter.post(
   })
 );
 
+notificationsRouter.post(
+  '/push-token/unregister',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const user = currentUser(req);
+    const body = parseBody(req, z.object({ token: tokenStringSchema }));
+    const result = await unregisterPushToken(user.uid, body.token);
+    ok(res, { id: result.id, removed: result.removed });
+  })
+);
+
 notificationsRouter.delete(
   '/push-token',
   requireAuth,
   asyncHandler(async (req, res) => {
     const user = currentUser(req);
+    // @deprecated: fallback temporal a req.query.token solo para compatibilidad con app 1.6.0+31.
     const rawToken =
       typeof req.body?.token === 'string'
         ? req.body.token

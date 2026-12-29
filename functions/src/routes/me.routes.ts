@@ -5,11 +5,13 @@ import { FieldValue } from 'firebase-admin/firestore';
 import { users, tickets, now } from '../config/firebase';
 import { asyncHandler, clientIp, ok, parseBody, parseParams, parseQuery, userAgent } from '../lib/http';
 import { failedPrecondition, forbidden, notFound } from '../lib/errors';
+import { log } from '../lib/logger';
 import { requireAuth, currentUser } from '../middleware/auth';
 import { rateLimit } from '../middleware/rateLimit';
 import * as usersService from '../services/users';
 import * as creatorsService from '../services/creators';
 import * as notificationsService from '../services/notifications';
+import { deleteAllUserPushTokens } from '../services/pushNotifications';
 import * as adminAlerts from '../services/adminAlerts';
 import * as emailService from '../services/email';
 import * as ordersService from '../services/orders';
@@ -584,6 +586,12 @@ meRouter.post(
   asyncHandler(async (req, res) => {
     const user = currentUser(req);
     await usersService.updateUserPhoneAtomically(user.uid, null).catch(() => undefined);
+    await deleteAllUserPushTokens(user.uid).catch((error) => {
+      log.warn('No se pudieron eliminar tokens FCM al cerrar cuenta', {
+        uid: user.uid,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
     await users().doc(user.uid).set(
       {
         displayName: 'Cuenta cerrada',
