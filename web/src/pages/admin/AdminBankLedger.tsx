@@ -6,6 +6,7 @@ import {
   ArrowUpRight,
   Calendar,
   Check,
+  ChevronDown,
   DollarSign,
   Download,
   Landmark,
@@ -259,6 +260,16 @@ function downloadCsv(
   URL.revokeObjectURL(url);
 }
 
+const DAILY_COLLAPSED_STORAGE_KEY = 'refill_admin_caja_daily_collapsed';
+
+function readDailyCollapsedPref(): boolean {
+  try {
+    return window.localStorage.getItem(DAILY_COLLAPSED_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 export function AdminBankLedger() {
   useDocumentTitle('Caja Bs (Cuentas) · Admin');
 
@@ -269,6 +280,7 @@ export function AdminBankLedger() {
   const [selectedDay, setSelectedDay] = useState<string>('');
   const [dailyRangeFrom, setDailyRangeFrom] = useState<string>('');
   const [dailyRangeTo, setDailyRangeTo] = useState<string>('');
+  const [dailyCollapsed, setDailyCollapsed] = useState<boolean>(() => readDailyCollapsedPref());
   const [editingDateKey, setEditingDateKey] = useState<string | null>(null);
   const [editingRateValue, setEditingRateValue] = useState<string>('');
 
@@ -405,6 +417,39 @@ export function AdminBankLedger() {
     if (!selectedDay) return null;
     return usdBcv?.dailyBreakdown.find((r) => r.dateKey === selectedDay) ?? null;
   }, [usdBcv?.dailyBreakdown, selectedDay]);
+
+  const dailySummary = useMemo(() => {
+    if (filteredDailyRows.length === 0) return null;
+    let minDate = filteredDailyRows[0].dateKey;
+    let maxDate = filteredDailyRows[0].dateKey;
+    let sumBs = 0;
+    let sumUsd = 0;
+    for (const row of filteredDailyRows) {
+      if (row.dateKey < minDate) minDate = row.dateKey;
+      if (row.dateKey > maxDate) maxDate = row.dateKey;
+      sumBs += Number(row.inflowBs) || 0;
+      sumUsd += Number(row.inflowUsd) || 0;
+    }
+    return {
+      minDate,
+      maxDate,
+      days: filteredDailyRows.length,
+      sumBs: Math.round(sumBs * 100) / 100,
+      sumUsd: Math.round(sumUsd * 100) / 100,
+    };
+  }, [filteredDailyRows]);
+
+  function toggleDailyCollapsed() {
+    setDailyCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(DAILY_COLLAPSED_STORAGE_KEY, next ? '1' : '0');
+      } catch {
+        // Sin localStorage el ajuste dura solo la sesión actual.
+      }
+      return next;
+    });
+  }
 
   function startEditRate(dateKey: string, currentRate: number | null | undefined) {
     setEditingDateKey(dateKey);
@@ -723,12 +768,43 @@ export function AdminBankLedger() {
 
               {/* Bloque 1: Filtro por Día (Detalle Diario) */}
               <Card className="min-w-0">
-                <CardHeader
-                  title="Filtro por día (detalle diario)"
-                  description="Consulta cuánto entró cada día en Bs y su equivalente en USD a la tasa BCV real de esa fecha."
-                  icon={<TrendingUp className="h-5 w-5 text-emerald-400" />}
-                />
+                <button
+                  type="button"
+                  onClick={toggleDailyCollapsed}
+                  aria-expanded={!dailyCollapsed}
+                  aria-controls="caja-bs-daily-body"
+                  className="flex w-full items-start justify-between gap-3 text-left transition-opacity hover:opacity-90 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/70 focus-visible:ring-offset-2 focus-visible:ring-offset-base-900 rounded-xl"
+                >
+                  <div className="flex min-w-0 items-start gap-3">
+                    <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-base-600 bg-base-900/70">
+                      <TrendingUp className="h-5 w-5 text-emerald-400" aria-hidden />
+                    </span>
+                    <div className="min-w-0">
+                      <h3 className="truncate text-sm font-semibold text-white">
+                        Filtro por día (detalle diario)
+                      </h3>
+                      {dailyCollapsed ? (
+                        <p className="mt-1 break-words text-xs text-slate-300">
+                          {dailySummary
+                            ? `Rango: ${dailySummary.minDate} → ${dailySummary.maxDate} · ${dailySummary.days} ${dailySummary.days === 1 ? 'día' : 'días'} · Total Bs ${formatBs(dailySummary.sumBs)} · Total USD ${formatUsd(dailySummary.sumUsd)}`
+                            : 'Sin registros diarios en este filtro'}
+                        </p>
+                      ) : (
+                        <p className="mt-0.5 text-xs text-slate-400">
+                          Consulta cuánto entró cada día en Bs y su equivalente en USD a la tasa BCV real de esa fecha.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <span className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-base-600 bg-base-900/70 text-slate-300">
+                    <ChevronDown
+                      className={`h-4 w-4 transition-transform duration-200 ${dailyCollapsed ? 'rotate-0' : 'rotate-180'}`}
+                      aria-hidden
+                    />
+                  </span>
+                </button>
 
+                <div id="caja-bs-daily-body" hidden={dailyCollapsed} className="mt-4">
                 <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                   <Input
                     label="Día puntual"
@@ -1007,6 +1083,7 @@ export function AdminBankLedger() {
                     </div>
                   </>
                 )}
+                </div>
               </Card>
             </section>
           )}
@@ -1183,7 +1260,7 @@ export function AdminBankLedger() {
                               {badge.label}
                             </span>
                             <span
-                              className={`shrink-0 text-base font-bold tabular ${
+                              className={`shrink-0 text-[15px] font-bold tabular ${
                                 isWithdrawal
                                   ? 'text-rose-400'
                                   : isReposition
