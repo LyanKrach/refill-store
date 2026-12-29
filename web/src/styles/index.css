@@ -752,3 +752,224 @@
     opacity: 0.9;
   }
 }
+
+/* ---------------------------------------------------------------------------
+   Modal promocional "Obsidian Stealth" — Verificación de WhatsApp
+   --------------------------------------------------------------------------- */
+@keyframes wa-nudge-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes wa-nudge-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes wa-nudge-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes wa-nudge-radar {
+  0% {
+    opacity: 0.65;
+    transform: scale(0.68);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.48);
+  }
+}
+
+@keyframes wa-nudge-float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes wa-nudge-check-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.18);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes wa-nudge-sheen {
+  0%,
+  68% {
+    transform: translateX(-110px) rotate(24deg);
+    opacity: 0;
+  }
+  74% {
+    opacity: 0.42;
+  }
+  90% {
+    transform: translateX(130px) rotate(24deg);
+    opacity: 0;
+  }
+  100% {
+    transform: translateX(130px) rotate(24deg);
+    opacity: 0;
+  }
+}
+
+@keyframes wa-nudge-orbit {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes wa-nudge-dot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+}
+
+.wa-nudge-backdrop {
+  animation: wa-nudge-backdrop-in 240ms ease-out both;
+}
+
+.wa-nudge-card {
+  animation: wa-nudge-sheet-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (min-width: 640px) {
+  .wa-nudge-card {
+    animation: wa-nudge-card-in 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+}
+
+.wa-nudge-radar-ring {
+  animation: wa-nudge-radar 2.8s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  will-change: transform, opacity;
+}
+
+.wa-nudge-radar-ring-delay {
+  animation: wa-nudge-radar 2.8s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  animation-delay: 1.4s;
+  will-change: transform, opacity;
+}
+
+.wa-nudge-orbit {
+  animation: wa-nudge-orbit 11s linear infinite;
+  will-change: transform;
+}
+
+.wa-nudge-float {
+  animation: wa-nudge-float 3.8s ease-in-out infinite;
+  will-change: transform;
+}
+
+.wa-nudge-check-badge {
+  transform-origin: 82px 80px;
+  animation: wa-nudge-check-pop 460ms cubic-bezier(0.34, 1.56, 0.64, 1) 240ms both;
+}
+
+.wa-nudge-sheen {
+  animation: wa-nudge-sheen 4.5s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.wa-nudge-dot-pulse {
+  animation: wa-nudge-dot-pulse 1.8s ease-in-out infinite;
+}
+
+.wa-nudge-cta::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    110deg,
+    transparent 20%,
+    rgba(255, 255, 255, 0.24) 48%,
+    transparent 76%
+  );
+  transform: translateX(-115%);
+  transition: transform 600ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+.wa-nudge-cta:hover::after {
+  transform: translateX(115%);
+}
+
+/* Mantiene intacta la paleta Obsidian Stealth (#000000 / #FFFFFF / #FF0000) en modo claro. */
+[data-theme='light'] .wa-nudge-card.bg-\[\#000000\] {
+  background-color: #000000;
+}
+
+[data-theme='light'] .wa-nudge-card .bg-white\/5 {
+  background-color: rgba(255, 255, 255, 0.05);
+}
+
+[data-theme='light'] .wa-nudge-card .bg-white\/10 {
+  background-color: rgba(255, 255, 255, 0.1);
+}
+
+[data-theme='light'] .wa-nudge-card .border-white\/10 {
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+[data-theme='light'] .wa-nudge-card .text-white\/70 {
+  color: rgba(255, 255, 255, 0.7);
+}
+
+[data-theme='light'] .wa-nudge-card .text-white\/40 {
+  color: rgba(255, 255, 255, 0.4);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wa-nudge-backdrop,
+  .wa-nudge-card,
+  .wa-nudge-radar-ring,
+  .wa-nudge-radar-ring-delay,
+  .wa-nudge-orbit,
+  .wa-nudge-float,
+  .wa-nudge-check-badge,
+  .wa-nudge-sheen,
+  .wa-nudge-dot-pulse {
+    animation: none !important;
+  }
+
+  .wa-nudge-cta::after {
+    display: none;
+  }
+}

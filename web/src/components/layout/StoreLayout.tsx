@@ -42,6 +42,7 @@ import { useConfig } from '@/providers/ConfigProvider';
 import { useTheme } from '@/context/ThemeContext';
 import { useCart } from '@/providers/CartProvider';
 import { CartDrawer } from '@/components/cart/CartDrawer';
+import { WhatsappVerifyNudgeModal } from '@/components/WhatsappVerifyNudgeModal';
 import { BrandMark, BrandLockup } from '@/components/common/Brand';
 import {
   isChristmasSeason,
@@ -1232,6 +1233,7 @@ export function StoreLayout() {
         currentPhone={me?.profile?.phone}
         isVerified={me?.profile?.phoneVerified === true}
       />
+      <WhatsappVerifyNudgeModal />
 
       <Footer />
       <BottomNav />

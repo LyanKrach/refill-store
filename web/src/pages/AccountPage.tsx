@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   Bell,
   Camera,
@@ -220,6 +220,9 @@ export function AccountPage() {
   const queryClient = useQueryClient();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const phoneSectionRef = useRef<HTMLDivElement>(null);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [highlightPhone, setHighlightPhone] = useState(false);
   const [avatarUploading, setAvatarUploading] = useState(false);
   const [phoneLinkModalOpen, setPhoneLinkModalOpen] = useState(false);
 
@@ -244,6 +247,28 @@ export function AccountPage() {
     setNotifyEmail(me.profile.preferences.notifyEmail);
     setNotifyOrders(me.profile.preferences.notifyOrderUpdates);
   }, [me]);
+
+  useEffect(() => {
+    if (!me || searchParams.get('verifyWhatsapp') !== '1') return;
+    setHighlightPhone(true);
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('verifyWhatsapp');
+    setSearchParams(nextParams, { replace: true });
+  }, [me, searchParams, setSearchParams]);
+
+  useEffect(() => {
+    if (!highlightPhone) return;
+    const scrollTimer = window.setTimeout(() => {
+      phoneSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
+    const clearTimer = window.setTimeout(() => {
+      setHighlightPhone(false);
+    }, 2500);
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearTimer);
+    };
+  }, [highlightPhone]);
 
   const handleAvatarFileSelect = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -595,8 +620,12 @@ export function AccountPage() {
             placeholder="Tu nombre"
           />
           <div
+            ref={phoneSectionRef}
             id="telefono"
-            className="scroll-mt-24 rounded-2xl border border-base-600 bg-base-900/60 p-3.5 transition-all duration-500"
+            className={cn(
+              'scroll-mt-24 rounded-2xl border border-base-600 bg-base-900/60 p-3.5 transition-all duration-500',
+              highlightPhone && 'ring-2 ring-[#FF0000] ring-offset-2 ring-offset-[#000000]'
+            )}
           >
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0">
