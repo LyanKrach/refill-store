@@ -282,10 +282,10 @@ export function WhatsappVerifyNudgeModal() {
         </button>
 
         {/* Escenario de ilustración SVG + CSS keyframes */}
-        <div className="relative mx-auto flex h-28 w-full items-center justify-center overflow-hidden">
+        <div className="relative mx-auto flex h-28 w-28 items-center justify-center">
           <div
             aria-hidden="true"
-            className="pointer-events-none h-28 w-44 rounded-full"
+            className="pointer-events-none absolute -inset-4 m-auto rounded-full"
             style={{
               background:
                 'radial-gradient(circle, rgba(255,0,0,0.24) 0%, rgba(255,0,0,0.06) 46%, transparent 72%)',
@@ -295,23 +295,23 @@ export function WhatsappVerifyNudgeModal() {
           {/* Anillos radar concéntricos desfasados */}
           <span
             aria-hidden="true"
-            className="wa-nudge-radar-ring pointer-events-none absolute h-20 w-20 rounded-full border border-[#FF0000]/55"
+            className="wa-nudge-radar-ring pointer-events-none absolute inset-0 m-auto h-20 w-20 rounded-full border border-[#FF0000]/55"
           />
           <span
             aria-hidden="true"
-            className="wa-nudge-radar-ring-delay pointer-events-none absolute h-20 w-20 rounded-full border border-[#FF0000]/45"
+            className="wa-nudge-radar-ring-delay pointer-events-none absolute inset-0 m-auto h-20 w-20 rounded-full border border-[#FF0000]/45"
           />
 
           {/* Órbita fina con punto rojo */}
           <div
             aria-hidden="true"
-            className="wa-nudge-orbit pointer-events-none absolute h-24 w-24 rounded-full border border-white/10"
+            className="wa-nudge-orbit pointer-events-none absolute inset-0 m-auto h-24 w-24 rounded-full border border-white/10"
           >
             <span className="absolute -top-1 left-1/2 h-2 w-2 -translate-x-1/2 rounded-full bg-[#FF0000] shadow-[0_0_10px_rgba(255,0,0,0.85)]" />
           </div>
 
           {/* Escudo flotante SVG */}
-          <div className="wa-nudge-float relative z-10">
+          <div className="wa-nudge-float relative z-10 flex items-center justify-center">
             <svg
               viewBox="0 0 112 112"
               className="h-24 w-24 overflow-visible"
