@@ -1,15 +1,38 @@
-# Directrices de Eficiencia y Enrutamiento
+# AGENTS.md — Refill Store (`refill-store`)
+
+Monorepo de producción para **Refill Store** (`recargasrefillstore.com`).
+- **Frontend (`web/`):** React + Vite + TypeScript + Tailwind CSS.
+- **Backend (`functions/`):** Firebase Cloud Functions v2 + Express + TypeScript + Firestore.
+- **Proyecto Firebase:** `refill-e254f` (Hosting + Functions + Firestore).
+
+---
 
 ## 1. Higiene de Contexto (Cero Lecturas Ciegas)
 - PROHIBIDO leer archivos completos de más de 250 líneas de forma directa.
-- Usa `grep`, `ripgrep` o búsqueda por símbolos primero para localizar el número de línea exacto.
-- Lee únicamente rangos de líneas específicos (+/- 30 líneas alrededor del objetivo).
-- Ignora siempre directorios y archivos pesados (`node_modules`, `dist`, `build`, `.next`, `.firebase`, `package-lock.json`, logs).
+- Usa `grep`, `ripgrep` o búsqueda por símbolos primero para ubicar la línea exacta.
+- Lee únicamente rangos específicos (`+/- 30` líneas alrededor del objetivo).
+- Ignora siempre `node_modules`, `dist`, `lib`, `build`, `.firebase`, `package-lock.json` y logs.
 
 ## 2. División Operativa por Modelo
-- **Modo Flash (3.8 Flash):** Úsalo para mapeo del repositorio, búsqueda de referencias, generación de tipados/interfaces TypeScript, tests unitarios, ajustes rápidos de UI/CSS y lectura de logs.
-- **Modo Pesado (Sonnet / Argon):** Actívalo solo cuando el problema requiera refactorización multi-archivo, lógica de concurrencia, seguridad, pasarelas de pago, bots o resolución de bugs de estado complejos.
+- **Modo Flash (Helium):** Mapeo del repo, búsqueda de referencias, tipos/interfaces TS, tests unitarios, ajustes rápidos de UI/CSS y lectura de logs.
+- **Modo Pesado (Neon):** Refactorización multi-archivo, concurrencia, seguridad, pasarelas de pago (Pabilo/BDV, Binance Pay), despacho (Central One) y bugs complejos de estado.
 
-## 3. Formato de Respuesta
-- Cero introducciones, saludos o resúmenes al final. Ve directo al código o al diagnóstico.
-- Si necesitas explicar un plan antes de editar, hazlo en máximo 3 viñetas de una sola línea.
+## 3. Reglas Inquebrantables de Producción
+- **Firestore histórico intacto:** NUNCA migres, edites ni borres documentos históricos en `orders/`, `games/`, `products/`, `users/` ni `config/app` sin orden explícita. Toda compatibilidad legacy se resuelve en lectura.
+- **Retrocompatibilidad con `refill-app`:** El backend debe ignorar silenciosamente parámetros/headers legacy (`?storefront=...`, `x-storefront`) y jamás borrar teléfonos verificados cuando clientes antiguos envíen `phone: null`.
+- **Proveedores dinámicos:** `providers/` en Firestore + `builtIn` (`central_one` ↔ `centralone` en storage, `manual`). Cero referencias nuevas a proveedores legacy (`inefable`, `fazercard`).
+- **CSS / Tailwind (`web/`):** PROHIBIDO usar `text-base` o `sm:text-base` (colisiona con `colors.base` en `tailwind.config.js`). Usa tamaños explícitos (`text-[1rem]`, `text-sm`, etc.). En UI móvil, aplica siempre `min-w-0` y `break-words` para evitar desbordes horizontales.
+- **Pagos USD/USDT:** Órdenes de Binance Pay / USD muestran su monto principal en USDT/USD, sin `Bs`, sin `tasa` ni separadores `· ·` vacíos. Nunca mostrar emails (`@`) en campos de teléfono.
+- **Seguridad:** `Content-Security-Policy` está en modo bloqueante en `firebase.json`. No debilites directivas ni expongas secretos.
+
+## 4. Comandos de Verificación y Deploy
+Antes de cerrar cualquier cambio, ejecuta lo que corresponda al área tocada:
+- **Backend build:** `npm --prefix functions run build`
+- **Backend tests:** `npm --prefix functions test`
+- **Web build:** `npm --prefix web run build`
+- **Deploy:** `firebase deploy --only functions,hosting --project refill-e254f --non-interactive` (o solo el target modificado).
+
+## 5. Formato de Respuesta
+- Cero introducciones, saludos ni relleno. Ve directo al diagnóstico, código o resultado.
+- Si hace falta un plan antes de editar, máximo 3 viñetas de una sola línea.
+- Al finalizar, reporta únicamente: archivos tocados, resultado de build/tests, hash del commit y estado del deploy.
