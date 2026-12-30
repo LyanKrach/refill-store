@@ -90,6 +90,9 @@ const AdminCreatorDetail = lazy(() =>
 const AdminAlerts = lazy(() =>
   import('@/pages/admin/AdminAlerts').then((m) => ({ default: m.AdminAlerts }))
 );
+const AdminReviews = lazy(() =>
+  import('@/pages/admin/AdminReviews').then((m) => ({ default: m.AdminReviews }))
+);
 const AdminPushNotifications = lazy(() =>
   import('@/pages/admin/AdminPushNotifications').then((m) => ({
     default: m.AdminPushNotifications,
@@ -276,6 +279,14 @@ export function App() {
           <Route path="soporte" element={<AdminSupport />} />
           <Route path="soporte/:ticketId" element={<AdminTicketDetail />} />
           <Route path="avisos" element={<AdminAlerts />} />
+          <Route
+            path="resenas"
+            element={
+              <RequireAdmin>
+                <AdminReviews />
+              </RequireAdmin>
+            }
+          />
           <Route
             path="notificaciones-push"
             element={

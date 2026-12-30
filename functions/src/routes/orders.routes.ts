@@ -20,6 +20,7 @@ import { buildManualHandoff } from '../services/whatsapp';
 import * as catalog from '../services/catalog';
 import * as centralOne from '../services/centralOne';
 import * as paymentProofVision from '../services/paymentProofVision';
+import * as reviewsService from '../services/reviews';
 import { listEvents } from '../services/orderEvents';
 import { getConfig } from '../services/settings';
 import { isEffectiveMaintenanceActive } from '../lib/maintenance';
@@ -916,5 +917,45 @@ ordersRouter.post(
     const order = await ordersService.payWithWallet(currentUser(req), orderId);
 
     ok(res, { order: ordersService.toCustomerOrder(order) });
+  })
+);
+
+const submitReviewSchema = z.object({
+  rating: z.coerce.number().int().min(1).max(5).optional(),
+  comment: z.string().max(reviewsService.REVIEW_COMMENT_MAX_LENGTH).optional().nullable(),
+  privateFeedback: z.string().max(reviewsService.PRIVATE_FEEDBACK_MAX_LENGTH).optional().nullable(),
+});
+
+/** Estado de reseña pública del usuario y sugerencia privada de esta orden. */
+ordersRouter.get(
+  '/:orderId/review-state',
+  asyncHandler(async (req, res) => {
+    const { orderId } = parseParams(req, orderIdParam);
+    const user = currentUser(req);
+    const state = await reviewsService.getOrderReviewState(orderId, user.uid);
+    ok(res, state);
+  })
+);
+
+/** Envía o actualiza la reseña pública única (`reviews/{userId}`) y/o sugerencia privada. */
+ordersRouter.post(
+  '/:orderId/review',
+  rateLimit({
+    name: 'order_review',
+    max: 10,
+    windowSeconds: 300,
+    keyResolver: (req) => req.user?.uid ?? clientIp(req) ?? 'anon',
+    message: 'Demasiados intentos seguidos. Espera unos minutos.',
+  }),
+  asyncHandler(async (req, res) => {
+    const { orderId } = parseParams(req, orderIdParam);
+    const body = parseBody(req, submitReviewSchema);
+    const user = currentUser(req);
+    const state = await reviewsService.submitOrderReview(
+      orderId,
+      { uid: user.uid, name: user.displayName, email: user.email },
+      body
+    );
+    ok(res, state);
   })
 );

@@ -77,6 +77,10 @@ export const COLLECTIONS = {
   userCarts: 'userCarts',
   /** Proveedores personalizados gestionados desde el panel admin. */
   providers: 'providers',
+  /** Reseñas públicas verificadas (doc id = userId, 1 por usuario). */
+  reviews: 'reviews',
+  /** Sugerencias privadas por orden (doc id = orderId). */
+  orderFeedback: 'order_feedback',
 } as const;
 
 export const CONFIG_DOC_ID = 'app';
@@ -110,6 +114,8 @@ export const phoneLinkCodes = () => db.collection(COLLECTIONS.phoneLinkCodes);
 export const couponRedemptions = () => db.collection(COLLECTIONS.couponRedemptions);
 export const userCarts = () => db.collection(COLLECTIONS.userCarts);
 export const providers = () => db.collection(COLLECTIONS.providers);
+export const reviews = () => db.collection(COLLECTIONS.reviews);
+export const orderFeedback = () => db.collection(COLLECTIONS.orderFeedback);
 export const configDoc = () => db.collection(COLLECTIONS.config).doc(CONFIG_DOC_ID);
 /** Configuración privada de la tienda (alertas, adminNumber, márgenes, email). */
 export const privateAppConfigDoc = () => db.collection('privateConfig').doc('app');

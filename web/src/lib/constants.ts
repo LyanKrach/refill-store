@@ -36,6 +36,7 @@ export const ROUTES = {
   adminTickets: '/admin/soporte',
   adminTicket: (id: string) => `/admin/soporte/${id}`,
   adminAlerts: '/admin/avisos',
+  adminReviews: '/admin/resenas',
   adminPushNotifications: '/admin/notificaciones-push',
   creator: '/cuenta/creador',
   adminCreators: '/admin/creadores',
@@ -92,6 +93,9 @@ export const QUERY_KEYS = {
   adminCentralOneAccount: ['admin', 'providers', 'centralone', 'account'] as const,
   adminCentralOneSyncs: ['admin', 'providers', 'centralone', 'syncs'] as const,
   adminAlerts: (filters: string) => ['admin', 'alerts', filters] as const,
+  adminReviews: (filters: string) => ['admin', 'reviews', filters] as const,
+  reviews: (key?: string) => ['reviews', key ?? 'public'] as const,
+  orderReviewState: (orderId: string) => ['order', orderId, 'review-state'] as const,
   adminEmail: ['admin', 'email'] as const,
   adminUserWallet: (id: string) => ['admin', 'user-wallet', id] as const,
 } as const;

@@ -25,6 +25,7 @@ import { CurrencyIcon } from '@/components/common/CurrencyIcon';
 import { MuseInfoTooltip } from '@/components/common/MuseInfoTooltip';
 import { AnimatedBackground, CountUp } from '@/components/common/Decor';
 import { HeroArt, HeroArtLight } from '@/components/common/Brand';
+import { GlobalReviewsSection } from '@/components/common/GlobalReviewsSection';
 import { Skeleton, ErrorState, EmptyState, OrderStatusBadge } from '@/components/ui/Feedback';
 import { ROUTES } from '@/lib/constants';
 import { formatBs, formatRelative } from '@/lib/format';
@@ -156,7 +157,7 @@ export function GameTile({
           <div className="min-w-0 flex-1">
             <div className="flex min-h-[2.5rem] items-start gap-1.5">
               <h3
-                className="card-title line-clamp-2 text-sm sm:text-base font-bold leading-snug text-white"
+                className="card-title line-clamp-2 text-sm sm:text-[1rem] font-bold leading-snug text-white"
                 style={{ color: 'var(--card-title, #ffffff)' }}
                 title={cleanGameTitle(game.name)}
               >
@@ -229,7 +230,7 @@ function Hero() {
                 <span className="gradient-text text-glow">en segundos</span>
               </h1>
 
-              <p className="mt-4 max-w-lg text-base text-slate-400 sm:text-lg">
+              <p className="mt-4 max-w-lg text-[1rem] text-slate-400 sm:text-lg">
                 {config?.tagline ??
                   'Recargas de juegos y gift cards para Latinoamérica, con pago verificado y entrega digital.'}
               </p>
@@ -241,7 +242,7 @@ function Hero() {
                   onClick={() => {
                     document.getElementById('juegos')?.scrollIntoView({ behavior: 'smooth' });
                   }}
-                  className="group inline-flex h-14 items-center gap-2.5 rounded-2xl bg-brand-gradient px-7 text-base font-black text-white shadow-glow transition active:scale-[0.98]"
+                  className="group inline-flex h-14 items-center gap-2.5 rounded-2xl bg-brand-gradient px-7 text-[1rem] font-black text-white shadow-glow transition active:scale-[0.98]"
                 >
                   Ver catálogo
                   <ArrowRight
@@ -518,6 +519,8 @@ export function HomePage() {
           ))
         )}
       </div>
+
+      <GlobalReviewsSection />
 
       <section className="mx-auto max-w-6xl px-4">
         <div className="neon-card overflow-hidden p-0">

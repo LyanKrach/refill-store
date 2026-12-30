@@ -6,6 +6,7 @@ import { Button, ButtonLink } from '@/components/ui/Button';
 import { BrandMark } from '@/components/common/Brand';
 import { CopyField } from '@/components/common/CopyField';
 import { DeliveredAccountCard } from '@/components/common/DeliveredAccountCard';
+import { OrderReviewCard } from '@/features/checkout/OrderReviewCard';
 import { Input } from '@/components/ui/Field';
 import { OrderStatusBadge } from '@/components/ui/Feedback';
 import { useSavePlayerId } from '@/hooks/useAccount';
@@ -359,6 +360,8 @@ export function ResultStep({
           ID guardado. Lo verás en tus próximas compras.
         </p>
       )}
+
+      {isDone && <OrderReviewCard orderId={order.id} enabled={isDone} />}
 
       <div className="grid gap-2 sm:grid-cols-2">
         <ButtonLink to={ROUTES.order(order.id)} variant="secondary" fullWidth>

@@ -20,6 +20,7 @@ import { geminiGlobalRateLimit, rateLimit } from '../middleware/rateLimit';
 import * as chatbotService from '../services/chatbot';
 import * as centralOne from '../services/centralOne';
 import * as steamGifter from '../services/steamGifter';
+import * as reviewsService from '../services/reviews';
 import {
   fetchEnrichedFreeFireProfile,
   type EnrichedFreeFireProfile,
@@ -973,5 +974,28 @@ publicRouter.get(
     );
     const quote = await steamGifter.quoteSteamGame(appId);
     ok(res, quote);
+  })
+);
+
+/** Reseñas globales verificadas (públicas, sin datos privados ni `userId`). */
+publicRouter.get(
+  '/reviews',
+  rateLimit({
+    name: 'public_reviews',
+    max: 60,
+    windowSeconds: 60,
+    keyResolver: (req) => clientIp(req) ?? 'anon',
+    message: 'Demasiadas consultas seguidas. Espera un momento.',
+  }),
+  asyncHandler(async (req, res) => {
+    const query = parseQuery(
+      req,
+      z.object({
+        limit: z.coerce.number().int().min(1).max(30).optional().default(12),
+        cursor: z.string().max(200).optional(),
+      })
+    );
+    const data = await reviewsService.listPublicReviews(query);
+    ok(res, data);
   })
 );

@@ -68,6 +68,7 @@ import * as emailService from '../services/email';
 import * as orderEmailsService from '../services/orderEmails';
 import * as modalsService from '../services/modals';
 import * as chatbotService from '../services/chatbot';
+import * as reviewsService from '../services/reviews';
 import { renderOrderEmail } from '../services/emailTemplates';
 import { CENTRAL_ONE_WEBHOOK_URL } from './webhooks.routes';
 import {
@@ -4058,6 +4059,81 @@ adminRouter.get(
     );
     const data = await adminPaymentVerifier.listRecentDirectSales(query.limit);
     ok(res, data);
+  })
+);
+
+// ---------------------------------------------------------------------------
+// Reseñas verificadas y buzón de sugerencias privadas
+// ---------------------------------------------------------------------------
+
+adminRouter.get(
+  '/reviews',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const query = parseQuery(
+      req,
+      z.object({
+        tab: z.enum(['reviews', 'suggestions']).optional().default('reviews'),
+        visibility: z.enum(['all', 'public', 'hidden']).optional().default('all'),
+        onlyUnread: z
+          .union([z.boolean(), z.enum(['true', 'false'])])
+          .optional()
+          .transform((v) => v === true || v === 'true'),
+        rating: z.coerce.number().int().min(1).max(5).optional(),
+        limit: z.coerce.number().int().min(1).max(100).optional().default(30),
+        cursor: z.string().max(200).optional(),
+      })
+    );
+    const data = await reviewsService.listAdminReviews(query);
+    ok(res, data);
+  })
+);
+
+adminRouter.patch(
+  '/reviews/:userId',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const { userId } = parseParams(req, z.object({ userId: z.string().min(1).max(128) }));
+    const body = parseBody(
+      req,
+      z.object({
+        hiddenByAdmin: z.boolean(),
+        hiddenReason: z.string().max(300).optional().nullable(),
+      })
+    );
+    const result = await reviewsService.moderateReview(userId, body);
+    await audit.record({
+      action: body.hiddenByAdmin ? 'review.hidden' : 'review.restored',
+      actorUid: currentUser(req).uid,
+      actorEmail: currentUser(req).email,
+      targetType: 'review',
+      targetId: userId,
+      summary: body.hiddenByAdmin ? `Reseña de ${userId} ocultada` : `Reseña de ${userId} restaurada`,
+      data: { hiddenByAdmin: result.hiddenByAdmin, hiddenReason: result.hiddenReason },
+      ip: clientIp(req),
+    });
+    ok(res, result);
+  })
+);
+
+adminRouter.patch(
+  '/feedback/:orderId',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const { orderId } = parseParams(req, z.object({ orderId: z.string().min(1).max(128) }));
+    const body = parseBody(req, z.object({ read: z.boolean() }));
+    const result = await reviewsService.setFeedbackRead(orderId, body.read);
+    await audit.record({
+      action: body.read ? 'feedback.marked_read' : 'feedback.marked_unread',
+      actorUid: currentUser(req).uid,
+      actorEmail: currentUser(req).email,
+      targetType: 'order_feedback',
+      targetId: orderId,
+      summary: body.read ? `Sugerencia ${orderId} marcada como leída` : `Sugerencia ${orderId} marcada como no leída`,
+      data: { read: result.read },
+      ip: clientIp(req),
+    });
+    ok(res, result);
   })
 );
 

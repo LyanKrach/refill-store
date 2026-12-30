@@ -20,6 +20,7 @@ import {
   Send,
   ScrollText,
   Settings,
+  Star,
   Store,
   Tag,
   Users,
@@ -27,6 +28,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/providers/AuthProvider';
 import { useAdminAlerts, useAdminInventory } from '@/hooks/useAdmin';
+import { useAdminReviews } from '@/hooks/useReviews';
 import { BrandMark } from '@/components/common/Brand';
 import { ROUTES } from '@/lib/constants';
 import { cn, initials } from '@/lib/utils';
@@ -44,6 +46,7 @@ const NAV = [
   { to: ROUTES.adminUsers, label: 'Usuarios', icon: Users, end: false },
   { to: ROUTES.adminCoupons, label: 'Cupones', icon: Tag, end: false },
   { to: ROUTES.adminTickets, label: 'Soporte', icon: LifeBuoy, end: false },
+  { to: ROUTES.adminReviews, label: 'Reseñas y Sugerencias', icon: Star, end: false },
   { to: ROUTES.adminCreators, label: 'Creadores', icon: Sparkles, end: false },
   { to: ROUTES.adminModals, label: 'Modales', icon: GraduationCap, end: false },
   { to: ROUTES.adminTiers, label: 'Niveles', icon: Gem, end: false },
@@ -65,6 +68,13 @@ function NavItems({ onNavigate }: { onNavigate?: () => void }) {
   const activeAccounts = inventory.data
     ? inventory.data.kpis.available + inventory.data.kpis.inUse
     : null;
+  const reviewsBadgeQuery = useAdminReviews({
+    tab: 'suggestions',
+    onlyUnread: true,
+    limit: 1,
+    enabled: isAdmin,
+  });
+  const unreadSuggestions = reviewsBadgeQuery.data?.counts.unreadSuggestions ?? 0;
 
   return (
     <ul className="space-y-1">
@@ -75,10 +85,16 @@ function NavItems({ onNavigate }: { onNavigate?: () => void }) {
           item.to === ROUTES.adminPushNotifications ||
           item.to === ROUTES.adminBankLedger ||
           item.to === ROUTES.adminPaymentVerifier ||
-          item.to === ROUTES.adminInventory;
+          item.to === ROUTES.adminInventory ||
+          item.to === ROUTES.adminReviews;
         if (adminOnly && !isAdmin) return null;
 
-        const badge = item.to === ROUTES.adminAlerts && unread > 0 ? unread : null;
+        const badge =
+          item.to === ROUTES.adminAlerts && unread > 0
+            ? unread
+            : item.to === ROUTES.adminReviews && unreadSuggestions > 0
+              ? unreadSuggestions
+              : null;
         const isInventoryItem = item.to === ROUTES.adminInventory;
 
         return (
