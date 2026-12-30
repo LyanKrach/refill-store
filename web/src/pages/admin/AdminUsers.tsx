@@ -48,7 +48,16 @@ import {
 } from '@/components/ui/Feedback';
 import { LoadMore } from '@/components/common/LoadMore';
 import { ROUTES } from '@/lib/constants';
-import { TIER_META, formatBs, formatDateTime, formatRelative, formatUsd, formatRefillCoins } from '@/lib/format';
+import {
+  TIER_META,
+  formatBs,
+  formatDateTime,
+  formatOrderPrimaryUsd,
+  formatRelative,
+  formatUsd,
+  formatRefillCoins,
+  isUsdPaymentMethod,
+} from '@/lib/format';
 import { shortOrderItem } from '@/lib/orderItem';
 import { normalizePhone } from '@/lib/phone';
 import { copyToClipboard, errorMessage, initials } from '@/lib/utils';
@@ -59,7 +68,7 @@ function resolveUserPhone(profile: Pick<UserProfile, 'phone' | 'phoneNormalized'
   waUrl: string | null;
 } {
   const display = (profile.phoneNormalized || profile.phone || '').trim() || null;
-  if (!display) return { display: null, waUrl: null };
+  if (!display || display.includes('@')) return { display: null, waUrl: null };
   const e164 = normalizePhone(display);
   const digits = e164.replace(/\D/g, '');
   return {
@@ -874,7 +883,11 @@ export function AdminUserDetail() {
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
                     <span className="text-xs tabular text-slate-400">
-                      {formatBs(order.pricing.totalBs)}
+                      {isUsdPaymentMethod(order)
+                        ? formatOrderPrimaryUsd(order)
+                        : order.pricing.totalBs > 0
+                          ? formatBs(order.pricing.totalBs)
+                          : 'RefillCoins'}
                     </span>
                     <OrderStatusBadge status={order.status} showPulse={false} />
                   </div>

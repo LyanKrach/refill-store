@@ -9,7 +9,14 @@ import { Button, ButtonLink } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/Modal';
 import { LoadMore } from '@/components/common/LoadMore';
 import { ROUTES } from '@/lib/constants';
-import { formatBs, formatRelative } from '@/lib/format';
+import {
+  formatBs,
+  formatOrderPaymentMethod,
+  formatOrderPrimaryUsd,
+  formatRelative,
+  formatUsd,
+  isUsdPaymentMethod,
+} from '@/lib/format';
 import { shortOrderItem } from '@/lib/orderItem';
 import { cn, errorMessage } from '@/lib/utils';
 import type { Order } from '@/types/models';
@@ -119,12 +126,25 @@ export function OrdersPage() {
                 </div>
 
                 <div className="shrink-0 text-right">
-                  <p className="text-sm font-bold tabular text-white">
-                    {formatBs(order.pricing.totalBs)}
-                  </p>
-                  <p className="text-xs tabular text-slate-500">
-                    ${order.pricing.totalUsd.toFixed(2)}
-                  </p>
+                  {isUsdPaymentMethod(order) ? (
+                    <>
+                      <p className="text-sm font-bold tabular text-white">
+                        {formatOrderPrimaryUsd(order)}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        {formatOrderPaymentMethod(order)}
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <p className="text-sm font-bold tabular text-white">
+                        {order.pricing.totalBs > 0 ? formatBs(order.pricing.totalBs) : 'RefillCoins'}
+                      </p>
+                      <p className="text-xs tabular text-slate-500">
+                        {formatUsd(order.pricing.totalUsd)}
+                      </p>
+                    </>
+                  )}
                 </div>
               </Link>
 

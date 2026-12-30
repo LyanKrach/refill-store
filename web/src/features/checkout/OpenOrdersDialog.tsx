@@ -14,7 +14,12 @@ import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { Skeleton, OrderStatusBadge } from '@/components/ui/Feedback';
 import { ROUTES } from '@/lib/constants';
-import { formatBs, formatRelative } from '@/lib/format';
+import {
+  formatBs,
+  formatOrderPrimaryUsd,
+  formatRelative,
+  isUsdPaymentMethod,
+} from '@/lib/format';
 import { shortOrderItem } from '@/lib/orderItem';
 import { errorMessage } from '@/lib/utils';
 
@@ -89,7 +94,11 @@ export function OpenOrdersDialog({ open, onClose, onAllClosed }: OpenOrdersDialo
                 <div className="text-right">
                   <OrderStatusBadge status={order.status} showPulse={false} />
                   <p className="mt-1 text-sm font-bold tabular text-white">
-                    {formatBs(order.pricing.totalBs)}
+                    {isUsdPaymentMethod(order)
+                      ? formatOrderPrimaryUsd(order)
+                      : order.pricing.totalBs > 0
+                        ? formatBs(order.pricing.totalBs)
+                        : 'RefillCoins'}
                   </p>
                 </div>
               </div>

@@ -2,7 +2,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { FieldValue } from 'firebase-admin/firestore';
-import { users, tickets, now } from '../config/firebase';
+import { auth, users, tickets, now } from '../config/firebase';
 import { asyncHandler, clientIp, ok, parseBody, parseParams, parseQuery, userAgent } from '../lib/http';
 import { failedPrecondition, forbidden, notFound, phoneVerificationRequired } from '../lib/errors';
 import { log } from '../lib/logger';
@@ -139,6 +139,16 @@ meRouter.patch(
 
     if (Object.keys(patch).length > 1) {
       await users().doc(user.uid).set(patch, { merge: true });
+    }
+    if (body.displayName !== undefined) {
+      try {
+        await auth.updateUser(user.uid, { displayName: body.displayName });
+      } catch (err) {
+        log.warn('No se pudo sincronizar displayName en Firebase Auth', {
+          uid: user.uid,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
     ok(res, { profile: await usersService.getProfile(user.uid) });
   })

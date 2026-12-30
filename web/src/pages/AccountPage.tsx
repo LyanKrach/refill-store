@@ -38,7 +38,15 @@ import { Modal } from '@/components/ui/Modal';
 import { WhatsAppPhoneLinkModal } from '@/components/phone/WhatsAppPhoneLinkModal';
 import { FullPageLoader, OrderStatusBadge } from '@/components/ui/Feedback';
 import { QUERY_KEYS, ROUTES } from '@/lib/constants';
-import { TIER_META, formatBs, formatRelative, formatUsd, formatRefillCoins } from '@/lib/format';
+import {
+  TIER_META,
+  formatBs,
+  formatOrderPrimaryUsd,
+  formatRelative,
+  formatUsd,
+  formatRefillCoins,
+  isUsdPaymentMethod,
+} from '@/lib/format';
 import { shortOrderItem } from '@/lib/orderItem';
 import { cn, errorMessage, initials } from '@/lib/utils';
 import type { MeResponse } from '@/types/models';
@@ -595,7 +603,11 @@ export function AccountPage() {
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
                     <span className="text-xs tabular text-slate-400">
-                      {formatBs(order.pricing.totalBs)}
+                      {isUsdPaymentMethod(order)
+                        ? formatOrderPrimaryUsd(order)
+                        : order.pricing.totalBs > 0
+                          ? formatBs(order.pricing.totalBs)
+                          : 'RefillCoins'}
                     </span>
                     <OrderStatusBadge status={order.status} showPulse={false} />
                   </div>

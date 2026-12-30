@@ -21,7 +21,17 @@ import { OrderStatusBadge, FullPageLoader, ErrorState } from '@/components/ui/Fe
 import { CopyField } from '@/components/common/CopyField';
 import { DeliveredAccountCard } from '@/components/common/DeliveredAccountCard';
 import { ROUTES } from '@/lib/constants';
-import { formatBs, formatDateTime, formatOrderPaymentMethod, formatUsd, formatRefillCoins, statusMeta, toMillis } from '@/lib/format';
+import {
+  formatBs,
+  formatDateTime,
+  formatOrderPaymentMethod,
+  formatOrderPrimaryUsd,
+  formatUsd,
+  formatRefillCoins,
+  isUsdPaymentMethod,
+  statusMeta,
+  toMillis,
+} from '@/lib/format';
 import { describeOrder, orderShowsDigitalCodes } from '@/lib/orderItem';
 import { cartItemStatusMeta } from '@/lib/cartProductRules';
 import { cn, errorMessage, openWhatsapp } from '@/lib/utils';
@@ -134,6 +144,7 @@ export function OrderPage() {
 
   const labels = data?.playerFieldLabels ?? [];
   const walletApplied = order.pricing.walletAppliedUsd ?? 0;
+  const isUsdOrder = isUsdPaymentMethod(order);
   const isWalletOnly =
     order.payment.method === 'wallet' ||
     (walletApplied > 0 && !order.payment.reference && (order.pricing.totalBs ?? 0) <= 0);
@@ -404,24 +415,30 @@ export function OrderPage() {
             )}
             <div className="flex justify-between gap-3 border-t border-base-600 pt-2">
               <dt className="font-semibold text-white">
-                {order.pricing.totalBs > 0
-                  ? walletApplied > 0
-                    ? 'Restante'
-                    : 'Total transferido'
-                  : 'Total'}
+                {isUsdOrder
+                  ? 'Total'
+                  : order.pricing.totalBs > 0
+                    ? walletApplied > 0
+                      ? 'Restante'
+                      : 'Total transferido'
+                    : 'Total'}
               </dt>
               <dd className="text-right">
                 <span className="block font-bold tabular text-white">
-                  {order.pricing.totalBs > 0
-                    ? order.payment.method === 'binance_pay'
-                      ? `${formatUsd(order.pricing.amountDueUsd ?? Math.max(0, order.pricing.totalUsd - walletApplied))} USDT`
-                      : formatBs(order.pricing.totalBs)
-                    : 'Pagado con RefillCoins'}
+                  {isUsdOrder
+                    ? order.payment.method === 'wallet' || isWalletOnly
+                      ? 'Pagado con RefillCoins'
+                      : formatOrderPrimaryUsd(order)
+                    : order.pricing.totalBs > 0
+                      ? formatBs(order.pricing.totalBs)
+                      : 'Pagado con RefillCoins'}
                 </span>
                 <span className="block text-xs tabular text-slate-500">
-                  {walletApplied > 0 && order.pricing.totalBs > 0
-                    ? `${formatUsd(order.pricing.amountDueUsd ?? Math.max(0, order.pricing.totalUsd - walletApplied))} · tasa ${order.pricing.rate}`
-                    : `${formatUsd(order.pricing.totalUsd)} · tasa ${order.pricing.rate}`}
+                  {isUsdOrder
+                    ? formatOrderPaymentMethod(order)
+                    : walletApplied > 0 && order.pricing.totalBs > 0
+                      ? `${formatUsd(order.pricing.amountDueUsd ?? Math.max(0, order.pricing.totalUsd - walletApplied))} · tasa ${order.pricing.rate}`
+                      : `${formatUsd(order.pricing.totalUsd)} · tasa ${order.pricing.rate}`}
                 </span>
               </dd>
             </div>

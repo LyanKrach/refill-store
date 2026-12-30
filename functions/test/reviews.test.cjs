@@ -219,7 +219,7 @@ test('garantiza 1 reseña pública por userId y separa sugerencias privadas por 
 
   await submitOrderReview(
     'ord-2',
-    { uid: 'uid-alice', email: 'alice@gmail.com' },
+    { uid: 'uid-alice', name: 'Alice Actual', email: 'alice@gmail.com' },
     { rating: 5, comment: '¡Excelente la segunda compra!', privateFeedback: 'Sugerencia 2' },
     deps
   );
@@ -231,7 +231,7 @@ test('garantiza 1 reseña pública por userId y separa sugerencias privadas por 
   assert.ok(reviewsDump['uid-alice']);
   assert.equal(reviewsDump['uid-alice'].rating, 5);
   assert.equal(reviewsDump['uid-alice'].comment, '¡Excelente la segunda compra!');
-  assert.equal(reviewsDump['uid-alice'].authorName, 'Alice M.');
+  assert.equal(reviewsDump['uid-alice'].authorName, 'Alice Actual');
 
   assert.equal(Object.keys(feedbackDump).length, 2);
   assert.equal(feedbackDump['ord-1'].message, 'Sugerencia 1');
@@ -253,7 +253,7 @@ test('garantiza 1 reseña pública por userId y separa sugerencias privadas por 
   assert.equal('phone' in item, false);
   assert.equal('hiddenByAdmin' in item, false);
   assert.equal('orderFeedback' in pub, false);
-  assert.equal(item.authorName, 'Alice M.');
+  assert.equal(item.authorName, 'Alice Actual');
   assert.equal(item.verifiedPurchase, true);
 });
 

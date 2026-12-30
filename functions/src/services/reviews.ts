@@ -339,7 +339,7 @@ export async function submitOrderReview(
 
   const ts = deps.clock();
   const authorName = sanitizeAuthorName(
-    order.user?.displayName || order.customerName || user.name || null
+    user.name || order.user?.displayName || order.customerName || null
   );
   const gameName = resolveOrderGameName(order);
   const productName = resolveOrderProductName(order);

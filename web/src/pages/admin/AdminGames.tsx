@@ -665,9 +665,9 @@ export function AdminGames() {
                       className="font-mono"
                       // En Central One la clave es la de `target_fields`: si cambia,
                       // el despacho manda el dato con un nombre que el proveedor no conoce.
-                      disabled={index === 0 || (form.provider === 'centralone' && Boolean(editing?.providerSyncedAt))}
+                      disabled={index === 0 || (isCentralOneProvider(form.provider) && Boolean(editing?.providerSyncedAt))}
                       hint={
-                        form.provider === 'centralone' && editing?.providerSyncedAt
+                        isCentralOneProvider(form.provider) && editing?.providerSyncedAt
                           ? 'La define Central One.'
                           : index === 0
                             ? 'El campo principal no cambia de clave.'
