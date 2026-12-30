@@ -21,6 +21,10 @@ import { PlayerIdStep } from '@/features/checkout/PlayerIdStep';
 import { PaymentStep } from '@/features/checkout/PaymentStep';
 import { ResultStep } from '@/features/checkout/ResultStep';
 import { OpenOrdersDialog } from '@/features/checkout/OpenOrdersDialog';
+import {
+  OrderProcessingOverlay,
+  useOrderProcessingHold,
+} from '@/features/checkout/OrderProcessingOverlay';
 import { FullPageLoader, ErrorState } from '@/components/ui/Feedback';
 import { ButtonLink } from '@/components/ui/Button';
 import { useRechargeTour } from '@/features/tour/useRechargeTour';
@@ -98,6 +102,7 @@ export function CheckoutPage() {
   const cancelOrder = useCancelOrder();
   const payWithWallet = usePayWithWallet(orderData?.order.id);
   const wallet = useWallet();
+  const { holdStatus, holdMethod, finishWithHold, clearHold } = useOrderProcessingHold();
 
   // Mientras el proveedor despacha, el estado cambia solo: se escucha en vivo.
   const liveOrder = useLiveOrder(finalOrder?.id, finalOrder ?? undefined);
@@ -317,18 +322,21 @@ export function CheckoutPage() {
 
     verifyPayment.mutate(reference, {
       onSuccess: (result) => {
-        setFinalOrder(result.order);
-        setManualHandoff(result.handoff ?? null);
-        setAutoRedirectWa(result.order.fulfillment === 'manual');
-        setStep('result');
+        finishWithHold(result.order.status, () => {
+          setFinalOrder(result.order);
+          setManualHandoff(result.handoff ?? null);
+          setAutoRedirectWa(result.order.fulfillment === 'manual');
+          setStep('result');
 
-        if (result.order.status === 'completed') {
-          toast.success('¡Recarga entregada!');
-        } else if (result.order.status === 'awaiting_manual') {
-          toast.success('Pago verificado. Redirigiendo a WhatsApp…');
-        }
+          if (result.order.status === 'completed') {
+            toast.success('¡Recarga entregada!');
+          } else if (result.order.status === 'awaiting_manual') {
+            toast.success('Pago verificado. Redirigiendo a WhatsApp…');
+          }
+        });
       },
       onError: (error) => {
+        clearHold();
         // El proxy corta a los 26 s pero el servidor sigue verificando y
         // despachando hasta 120 s. Ese corte no es un fallo: la orden casi
         // siempre termina bien. Se pasa a la pantalla de resultado, que escucha
@@ -458,11 +466,20 @@ export function CheckoutPage() {
           onPayWithWallet={() =>
             payWithWallet.mutate(undefined, {
               onSuccess: (result) => {
-                setFinalOrder(result.order);
-                setStep('result');
-                toast.success('¡Pagado con RefillCoins!');
+                finishWithHold(
+                  result.order.status,
+                  () => {
+                    setFinalOrder(result.order);
+                    setStep('result');
+                    toast.success('¡Pagado con RefillCoins!');
+                  },
+                  'wallet'
+                );
               },
-              onError: (error) => toast.error(errorMessage(error)),
+              onError: (error) => {
+                clearHold();
+                toast.error(errorMessage(error));
+              },
             })
           }
           switchingMethod={setPaymentMethod.isPending}
@@ -503,6 +520,14 @@ export function CheckoutPage() {
           autoCreated.current = false;
           handleCreateOrder();
         }}
+      />
+
+      <OrderProcessingOverlay
+        open={verifyPayment.isPending || payWithWallet.isPending || Boolean(holdStatus)}
+        order={orderData?.order}
+        payment={orderData?.payment}
+        methodOverride={payWithWallet.isPending ? 'wallet' : holdMethod}
+        statusOverride={holdStatus}
       />
     </div>
   );

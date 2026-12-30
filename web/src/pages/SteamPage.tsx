@@ -30,6 +30,10 @@ import {
 } from '@/hooks/useOrders';
 import { useWallet } from '@/hooks/useAccount';
 import { PaymentStep } from '@/features/checkout/PaymentStep';
+import {
+  OrderProcessingOverlay,
+  useOrderProcessingHold,
+} from '@/features/checkout/OrderProcessingOverlay';
 import { ResultStep } from '@/features/checkout/ResultStep';
 import { Button, ButtonLink } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Field';
@@ -123,6 +127,7 @@ export function SteamPage() {
   const cancelOrder = useCancelOrder();
   const wallet = useWallet();
   const liveOrder = useLiveOrder(finalOrder?.id, finalOrder ?? undefined);
+  const { holdStatus, finishWithHold, clearHold } = useOrderProcessingHold();
 
   const maxAttempts = config?.checkout.maxVerifyAttempts ?? 5;
 
@@ -255,11 +260,14 @@ export function SteamPage() {
     setVerifyError(null);
     verifyPayment.mutate(reference, {
       onSuccess: (res) => {
-        setFinalOrder(res.order);
-        setStep('result');
-        toast.success('¡Pago verificado! Tu regalo de Steam quedó en cola.');
+        finishWithHold(res.order.status, () => {
+          setFinalOrder(res.order);
+          setStep('result');
+          toast.success('¡Pago verificado! Tu regalo de Steam quedó en cola.');
+        });
       },
       onError: (err) => {
+        clearHold();
         if (isGatewayTimeout(err)) {
           setTimeoutPendingAt(Date.now());
           const msg =
@@ -358,6 +366,13 @@ export function SteamPage() {
           attemptsLeft={Math.max(0, maxAttempts - attempts)}
           timeoutPendingAt={timeoutPendingAt}
         />
+        <OrderProcessingOverlay
+          open={verifyPayment.isPending || Boolean(holdStatus)}
+          order={orderData.order}
+          payment={orderData.payment}
+          statusOverride={holdStatus}
+          packageLabel={orderData.order.steamGameName ?? orderData.order.productName}
+        />
       </div>
     );
   }
@@ -416,7 +431,7 @@ export function SteamPage() {
           <h1 className="mt-3 text-3xl font-black leading-tight text-white sm:text-4xl">
             Cotizador y Regalos de <span className="text-sky-400">Steam</span>
           </h1>
-          <p className="mt-2 text-sm text-slate-300 sm:text-base">
+          <p className="mt-2 text-sm text-slate-300 sm:text-[1rem]">
             Busca cualquier juego de Steam, consulta su precio real en bolívares con Pago Móvil verificado o elige una Steam Wallet Gift Card con entrega instantánea 24/7.
           </p>
 

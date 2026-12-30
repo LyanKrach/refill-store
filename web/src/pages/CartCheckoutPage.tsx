@@ -50,6 +50,10 @@ import {
 import { VerifiedPlayerCard } from '@/features/catalog/VerifiedPlayerCard';
 import { resolvePlayerValidationCategory } from '@/features/catalog/validation';
 import { PaymentStep } from '@/features/checkout/PaymentStep';
+import {
+  OrderProcessingOverlay,
+  useOrderProcessingHold,
+} from '@/features/checkout/OrderProcessingOverlay';
 import { OpenOrdersDialog } from '@/features/checkout/OpenOrdersDialog';
 import { WalletMixControl } from '@/features/checkout/WalletMixControl';
 import { Button, ButtonLink } from '@/components/ui/Button';
@@ -567,6 +571,7 @@ export function CartCheckoutPage() {
   const cancelOrder = useCancelOrder();
   const setOrderPaymentMethod = useSetPaymentMethod(activeOrderId);
   const payWithWallet = usePayWithWallet(activeOrderId);
+  const { holdStatus, holdMethod, finishWithHold, clearHold } = useOrderProcessingHold();
 
   const maxAttempts = config?.checkout.maxVerifyAttempts ?? 5;
 
@@ -754,14 +759,17 @@ export function CartCheckoutPage() {
     setVerifyError(null);
     verifyPayment.mutate(reference, {
       onSuccess: (result) => {
-        if (result.order.status === 'completed') {
-          toast.success('¡Recarga entregada!');
-        } else if (result.order.status === 'awaiting_manual') {
-          toast.success('Pago verificado. Revisa el estado de tus ítems.');
-        }
-        navigate(ROUTES.order(result.order.id), { replace: true });
+        finishWithHold(result.order.status, () => {
+          if (result.order.status === 'completed') {
+            toast.success('¡Recarga entregada!');
+          } else if (result.order.status === 'awaiting_manual') {
+            toast.success('Pago verificado. Revisa el estado de tus ítems.');
+          }
+          navigate(ROUTES.order(result.order.id), { replace: true });
+        });
       },
       onError: (error) => {
+        clearHold();
         if (isGatewayTimeout(error) && orderData) {
           toast('Tu pago está en proceso. Te avisamos aquí mismo en unos segundos.', {
             icon: '⏳',
@@ -830,10 +838,19 @@ export function CartCheckoutPage() {
           onPayWithWallet={() =>
             payWithWallet.mutate(undefined, {
               onSuccess: (result) => {
-                toast.success('¡Pagado con RefillCoins!');
-                navigate(ROUTES.order(result.order.id), { replace: true });
+                finishWithHold(
+                  result.order.status,
+                  () => {
+                    toast.success('¡Pagado con RefillCoins!');
+                    navigate(ROUTES.order(result.order.id), { replace: true });
+                  },
+                  'wallet'
+                );
               },
-              onError: (err) => toast.error(errorMessage(err)),
+              onError: (err) => {
+                clearHold();
+                toast.error(errorMessage(err));
+              },
             })
           }
           switchingMethod={setOrderPaymentMethod.isPending}
@@ -850,6 +867,13 @@ export function CartCheckoutPage() {
           cancelling={cancelOrder.isPending}
           attemptsLeft={Math.max(0, maxAttempts - attempts)}
           timeoutPendingAt={timeoutPendingAt}
+        />
+        <OrderProcessingOverlay
+          open={verifyPayment.isPending || payWithWallet.isPending || Boolean(holdStatus)}
+          order={orderData.order}
+          payment={orderData.payment}
+          methodOverride={payWithWallet.isPending ? 'wallet' : holdMethod}
+          statusOverride={holdStatus}
         />
       </div>
     );

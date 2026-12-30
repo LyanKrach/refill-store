@@ -9,6 +9,10 @@ import { useDocumentTitle } from '@/hooks/useMisc';
 import { useConfig } from '@/providers/ConfigProvider';
 import { useOrder, useVerifyPayment, useCancelOrder, useSetPaymentMethod, useCreateOrder } from '@/hooks/useOrders';
 import { PaymentStep } from '@/features/checkout/PaymentStep';
+import {
+  OrderProcessingOverlay,
+  useOrderProcessingHold,
+} from '@/features/checkout/OrderProcessingOverlay';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { EmptyState, ErrorState, Skeleton } from '@/components/ui/Feedback';
@@ -34,6 +38,7 @@ function TopupModal({ open, onClose, initialOrderId }: { open: boolean; onClose:
   const verifyPayment = useVerifyPayment(orderId ?? undefined);
   const setPaymentMethodMutation = useSetPaymentMethod(orderId ?? undefined);
   const cancelOrder = useCancelOrder();
+  const { holdStatus, finishWithHold, clearHold } = useOrderProcessingHold();
 
   // Reset state when modal opens/closes or initialOrderId changes
   useEffect(() => {
@@ -79,11 +84,14 @@ function TopupModal({ open, onClose, initialOrderId }: { open: boolean; onClose:
 
   const handleVerify = (reference: string) => {
     verifyPayment.mutate(reference, {
-      onSuccess: () => {
-        toast.success('Pago verificado. Tus RefillCoins serán acreditadas en breve.');
-        onClose();
+      onSuccess: (result) => {
+        finishWithHold(result.order.status, () => {
+          toast.success('Pago verificado. Tus RefillCoins serán acreditadas en breve.');
+          onClose();
+        });
       },
       onError: (err) => {
+        clearHold();
         if (err && typeof err === 'object' && 'code' in err && (err as { code?: string }).code === 'provider_error') {
           setTimeoutPendingAt(Date.now());
         }
@@ -112,12 +120,13 @@ function TopupModal({ open, onClose, initialOrderId }: { open: boolean; onClose:
   };
 
   return (
+    <>
     <Modal
       open={open}
       onClose={onClose}
       title={isPaymentStep ? 'Completar pago' : 'Recargar RefillCoins'}
       description={isPaymentStep ? 'Transfiere el dinero exacto y envía la referencia.' : 'Recarga tus RefillCoins (1 USD = 1 RefillCoin) para comprar al instante.'}
-      dismissable={!createOrder.isPending && !verifyPayment.isPending && !cancelOrder.isPending}
+      dismissable={!createOrder.isPending && !verifyPayment.isPending && !cancelOrder.isPending && !holdStatus}
       size={isPaymentStep ? 'lg' : 'md'}
     >
       {isPaymentStep && orderQuery.data ? (
@@ -220,6 +229,14 @@ function TopupModal({ open, onClose, initialOrderId }: { open: boolean; onClose:
         </form>
       )}
     </Modal>
+    <OrderProcessingOverlay
+      open={open && (verifyPayment.isPending || Boolean(holdStatus))}
+      order={orderQuery.data?.order}
+      payment={orderQuery.data?.payment}
+      statusOverride={holdStatus}
+      isWalletTopup
+    />
+    </>
   );
 }
 

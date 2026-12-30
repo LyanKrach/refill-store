@@ -559,7 +559,7 @@ export function PaymentStep({
           }}
           leftIcon={!verifying ? <ShieldCheck className="h-4 w-4" aria-hidden /> : undefined}
         >
-          {verifying ? 'Verificando con el banco…' : 'Ya pagué, verificar'}
+          {verifying ? 'Procesando orden…' : 'Ya pagué, verificar'}
         </Button>
 
         <p className="mt-2.5 text-center text-xs leading-relaxed text-[var(--text-muted)]">
