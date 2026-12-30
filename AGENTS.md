@@ -36,3 +36,9 @@ Antes de cerrar cualquier cambio, ejecuta lo que corresponda al área tocada:
 - Cero introducciones, saludos ni relleno. Ve directo al diagnóstico, código o resultado.
 - Si hace falta un plan antes de editar, máximo 3 viñetas de una sola línea.
 - Al finalizar, reporta únicamente: archivos tocados, resultado de build/tests, hash del commit y estado del deploy.
+
+## 6. Bitácora y paridad Web/App (obligatorio)
+- **Fuente única de verdad:** `BITACORA_PARIDAD.md` (raíz de `refill-store`).
+- **Al cerrar cualquier feature, ajuste UX o bugfix visible (en Web, Backend o App):** actualiza la matriz de paridad y añade una entrada compacta en `BITACORA_PARIDAD.md` antes del commit final.
+- **Si un cambio se aplica solo en una plataforma (Web o App):** registra explícitamente `⏳ Pendiente` en la otra plataforma (o `N/A` con motivo si no aplica), nunca en blanco.
+- **Gate obligatorio antes de compilar un release APK/AAB de `refill-app`:** revisa la matriz de `BITACORA_PARIDAD.md` y reporta cualquier fila `✅` en Web pero `⏳ Pendiente` en App antes de hacer bump de versión.
