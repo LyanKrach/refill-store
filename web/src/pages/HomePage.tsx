@@ -20,7 +20,6 @@ import { useConfig } from '@/providers/ConfigProvider';
 import { useAuth } from '@/providers/AuthProvider';
 import { useTheme } from '@/context/ThemeContext';
 import { useDocumentTitle } from '@/hooks/useMisc';
-import { ActivityTicker } from '@/components/common/ActivityTicker';
 import { CurrencyIcon } from '@/components/common/CurrencyIcon';
 import { MuseInfoTooltip } from '@/components/common/MuseInfoTooltip';
 import { AnimatedBackground, CountUp } from '@/components/common/Decor';
@@ -427,8 +426,7 @@ export function HomePage() {
   ].filter((family) => (data?.familyCounts?.[family.id] ?? grouped.get(family.id)?.length ?? 0) > 0);
 
   return (
-    <div className="w-full max-w-full space-y-10 overflow-x-hidden">
-      <ActivityTicker />
+    <div className="w-full max-w-full space-y-10 overflow-x-clip">
       <Hero />
       <section className="mx-auto max-w-6xl px-4">
         <Link
@@ -462,7 +460,7 @@ export function HomePage() {
       <ActiveOrdersStrip />
 
       <span id="catalogo" className="sr-only" aria-hidden />
-        <div id="juegos" data-tour="catalog-selector" className="mx-1 scroll-mt-20 space-y-10 rounded-3xl transition-all duration-500">
+        <div id="juegos" data-tour="catalog-selector" className="mx-1 scroll-mt-[calc(var(--store-header-height,10.5rem)+0.75rem)] space-y-10 rounded-3xl transition-all duration-500">
         {isLoading ? (
           // Sin esqueleto de game keys: con Central One esa sección casi nunca existe.
           (['topup', 'gift_card'] as const).map((family) => (

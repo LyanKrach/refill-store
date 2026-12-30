@@ -52,6 +52,7 @@ import {
 import { ROUTES } from '@/lib/constants';
 import { cn, initials, isImageUrl } from '@/lib/utils';
 import { captureCreatorCodeFromUrl } from '@/lib/creatorCode';
+import { ActivityTicker } from '@/components/common/ActivityTicker';
 import { StoreModals } from '@/components/common/StoreModals';
 import { FirstRechargePrompt } from '@/components/common/FirstRechargePrompt';
 import { WhatsAppPhoneLinkModal } from '@/components/phone/WhatsAppPhoneLinkModal';
@@ -132,7 +133,7 @@ function Header({ onOpenMenu }: { onOpenMenu: () => void }) {
   };
 
   return (
-    <header className="sticky top-0 z-40 border-b border-base-600/70 bg-base-900/85 backdrop-blur-lg">
+    <header className="border-b border-base-600/70 bg-base-900/90 backdrop-blur-lg">
       <div className="safe-top mx-auto flex h-14 max-w-6xl items-center justify-between gap-1.5 px-3 sm:gap-3 sm:px-4">
         <Logo />
 
@@ -293,7 +294,7 @@ function CategoryNav() {
 
   return (
     <nav
-      className="sticky top-14 z-30 hidden border-b border-base-600/60 bg-base-900/90 backdrop-blur-lg md:block"
+      className="hidden border-b border-base-600/60 bg-base-900/90 backdrop-blur-lg md:block"
       aria-label="Catálogo"
     >
       <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-center gap-2 px-3 py-2 sm:flex-nowrap sm:justify-start sm:px-4">
@@ -809,7 +810,7 @@ function AnnouncementBar({ onOpenPhoneLink }: { onOpenPhoneLink?: () => void }) 
   const opensPhoneLinkModal = Boolean(user && !hasVerifiedPhone && isPhoneLinkNotice(notice) && onOpenPhoneLink);
 
   const innerContent = (
-    <div className="flex flex-wrap items-center justify-center gap-1.5">
+    <div className="flex min-w-0 flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 break-words">
       {notice.iconUrl || (notice.icon && isImageUrl(notice.icon)) ? (
         <img
           src={notice.iconUrl || notice.icon}
@@ -878,7 +879,7 @@ function AnnouncementBar({ onOpenPhoneLink }: { onOpenPhoneLink?: () => void }) 
 
   return (
     <div
-      className="relative z-10 flex min-h-[40px] items-center justify-center overflow-hidden border-b border-neon-red/20 bg-gradient-to-r from-base-900 via-base-800 to-base-900 px-4 py-2 text-center text-sm text-slate-200 shadow-[inset_0_1px_0_rgba(240,48,48,0.15)]"
+      className="relative flex min-h-[36px] items-center justify-center overflow-hidden border-b border-neon-red/20 bg-gradient-to-r from-base-900 via-base-800 to-base-900 px-3 py-1.5 text-center text-xs text-slate-200 shadow-[inset_0_1px_0_rgba(240,48,48,0.15)] sm:px-4 sm:py-2 sm:text-sm"
       aria-live="polite"
       aria-atomic="true"
     >
@@ -1060,13 +1061,13 @@ function MobileCategoryDock() {
           type="button"
           aria-label="Cerrar categorías"
           onClick={() => setOpen(false)}
-          className="fixed inset-0 z-40 cursor-default bg-transparent md:hidden"
+          className="fixed inset-0 z-[34] cursor-default bg-transparent md:hidden"
         />
       )}
 
       <div
-        className="fixed left-0 top-[68px] z-40 md:hidden"
-        style={{ top: 'calc(3.5rem + env(safe-area-inset-top, 0px) + 12px)' }}
+        className="fixed left-0 top-[68px] z-[35] md:hidden"
+        style={{ top: 'calc(var(--store-header-height, 3.5rem) + 12px)' }}
       >
         <AnimatePresence mode="wait" initial={false}>
           {!open ? (
@@ -1172,6 +1173,33 @@ export function StoreLayout() {
   const location = useLocation();
   const skipScrollRestoreRef = useRef(false);
   const previousPathRef = useRef(location.pathname);
+  const stickyHeaderRef = useRef<HTMLDivElement>(null);
+  const showTicker = !location.pathname.startsWith('/comprar');
+
+  useEffect(() => {
+    const node = stickyHeaderRef.current;
+    if (!node) return;
+    const syncHeaderHeight = () => {
+      const nextHeight = Math.ceil(node.getBoundingClientRect().height);
+      if (nextHeight > 0) {
+        document.documentElement.style.setProperty('--store-header-height', `${nextHeight}px`);
+      }
+    };
+    syncHeaderHeight();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', syncHeaderHeight);
+      return () => {
+        window.removeEventListener('resize', syncHeaderHeight);
+        document.documentElement.style.removeProperty('--store-header-height');
+      };
+    }
+    const observer = new ResizeObserver(syncHeaderHeight);
+    observer.observe(node);
+    return () => {
+      observer.disconnect();
+      document.documentElement.style.removeProperty('--store-header-height');
+    };
+  }, []);
 
   useBodyScrollLock(menuOpen, {
     skipRestore: () => skipScrollRestoreRef.current,
@@ -1213,15 +1241,18 @@ export function StoreLayout() {
   }, []);
 
   return (
-    <div className="flex min-h-dvh w-full max-w-full flex-col overflow-x-hidden">
-      <StaffMaintenanceBanner />
-      <Header onOpenMenu={openMenu} />
-      <EmailVerificationBanner />
-      <CategoryNav />
-      <AnnouncementBar onOpenPhoneLink={() => setPhoneLinkOpen(true)} />
+    <div className="flex min-h-dvh w-full max-w-full flex-col overflow-x-clip">
+      <div ref={stickyHeaderRef} className="sticky top-0 z-40 w-full">
+        <StaffMaintenanceBanner />
+        <Header onOpenMenu={openMenu} />
+        <EmailVerificationBanner />
+        <CategoryNav />
+        <AnnouncementBar onOpenPhoneLink={() => setPhoneLinkOpen(true)} />
+        {showTicker && <ActivityTicker />}
+      </div>
 
       {/* pb-24 deja aire para la navegación inferior en móvil. */}
-      <main className="w-full max-w-full flex-1 overflow-x-hidden pb-24 md:pb-0">
+      <main className="w-full max-w-full flex-1 overflow-x-clip pb-24 md:pb-0">
         <Outlet />
       </main>
 
