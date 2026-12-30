@@ -23,6 +23,7 @@ import { ResultStep } from '@/features/checkout/ResultStep';
 import { OpenOrdersDialog } from '@/features/checkout/OpenOrdersDialog';
 import {
   OrderProcessingOverlay,
+  scrollPageToTop,
   useOrderProcessingHold,
 } from '@/features/checkout/OrderProcessingOverlay';
 import { FullPageLoader, ErrorState } from '@/components/ui/Feedback';
@@ -267,6 +268,18 @@ export function CheckoutPage() {
   useEffect(() => {
     if (step === 'result') notifyTour('payment-submitted');
   }, [step, notifyTour]);
+
+  // Garantiza que la vista arranque en el tope al pasar al paso de resultado.
+  useEffect(() => {
+    if (step !== 'result') return undefined;
+    if (
+      document.activeElement instanceof HTMLElement &&
+      document.activeElement !== document.body
+    ) {
+      document.activeElement.blur();
+    }
+    return scrollPageToTop();
+  }, [step]);
 
   // El cargador sólo cuando aún no hay nada que mostrar. Tras crear la orden la
   // URL pasa a llevar `?orden=`, lo que dispara su consulta; sin el

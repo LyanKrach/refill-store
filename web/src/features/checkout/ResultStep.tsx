@@ -7,6 +7,7 @@ import { BrandMark } from '@/components/common/Brand';
 import { CopyField } from '@/components/common/CopyField';
 import { DeliveredAccountCard } from '@/components/common/DeliveredAccountCard';
 import { OrderReviewCard } from '@/features/checkout/OrderReviewCard';
+import { scrollPageToTop } from '@/features/checkout/OrderProcessingOverlay';
 import { Input } from '@/components/ui/Field';
 import { OrderStatusBadge } from '@/components/ui/Feedback';
 import { useSavePlayerId } from '@/hooks/useAccount';
@@ -91,6 +92,18 @@ export function ResultStep({
     order.providerFamily !== 'streaming' &&
     order.providerFamily !== 'ia' &&
     game.requiresPlayerData !== false;
+
+  // Al montar la pantalla de resultado (o cambiar de orden), asegura que la
+  // vista quede arriba y sin foco residual heredado de inputs anteriores.
+  useEffect(() => {
+    if (
+      document.activeElement instanceof HTMLElement &&
+      document.activeElement !== document.body
+    ) {
+      document.activeElement.blur();
+    }
+    return scrollPageToTop();
+  }, [order.id]);
 
   useEffect(() => {
     if (hasDeliveredAccount || !autoRedirectWhatsapp || !needsFulfillmentChat || !showWhatsapp || !manualWhatsappUrl) {

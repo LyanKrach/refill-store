@@ -52,6 +52,7 @@ import { resolvePlayerValidationCategory } from '@/features/catalog/validation';
 import { PaymentStep } from '@/features/checkout/PaymentStep';
 import {
   OrderProcessingOverlay,
+  scrollPageToTop,
   useOrderProcessingHold,
 } from '@/features/checkout/OrderProcessingOverlay';
 import { OpenOrdersDialog } from '@/features/checkout/OpenOrdersDialog';
@@ -766,6 +767,7 @@ export function CartCheckoutPage() {
             toast.success('Pago verificado. Revisa el estado de tus ítems.');
           }
           navigate(ROUTES.order(result.order.id), { replace: true });
+          scrollPageToTop();
         });
       },
       onError: (error) => {
@@ -775,6 +777,7 @@ export function CartCheckoutPage() {
             icon: '⏳',
           });
           navigate(ROUTES.order(orderData.order.id), { replace: true });
+          scrollPageToTop();
           return;
         }
         setAttempts((c) => c + 1);
@@ -843,6 +846,7 @@ export function CartCheckoutPage() {
                   () => {
                     toast.success('¡Pagado con RefillCoins!');
                     navigate(ROUTES.order(result.order.id), { replace: true });
+                    scrollPageToTop();
                   },
                   'wallet'
                 );

@@ -11,6 +11,40 @@ import { cn } from '@/lib/utils';
 import type { Order, OrderStatus, PaymentInstructions } from '@/types/models';
 
 export const PROCESSING_COMPLETION_HOLD_MS = 450;
+
+/**
+ * Lleva la ventana al tope de inmediato y repite en `requestAnimationFrame`
+ * para imponerse al desbloqueo de `overflow`, al `scroll-behavior: smooth`
+ * global de `html` y al layout en móvil/Android Chrome.
+ */
+export function scrollPageToTop(): () => void {
+  if (typeof window === 'undefined') return () => {};
+
+  const apply = () => {
+    try {
+      window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior });
+    } catch {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    }
+    document.documentElement.scrollTop = 0;
+    document.body.scrollTop = 0;
+    if (document.scrollingElement) {
+      document.scrollingElement.scrollTop = 0;
+    }
+  };
+
+  apply();
+  let raf2 = 0;
+  const raf1 = window.requestAnimationFrame(() => {
+    apply();
+    raf2 = window.requestAnimationFrame(apply);
+  });
+
+  return () => {
+    window.cancelAnimationFrame(raf1);
+    if (raf2) window.cancelAnimationFrame(raf2);
+  };
+}
 const STEP_TWO_DELAY_MS = 2500;
 const STEP_THREE_DELAY_MS = 6000;
 
@@ -207,6 +241,7 @@ export function OrderProcessingOverlay({
   const [liveStatus, setLiveStatus] = useState<string | null>(null);
   const [timerStage, setTimerStage] = useState(0);
   const interruptedRef = useRef(false);
+  const wasCompletedRef = useRef(false);
 
   const orderId = order?.id;
 
@@ -234,8 +269,11 @@ export function OrderProcessingOverlay({
   }, [open, orderId]);
 
   // Bloquea scroll y tecla Escape mientras el overlay está visible.
+  // Si se cierra o desmonta tras completar la orden, libera `overflow` sin
+  // restaurar un `scrollY` viejo del formulario de pago y lleva el scroll arriba.
   useEffect(() => {
     if (!open) return undefined;
+    wasCompletedRef.current = false;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
 
@@ -248,8 +286,19 @@ export function OrderProcessingOverlay({
 
     window.addEventListener('keydown', onKeyDown, true);
     return () => {
-      document.body.style.overflow = prevOverflow;
+      const completed = wasCompletedRef.current;
+      wasCompletedRef.current = false;
+      document.body.style.overflow = completed ? '' : prevOverflow;
       window.removeEventListener('keydown', onKeyDown, true);
+      if (completed) {
+        if (
+          document.activeElement instanceof HTMLElement &&
+          document.activeElement !== document.body
+        ) {
+          document.activeElement.blur();
+        }
+        scrollPageToTop();
+      }
     };
   }, [open]);
 
@@ -277,6 +326,12 @@ export function OrderProcessingOverlay({
   const isInterrupted = open && isProcessingInterruptStatus(effectiveStatus);
   const isCompleted = open && isProcessingCompletedStatus(effectiveStatus);
   const isManual = order?.fulfillment === 'manual' && !order?.deliveredAccount;
+
+  useEffect(() => {
+    if (isCompleted) {
+      wasCompletedRef.current = true;
+    }
+  }, [isCompleted]);
 
   useEffect(() => {
     if (!isInterrupted || interruptedRef.current) return;

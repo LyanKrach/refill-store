@@ -32,6 +32,7 @@ import { useWallet } from '@/hooks/useAccount';
 import { PaymentStep } from '@/features/checkout/PaymentStep';
 import {
   OrderProcessingOverlay,
+  scrollPageToTop,
   useOrderProcessingHold,
 } from '@/features/checkout/OrderProcessingOverlay';
 import { ResultStep } from '@/features/checkout/ResultStep';
@@ -130,6 +131,18 @@ export function SteamPage() {
   const { holdStatus, finishWithHold, clearHold } = useOrderProcessingHold();
 
   const maxAttempts = config?.checkout.maxVerifyAttempts ?? 5;
+
+  // Garantiza que la vista arranque en el tope al pasar al paso de resultado.
+  useEffect(() => {
+    if (step !== 'result') return undefined;
+    if (
+      document.activeElement instanceof HTMLElement &&
+      document.activeElement !== document.body
+    ) {
+      document.activeElement.blur();
+    }
+    return scrollPageToTop();
+  }, [step]);
 
   // Precargar WhatsApp del perfil cuando exista.
   useEffect(() => {
