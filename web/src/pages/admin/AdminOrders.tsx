@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
-import { Download, Search, SlidersHorizontal } from 'lucide-react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Download, Plus, Search, SlidersHorizontal } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAdminOrders, useAdminOrderSearch, useAdminGames, useCompleteOrder } from '@/hooks/useAdmin';
+import { useAuth } from '@/providers/AuthProvider';
 import { useDebouncedValue, useDocumentTitle } from '@/hooks/useMisc';
 import { Card } from '@/components/ui/Card';
+import { ManualOrderModal } from '@/components/admin/ManualOrderModal';
 import { Button } from '@/components/ui/Button';
 import { Input, Select } from '@/components/ui/Field';
 import { EmptyState, OrderStatusBadge, Skeleton } from '@/components/ui/Feedback';
@@ -151,11 +153,14 @@ function OrderRow({ order }: { order: Order }) {
 
 export function AdminOrders() {
   useDocumentTitle('Panel · Órdenes');
+  const navigate = useNavigate();
+  const { isAdmin } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const initialQuery = searchParams.get('q') ?? '';
 
   const [term, setTerm] = useState(initialQuery);
   const [showFilters, setShowFilters] = useState(false);
+  const [manualCreateOpen, setManualCreateOpen] = useState(false);
   const debouncedTerm = useDebouncedValue(term, 400);
 
   useEffect(() => {
@@ -210,7 +215,16 @@ export function AdminOrders() {
           </p>
         </div>
 
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          {isAdmin && (
+            <Button
+              size="sm"
+              leftIcon={<Plus className="h-4 w-4" aria-hidden />}
+              onClick={() => setManualCreateOpen(true)}
+            >
+              Crear orden manual
+            </Button>
+          )}
           <Button
             variant="secondary"
             size="sm"
@@ -308,6 +322,12 @@ export function AdminOrders() {
           label="órdenes"
         />
       )}
+
+      <ManualOrderModal
+        open={manualCreateOpen}
+        onClose={() => setManualCreateOpen(false)}
+        onCreated={(orderId) => navigate(ROUTES.adminOrder(orderId))}
+      />
     </div>
   );
 }

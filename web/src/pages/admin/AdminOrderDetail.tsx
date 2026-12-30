@@ -12,6 +12,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  ShieldCheck,
   Undo2,
   User,
   XCircle,
@@ -34,6 +35,7 @@ import {
 import { useAuth } from '@/providers/AuthProvider';
 import { useCountdown, useDocumentTitle, useCopy } from '@/hooks/useMisc';
 import { Card, CardHeader } from '@/components/ui/Card';
+import { ManualApproveModal } from '@/components/admin/ManualApproveModal';
 import { DeliveredAccountCard } from '@/components/common/DeliveredAccountCard';
 import { Button } from '@/components/ui/Button';
 import { Textarea } from '@/components/ui/Field';
@@ -154,6 +156,7 @@ export function AdminOrderDetail() {
   const [refundOpen, setRefundOpen] = useState(false);
   const [refundToWallet, setRefundToWallet] = useState(true);
   const [completeOpen, setCompleteOpen] = useState(false);
+  const [manualApproveOpen, setManualApproveOpen] = useState(false);
   const [completeItemTarget, setCompleteItemTarget] = useState<{ itemId: string; label: string } | null>(null);
   const [completeItemNote, setCompleteItemNote] = useState('');
   // Las contraseñas de las cuentas se ocultan por defecto: quedan a la vista de
@@ -279,6 +282,13 @@ export function AdminOrderDetail() {
     order.fulfillment === 'auto' &&
     ['in_review', 'failed', 'paid', 'dispatching'].includes(order.status);
   const canComplete = ['in_review', 'awaiting_manual', 'failed', 'dispatching'].includes(order.status);
+  const canManualApprove = [
+    'awaiting_payment',
+    'payment_rejected',
+    'expired',
+    'cancelled',
+    'pending_payment',
+  ].includes(order.status as string);
   const alreadyRefunded = Boolean(
     order.refundedAt ||
       order.pricing.walletRefunded ||
@@ -480,6 +490,17 @@ export function AdminOrderDetail() {
               onClick={() => setCompleteOpen(true)}
             >
               Marcar completada
+            </Button>
+          )}
+
+          {canManualApprove && isAdmin && (
+            <Button
+              size="sm"
+              variant="success"
+              leftIcon={<ShieldCheck className="h-4 w-4" aria-hidden />}
+              onClick={() => setManualApproveOpen(true)}
+            >
+              Aprobar pago manual (Contingencia)
             </Button>
           )}
 
@@ -730,6 +751,14 @@ export function AdminOrderDetail() {
               <dt className="text-slate-400">Verificado</dt>
               <dd className="text-white">{formatDateTime(order.payment.verifiedAt)}</dd>
             </div>
+            {order.payment.verifiedBy === 'admin_manual' && (
+              <div className="flex justify-between gap-3">
+                <dt className="text-slate-400">Origen verificación</dt>
+                <dd className="text-right font-semibold text-amber-300">
+                  Admin manual (contingencia)
+                </dd>
+              </div>
+            )}
             <div className="flex justify-between gap-3">
               <dt className="text-slate-400">Intentos</dt>
               <dd className="tabular text-white">{order.payment.attempts}</dd>
@@ -1290,6 +1319,13 @@ export function AdminOrderDetail() {
         }
         confirmLabel="Confirmar entrega"
         loading={completeCartItem.isPending}
+      />
+
+      <ManualApproveModal
+        open={manualApproveOpen}
+        onClose={() => setManualApproveOpen(false)}
+        order={order}
+        onSuccess={() => void refetch()}
       />
     </div>
   );

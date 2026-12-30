@@ -668,6 +668,10 @@ export interface OrderPayment {
   /** Suma de `partials`, en bolívares. Denormalizado para no recalcularlo. */
   paidBs: number;
   verifiedAt: TimestampLike | null;
+  /** Origen de verificación (`pabilo`, `admin_manual`, `wallet`, etc.). */
+  verifiedBy?: string | null;
+  /** Identificador de cuenta en `bankLedger` (`accountKey`) donde ingresó el pago. */
+  bankAccountId?: string | null;
   attempts: number;
   /** Última referencia intentada ante el verificador (útil para conciliar timeouts). */
   lastAttemptedReference?: string | null;

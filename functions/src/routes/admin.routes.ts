@@ -50,6 +50,7 @@ import * as notificationsService from '../services/notifications';
 import * as pushNotifications from '../services/pushNotifications';
 import * as pabilo from '../services/pabilo';
 import * as adminPaymentVerifier from '../services/adminPaymentVerifier';
+import * as bankContingency from '../services/bankContingency';
 import * as centralOne from '../services/centralOne';
 import * as providersService from '../services/providers';
 import { checkOrderProviderStatus, orderDeliveryDoc } from '../services/dispatch';
@@ -4059,6 +4060,167 @@ adminRouter.get(
     );
     const data = await adminPaymentVerifier.listRecentDirectSales(query.limit);
     ok(res, data);
+  })
+);
+
+// ---------------------------------------------------------------------------
+// Contingencia Bancaria (Quema de referencias, rescate y órdenes manuales)
+// ---------------------------------------------------------------------------
+
+const burnReferenceSchema = z.object({
+  reference: z.string().trim().min(4).max(60),
+  amountBs: z.coerce.number().finite().positive().max(1_000_000_000),
+  bankAccountId: z.string().trim().max(120).optional().nullable(),
+  note: z.string().trim().max(500).optional().nullable(),
+  orderCode: z.string().trim().max(40).optional().nullable(),
+});
+
+const manualApproveOrderSchema = z.object({
+  reference: z.string().trim().min(4).max(60),
+  amountBs: z.coerce.number().finite().positive().max(1_000_000_000).optional().nullable(),
+  bankAccountId: z.string().trim().max(120).optional().nullable(),
+  dispatchMode: z.enum(['auto_dispatch', 'mark_completed_only']),
+  note: z.string().trim().max(500).optional().nullable(),
+});
+
+const manualCreateOrderSchema = z.object({
+  userQuery: z.string().trim().max(180).optional().nullable(),
+  customerName: z.string().trim().max(120).optional().nullable(),
+  customerPhone: z.string().trim().max(40).optional().nullable(),
+  gameId: z.string().trim().min(1).max(120),
+  productId: z.string().trim().min(1).max(160),
+  playerFields: z.record(z.string().max(300)).optional().default({}),
+  quantity: z.coerce.number().int().min(1).max(10).optional().default(1),
+  reference: z.string().trim().min(4).max(60),
+  amountBs: z.coerce.number().finite().positive().max(1_000_000_000),
+  bankAccountId: z.string().trim().max(120).optional().nullable(),
+  dispatchMode: z.enum(['auto_dispatch', 'mark_completed_only']),
+  note: z.string().trim().max(500).optional().nullable(),
+});
+
+adminRouter.post(
+  '/payments/burn-reference',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const body = parseBody(req, burnReferenceSchema);
+    const actor = currentUser(req);
+    const result = await bankContingency.burnPaymentReference(actor, {
+      reference: body.reference,
+      amountBs: body.amountBs,
+      bankAccountId: body.bankAccountId ?? null,
+      note: body.note ?? null,
+      orderCode: body.orderCode ?? null,
+    });
+
+    await audit.record({
+      action: audit.ACTIONS.PAYMENT_REF_BURNED,
+      actorUid: actor.uid,
+      actorEmail: actor.email,
+      targetType: 'paymentRefs',
+      targetId: result.reference,
+      summary: `Referencia ${result.reference} quemada manualmente (${result.amountBs.toFixed(2)} Bs${result.orderCode ? ` · ${result.orderCode}` : ''}).`,
+      data: {
+        reference: result.reference,
+        lockIds: result.lockIds,
+        amountBs: result.amountBs,
+        bankAccountId: result.bankAccountId,
+        orderCode: result.orderCode,
+        note: result.note,
+      },
+      ip: clientIp(req),
+    });
+
+    ok(res, result);
+  })
+);
+
+adminRouter.post(
+  '/orders/:id/manual-approve',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const { id } = parseParams(req, idParam);
+    const body = parseBody(req, manualApproveOrderSchema);
+    const actor = currentUser(req);
+    const result = await bankContingency.manualApproveOrder(actor, {
+      orderId: id,
+      reference: body.reference,
+      amountBs: body.amountBs ?? null,
+      bankAccountId: body.bankAccountId ?? null,
+      dispatchMode: body.dispatchMode,
+      note: body.note ?? null,
+    });
+
+    await audit.record({
+      action: audit.ACTIONS.ORDER_MANUAL_APPROVED,
+      actorUid: actor.uid,
+      actorEmail: actor.email,
+      targetType: 'order',
+      targetId: result.order.id,
+      summary: `Orden ${result.order.code} aprobada manualmente (contingencia, modo ${result.dispatchMode}, ref ${result.reference}, ${result.amountBs.toFixed(2)} Bs).`,
+      data: {
+        code: result.order.code,
+        reference: result.reference,
+        amountBs: result.amountBs,
+        bankAccountId: result.bankAccountId,
+        dispatchMode: result.dispatchMode,
+        bankLedgerRecorded: result.bankLedgerRecorded,
+        dispatched: result.dispatched,
+        note: body.note ?? null,
+      },
+      ip: clientIp(req),
+    });
+
+    ok(res, result);
+  })
+);
+
+adminRouter.post(
+  '/orders/manual-create',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const body = parseBody(req, manualCreateOrderSchema);
+    const actor = currentUser(req);
+    const result = await bankContingency.manualCreateOrder(actor, {
+      userQuery: body.userQuery ?? null,
+      customerName: body.customerName ?? null,
+      customerPhone: body.customerPhone ?? null,
+      gameId: body.gameId,
+      productId: body.productId,
+      playerFields: body.playerFields,
+      quantity: body.quantity,
+      reference: body.reference,
+      amountBs: body.amountBs,
+      bankAccountId: body.bankAccountId ?? null,
+      dispatchMode: body.dispatchMode,
+      note: body.note ?? null,
+    });
+
+    await audit.record({
+      action: audit.ACTIONS.ORDER_MANUAL_CREATED,
+      actorUid: actor.uid,
+      actorEmail: actor.email,
+      targetType: 'order',
+      targetId: result.order.id,
+      summary: `Orden manual ${result.order.code} creada (contingencia, modo ${result.dispatchMode}, ref ${result.reference}, ${result.amountBs.toFixed(2)} Bs).`,
+      data: {
+        code: result.order.code,
+        reference: result.reference,
+        amountBs: result.amountBs,
+        bankAccountId: result.bankAccountId,
+        dispatchMode: result.dispatchMode,
+        gameId: body.gameId,
+        productId: body.productId,
+        quantity: body.quantity,
+        customerMatched: result.customerMatched,
+        customerMatchedBy: result.customerMatchedBy,
+        bankLedgerRecorded: result.bankLedgerRecorded,
+        dispatched: result.dispatched,
+        note: body.note ?? null,
+      },
+      ip: clientIp(req),
+    });
+
+    ok(res, result);
   })
 );
 

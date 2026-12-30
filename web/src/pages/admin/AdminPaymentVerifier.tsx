@@ -24,11 +24,13 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Card, CardHeader } from '@/components/ui/Card';
+import { BurnReferenceCard } from '@/components/admin/BurnReferenceCard';
 import { FieldWrapper, Input, Textarea } from '@/components/ui/Field';
 import { ApiError } from '@/lib/api';
 import { ROUTES } from '@/lib/constants';
 import { formatBs, formatDateTime, formatUsd } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { useAuth } from '@/providers/AuthProvider';
 import { useConfig } from '@/providers/ConfigProvider';
 import {
   checkAdminPayment,
@@ -72,6 +74,7 @@ const METHOD_OPTIONS: Array<{
 ];
 
 export function AdminPaymentVerifier() {
+  const { isAdmin } = useAuth();
   const { config } = useConfig();
   const activeRate = Number(config?.rate ?? 0);
 
@@ -324,6 +327,9 @@ export function AdminPaymentVerifier() {
           </span>
         </div>
       </div>
+
+      {/* Tarjeta de contingencia bancaria: quema directa de referencias */}
+      {isAdmin && <BurnReferenceCard />}
 
       {/* Confirmación de orden registrada */}
       {registered && (

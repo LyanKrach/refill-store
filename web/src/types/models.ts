@@ -459,6 +459,8 @@ export interface OrderPayment {
   paidBs: number;
 
   verifiedAt: TimestampLike;
+  verifiedBy?: string | null;
+  bankAccountId?: string | null;
   attempts: number;
   timeoutPendingRef?: string | null;
   timeoutPendingAt?: TimestampLike | null;

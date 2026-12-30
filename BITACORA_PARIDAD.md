@@ -24,10 +24,13 @@ Fuente única de verdad de paridad entre **`refill-store`** (Backend + Web) y **
 | Push FCM (canal `refill_orders`, `keep.xml`, unregister POST seguro, telemetría `errorCodes`) | ✅ | ✅ | ✅ | ✅ | `f030530` (BE/Web) · `29b239b` (App `1.6.2+32` / `1.6.2+33`). |
 | Caja Bs (5 días / 24 h por defecto, detalle diario colapsable) | ✅ | ✅ | ✅ | ✅ | `fe4f133`, `7f21ecb` (BE/Web) · `190b794`, `b6e026a` (App `1.6.2+32` / `1.6.2+33`). |
 | CSP bloqueante, fix preload `emblem-512` y verificador móvil Web | N/A | ✅ | N/A | N/A | `7ecb0a2` (Web/Hosting). No aplica a cliente Flutter nativo. |
+| Contingencia bancaria Admin (quema de refs en `paymentRefs` + `bank_ref_*`, rescate de órdenes expiradas/canceladas/pendientes y creación manual de órdenes) | ✅ | ✅ | ⏳ Pendiente | — | Solo Backend + Admin Web por ahora (`POST /api/admin/payments/burn-reference`, `POST /api/admin/orders/:id/manual-approve`, `POST /api/admin/orders/manual-create`, tarjetas/modales en `Verificador`, `Órdenes` y `Detalle de orden`). |
 
 ---
 
 ## 2. Registro Cronológico Compacto (`1.6.2+32` → `HEAD`)
+
+- **2026-12-30 · `refill-store` · (este commit):** Módulo de contingencia bancaria Admin (`functions/` + `web/`): endpoints transaccionales `POST /api/admin/payments/burn-reference`, `POST /api/admin/orders/:id/manual-approve` y `POST /api/admin/orders/manual-create` (`paymentRefs/{cleanRef}` + `bank_ref_{cleanRef}`, `bankLedger`, métricas y `dispatchMode`), tarjeta en `Verificador`, botón/modal de rescate en `AdminOrderDetail` y botón/modal `+ Crear orden manual` en `AdminOrders`. Tests `435/435` OK, web build OK. `refill-app`: `⏳ Pendiente` (Admin Web).
 
 - **2026-12-30 · `refill-app` · `e9d4121` (tag `v1.6.3-b34`):** Bump `versionCode` `1.6.3+33` → **`1.6.3+34`** (`_appVersion = '1.6.3'`, build `33` ya registrado en Play Console por `1.6.2+33`). AAB firmado listo para subir (`74.61 MB`, `versionCode: 34`, `jarsigner` OK, `proguard.map` embebido).
 - **2026-12-30 · `refill-app` · `c3a8f4f` (tag `v1.6.3`):** Release `1.6.3+33` (`_appVersion = '1.6.3'`). Compilados APK (`77.01 MB`) y AAB (`74.61 MB`) para pruebas locales (código `33` ya ocupado en Play Console).

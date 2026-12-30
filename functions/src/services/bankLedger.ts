@@ -158,7 +158,7 @@ export function inflowDocId(accountKey: string, cleanRef: string): string {
   return `inflow_${accountKey}_${cleanRef}`;
 }
 
-function parseAccountKey(accountKeyRaw: string): ResolvedBankAccount {
+export function parseAccountKey(accountKeyRaw: string): ResolvedBankAccount {
   const cleaned = String(accountKeyRaw ?? '').trim();
   const parts = cleaned.split('-').filter(Boolean);
   if (parts.length < 3) {

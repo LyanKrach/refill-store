@@ -1536,3 +1536,123 @@ export function useRegisterAdminDirectSale() {
     },
   });
 }
+
+// ---------------------------------------------------------------------------
+// Contingencia Bancaria (quema de referencias, rescate y orden manual)
+// ---------------------------------------------------------------------------
+
+export type ManualDispatchMode = 'auto_dispatch' | 'mark_completed_only';
+
+export interface BurnPaymentReferenceInput {
+  reference: string;
+  amountBs: number;
+  bankAccountId?: string | null;
+  note?: string | null;
+  orderCode?: string | null;
+}
+
+export interface BurnPaymentReferenceResponse {
+  burned: true;
+  reference: string;
+  rawReference: string;
+  lockIds: string[];
+  amountBs: number;
+  bankAccountId: string;
+  bankLabel: string;
+  orderCode: string | null;
+  note: string | null;
+  source: string;
+  burnedBy: string;
+  burnedAt: unknown;
+}
+
+export interface ManualApproveOrderInput {
+  orderId: string;
+  reference: string;
+  amountBs?: number | null;
+  bankAccountId?: string | null;
+  dispatchMode: ManualDispatchMode;
+  note?: string | null;
+}
+
+export interface ManualApproveOrderResponse {
+  order: Order;
+  reference: string;
+  lockIds: string[];
+  amountBs: number;
+  bankAccountId: string;
+  bankLabel: string;
+  dispatchMode: ManualDispatchMode;
+  bankLedgerRecorded: boolean;
+  dispatched: boolean;
+}
+
+export interface ManualCreateOrderInput {
+  userQuery?: string | null;
+  customerName?: string | null;
+  customerPhone?: string | null;
+  gameId: string;
+  productId: string;
+  playerFields?: Record<string, string>;
+  quantity?: number;
+  reference: string;
+  amountBs: number;
+  bankAccountId?: string | null;
+  dispatchMode: ManualDispatchMode;
+  note?: string | null;
+}
+
+export interface ManualCreateOrderResponse {
+  order: Order;
+  reference: string;
+  lockIds: string[];
+  amountBs: number;
+  bankAccountId: string;
+  bankLabel: string;
+  dispatchMode: ManualDispatchMode;
+  bankLedgerRecorded: boolean;
+  dispatched: boolean;
+  customerMatched: boolean;
+  customerMatchedBy: 'uid' | 'email' | 'phone' | null;
+}
+
+export function useBurnPaymentReference() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: BurnPaymentReferenceInput) =>
+      api.post<BurnPaymentReferenceResponse>('/admin/payments/burn-reference', input),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.adminLogs('default') });
+    },
+  });
+}
+
+export function useManualApproveOrder() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ orderId, ...body }: ManualApproveOrderInput) =>
+      api.post<ManualApproveOrderResponse>(`/admin/orders/${orderId}/manual-approve`, body),
+    onSuccess: (data, variables) => {
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.adminOrder(variables.orderId) });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'orders'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'overview'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'bank-ledger'] });
+      if (data.order?.id && data.order.id !== variables.orderId) {
+        void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.adminOrder(data.order.id) });
+      }
+    },
+  });
+}
+
+export function useManualCreateOrder() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: ManualCreateOrderInput) =>
+      api.post<ManualCreateOrderResponse>('/admin/orders/manual-create', input),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'orders'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'overview'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'bank-ledger'] });
+    },
+  });
+}
