@@ -467,6 +467,16 @@ test('validación de orígenes permitidos (web + android:apk-key-hash) y etiquet
     const origins = passkeyExpectedOrigins();
     assert.ok(origins.includes('https://recargasrefillstore.com'));
     assert.ok(origins.includes('https://refill-e254f.web.app'));
+    // 3 certificados oficiales de com.refillstore.app (Play, upload, debug)
+    assert.ok(
+      origins.includes('android:apk-key-hash:TxMzd6mkssRfNKvHf5XR5n4a8QTSJdn2X-B2P8BufHw')
+    );
+    assert.ok(
+      origins.includes('android:apk-key-hash:5gagA2X8qAw4b9tFr1uIxHnEkEgO8nOyR-qAJ9Gn7vI')
+    );
+    assert.ok(
+      origins.includes('android:apk-key-hash:JVdSAUyVk5CmYmoZfwq_RNhmNf98TCEpW-XYQO12os4')
+    );
     assert.ok(
       origins.includes('android:apk-key-hash:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB')
     );

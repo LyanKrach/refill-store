@@ -293,10 +293,18 @@ const LOCAL_DEV_PASSKEY_ORIGINS = [
 
 /**
  * Orígenes Android permitidos (`android:apk-key-hash:<base64url(sha256)>`).
- * Configurables por env `PASSKEY_ANDROID_APK_KEY_HASHES` (separados por coma)
- * o directamente en `PASSKEY_EXPECTED_ORIGINS`.
+ * Incluye los 3 certificados oficiales de `com.refillstore.app` (Play Store
+ * producción, upload/release local y debug local) más cualquier valor extra en
+ * `PASSKEY_ANDROID_APK_KEY_HASHES` o `PASSKEY_EXPECTED_ORIGINS`.
  */
-const DEFAULT_ANDROID_APK_KEY_HASHES: string[] = [];
+const DEFAULT_ANDROID_APK_KEY_HASHES: string[] = [
+  // Play Store (producción): 4F:13:33:77:...:7C:7C
+  'TxMzd6mkssRfNKvHf5XR5n4a8QTSJdn2X-B2P8BufHw',
+  // Clave de carga (release local): E6:06:A0:03:...:EE:F2
+  '5gagA2X8qAw4b9tFr1uIxHnEkEgO8nOyR-qAJ9Gn7vI',
+  // Debug local: 25:57:52:01:...:A2:CE
+  'JVdSAUyVk5CmYmoZfwq_RNhmNf98TCEpW-XYQO12os4',
+];
 
 /** RP ID para WebAuthn/Passkeys (configurable por env para `localhost` en dev). */
 export function passkeyRpId(): string {

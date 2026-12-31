@@ -8,7 +8,9 @@
       "namespace": "android_app",
       "package_name": "com.refillstore.app",
       "sha256_cert_fingerprints": [
-        "REPLACE_WITH_PLAY_APP_SIGNING_SHA256"
+        "4F:13:33:77:A9:A4:B2:C4:5F:34:AB:C7:7F:95:D1:E6:7E:1A:F1:04:D2:25:D9:F6:5F:E0:76:3F:C0:6E:7C:7C",
+        "E6:06:A0:03:65:FC:A8:0C:38:6F:DB:45:AF:5B:88:C4:79:C4:90:48:0E:F2:73:B2:47:EA:80:27:D1:A7:EE:F2",
+        "25:57:52:01:4C:95:93:90:A6:62:6A:19:7F:0A:BF:44:D8:66:35:FF:7C:4C:21:29:5B:E5:D8:40:ED:76:A2:CE"
       ]
     }
   }
