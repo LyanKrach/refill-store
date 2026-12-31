@@ -1605,3 +1605,103 @@ test('listLinkableInflows excluye cmp_* con orders/wa_<ref> activo y mantiene cm
     (err) => err.status === 409 && /WA-888111/.test(err.message)
   );
 });
+
+test('manualCreateOrder preverifiedPabilo no vuelve a consultar Pabilo, guarda metadatos y bloquea pabilo_id_* + bank_ref_*', async () => {
+  seedBaseFixtures();
+  let pabiloCalled = 0;
+  const { deps, calls } = makeDeps({
+    listGamesFn: async () => [],
+    verifyPaymentFn: async () => {
+      pabiloCalled += 1;
+      throw new Error('NO debe volver a llamar a Pabilo');
+    },
+  });
+
+  const res = await bankContingency.manualCreateOrder(
+    ADMIN_ACTOR,
+    {
+      itemMode: 'custom',
+      customGameName: 'TikTok',
+      customProductName: '1400 Monedas',
+      saleAmountBs: 2000,
+      paidBs: 2000,
+      costUsd: 14,
+      ledgerMode: 'create_new',
+      reference: '85192234',
+      alternateReferences: ['001234567890'],
+      verifyWithPabilo: false,
+      preverifiedPabilo: {
+        pabiloPaymentId: '55443322',
+        bankReferenceId: '0012345678901',
+      },
+      initialStatus: 'completed',
+    },
+    deps
+  );
+
+  assert.equal(pabiloCalled, 0);
+  assert.equal(res.pabiloVerification.attempted, false);
+  assert.equal(res.pabiloVerification.verified, true);
+  assert.equal(res.pabiloVerification.pabiloPaymentId, '55443322');
+  assert.equal(res.pabiloVerification.bankReferenceId, '0012345678901');
+  assert.equal(res.order.payment.verifiedBy, 'pabilo_admin_manual');
+  assert.equal(res.order.payment.pabiloVerified, true);
+  assert.equal(res.order.payment.pabiloPaymentId, '55443322');
+  assert.equal(res.order.payment.bankReferenceId, '0012345678901');
+  assert.equal(calls.inflows.length, 1);
+
+  for (const lockId of [
+    '85192234',
+    'bank_ref_85192234',
+    '1234567890',
+    'bank_ref_1234567890',
+    'pabilo_id_55443322',
+    'bank_ref_12345678901',
+    '12345678901',
+  ]) {
+    assert.ok(store.get(`paymentRefs/${lockId}`), `Debe existir candado ${lockId}`);
+  }
+});
+
+test('burnPaymentReference con alternateReferences quema principal y alternas atómicamente y rechaza 409 en conflicto', async () => {
+  seedBaseFixtures();
+  store.set('paymentRefs/bank_ref_99001122', {
+    orderId: 'ord_taken',
+    orderCode: 'RF-TAKEN',
+    reference: '99001122',
+  });
+  const { deps } = makeDeps();
+
+  await assert.rejects(
+    () =>
+      bankContingency.burnPaymentReference(
+        ADMIN_ACTOR,
+        {
+          reference: '0123456789012',
+          alternateReferences: ['99001122'],
+          amountBs: 500,
+        },
+        deps
+      ),
+    (err) => err.status === 409
+  );
+  assert.equal(store.get('paymentRefs/123456789012'), undefined);
+
+  const burned = await bankContingency.burnPaymentReference(
+    ADMIN_ACTOR,
+    {
+      reference: '0123456789012',
+      alternateReferences: ['001234567890'],
+      amountBs: 500,
+      note: 'BDV 13 + cliente 12',
+    },
+    deps
+  );
+
+  assert.deepEqual(burned.alternateReferences, ['1234567890']);
+  for (const r of ['123456789012', '1234567890']) {
+    assert.ok(store.get(`paymentRefs/${r}`));
+    assert.ok(store.get(`paymentRefs/bank_ref_${r}`));
+  }
+  assert.equal(store.get('paymentRefs/1234567890').isAlternate, true);
+});

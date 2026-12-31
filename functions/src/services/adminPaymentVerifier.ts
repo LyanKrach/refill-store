@@ -73,12 +73,17 @@ export interface ReferenceConflict {
   existingOrderId: string | null;
   existingOrderCode: string | null;
   lockId?: string;
+  existingLedgerId?: string | null;
+  isOrphanLedger?: boolean;
+  ledgerAmountBs?: number | null;
+  ledgerAccountKey?: string | null;
 }
 
 export interface CheckDirectPaymentInput {
   reference: string;
   expectedAmountBs?: number | null;
   date?: string | null;
+  account?: 'bdv' | 'binance';
 }
 
 export interface CheckDirectPaymentResult {
@@ -86,10 +91,19 @@ export interface CheckDirectPaymentResult {
   found: boolean;
   alreadyUsed: boolean;
   isNew: boolean;
+  account?: 'bdv' | 'binance';
+  conflictSource?: 'paymentRefs' | 'orders' | 'bankLedger' | null;
   existingOrderId: string | null;
   existingOrderCode: string | null;
+  existingLedgerId?: string | null;
+  isOrphanLedger?: boolean;
+  ledgerAmountBs?: number | null;
+  ledgerAccountKey?: string | null;
+  pabiloPaymentId?: string | null;
+  bankReferenceId?: string | null;
   amountBs: number | null;
   amountUsd: number | null;
+  amountUsdt?: number | null;
   bank: string | null;
   date: string;
   reference: string;
@@ -333,6 +347,52 @@ function mapOrderToRecentItem(id: string, data: Partial<Order>): DirectSaleRecen
   };
 }
 
+function extractVerifierPabiloMeta(raw: Record<string, unknown> | null | undefined): {
+  pabiloPaymentId: string | null;
+  bankReferenceId: string | null;
+} {
+  if (!raw || typeof raw !== 'object') {
+    return { pabiloPaymentId: null, bankReferenceId: null };
+  }
+  const data = (raw.data && typeof raw.data === 'object' ? raw.data : raw) as Record<
+    string,
+    unknown
+  >;
+  const nested = (
+    data.user_bank_payment && typeof data.user_bank_payment === 'object'
+      ? data.user_bank_payment
+      : data.userBankPayment && typeof data.userBankPayment === 'object'
+        ? data.userBankPayment
+        : null
+  ) as Record<string, unknown> | null;
+
+  const rawMovementId = nested
+    ? (nested.id ?? nested.payment_id ?? nested.movement_id)
+    : (data.id ??
+      data.pabilo_id ??
+      data.user_bank_payment_id ??
+      data.payment_id ??
+      data.movement_id);
+  const pabiloPaymentId =
+    typeof rawMovementId === 'number' && Number.isFinite(rawMovementId)
+      ? String(rawMovementId)
+      : typeof rawMovementId === 'string' && rawMovementId.trim().length > 0
+        ? rawMovementId.trim().replace(/[^\w.-]/g, '_')
+        : null;
+
+  const rawBankRef =
+    nested?.bank_reference_id ??
+    nested?.bankReferenceId ??
+    data.bank_reference_id ??
+    data.bankReferenceId;
+  const bankReferenceId =
+    typeof rawBankRef === 'string' || typeof rawBankRef === 'number'
+      ? String(rawBankRef).trim() || null
+      : null;
+
+  return { pabiloPaymentId, bankReferenceId };
+}
+
 /** Busca si una referencia ya fue consumida en `paymentRefs`, `orders` o `bankLedger`. */
 export async function findReferenceConflict(
   rawReference: string,
@@ -340,22 +400,78 @@ export async function findReferenceConflict(
     paymentRefsCol?: ReturnType<typeof paymentRefs>;
     ordersCol?: ReturnType<typeof orders>;
     bankLedgerCol?: FirebaseFirestore.CollectionReference;
+    allowLetters?: boolean;
   }
 ): Promise<ReferenceConflict | null> {
-  const variants = buildNumericReferenceVariants(rawReference);
+  const allowLetters = deps?.allowLetters === true;
+  const variants = allowLetters
+    ? buildReferenceLookupVariants(rawReference, true)
+    : buildNumericReferenceVariants(rawReference);
   if (variants.length === 0) return null;
 
   const pRefs = deps?.paymentRefsCol ?? paymentRefs();
   const oCol = deps?.ordersCol ?? orders();
   const lCol = deps?.bankLedgerCol ?? db.collection('bankLedger');
 
+  const safeVariants = variants.slice(0, 10);
   const [lockSnaps, byReferencia, byPaymentRef, ledgerSnap] = await Promise.all([
-    Promise.all(variants.map((v) => pRefs.doc(v).get())),
-    oCol.where('referencia', 'in', variants).limit(5).get(),
-    oCol.where('payment.reference', 'in', variants).limit(5).get(),
-    lCol.where('reference', 'in', variants).limit(5).get(),
+    Promise.all(safeVariants.map((v) => pRefs.doc(v).get())),
+    oCol.where('referencia', 'in', safeVariants).limit(5).get(),
+    oCol.where('payment.reference', 'in', safeVariants).limit(5).get(),
+    lCol.where('reference', 'in', safeVariants).limit(5).get(),
   ]);
 
+  // 1) Priorizar órdenes reales activas (no canceladas/expiradas ni cmp_*)
+  for (const doc of [...byReferencia.docs, ...byPaymentRef.docs]) {
+    if (doc.id.startsWith('cmp_')) continue;
+    const d = (doc.data() ?? {}) as Partial<Order>;
+    if (d.status && ['cancelled', 'expired'].includes(d.status)) continue;
+    return {
+      source: 'orders',
+      existingOrderId: doc.id,
+      existingOrderCode: d.code ?? doc.id,
+      isOrphanLedger: false,
+    };
+  }
+
+  // 2) Comprobar si hay un ingreso huérfano en `bankLedger` (ej. `cmp_*` sin orden real)
+  if (!ledgerSnap.empty) {
+    const ledgerDoc = ledgerSnap.docs[0];
+    const d = (ledgerDoc.data() ?? {}) as {
+      type?: string;
+      orderId?: string | null;
+      orderCode?: string | null;
+      amountBs?: number | null;
+      accountKey?: string | null;
+    };
+    const isOrphan =
+      d.type === 'inflow' &&
+      bankLedgerService.isLedgerEntryLinkable({
+        type: d.type,
+        orderId: d.orderId ?? null,
+        orderCode: d.orderCode ?? null,
+      });
+    if (isOrphan) {
+      return {
+        source: 'bankLedger',
+        existingLedgerId: ledgerDoc.id,
+        existingOrderId: d.orderId ?? null,
+        existingOrderCode: d.orderCode ?? null,
+        isOrphanLedger: true,
+        ledgerAmountBs: typeof d.amountBs === 'number' ? d.amountBs : null,
+        ledgerAccountKey: d.accountKey ?? null,
+      };
+    }
+    return {
+      source: 'bankLedger',
+      existingLedgerId: ledgerDoc.id,
+      existingOrderId: d.orderId ?? null,
+      existingOrderCode: d.orderCode ?? null,
+      isOrphanLedger: false,
+    };
+  }
+
+  // 3) Candado en `paymentRefs`
   for (const snap of lockSnaps) {
     if (!snap.exists) continue;
     const d = (snap.data() ?? {}) as { orderId?: string | null; orderCode?: string | null };
@@ -364,25 +480,7 @@ export async function findReferenceConflict(
       existingOrderId: d.orderId ?? null,
       existingOrderCode: d.orderCode ?? null,
       lockId: snap.id,
-    };
-  }
-
-  for (const doc of [...byReferencia.docs, ...byPaymentRef.docs]) {
-    const d = (doc.data() ?? {}) as Partial<Order>;
-    if (d.status && ['cancelled', 'expired'].includes(d.status)) continue;
-    return {
-      source: 'orders',
-      existingOrderId: doc.id,
-      existingOrderCode: d.code ?? doc.id,
-    };
-  }
-
-  if (!ledgerSnap.empty) {
-    const d = (ledgerSnap.docs[0].data() ?? {}) as { orderId?: string | null; orderCode?: string | null };
-    return {
-      source: 'bankLedger',
-      existingOrderId: d.orderId ?? null,
-      existingOrderCode: d.orderCode ?? null,
+      isOrphanLedger: false,
     };
   }
 
@@ -510,9 +608,17 @@ export async function checkDirectPayment(
     findConflictFn?: (ref: string) => Promise<ReferenceConflict | null>;
   }
 ): Promise<CheckDirectPaymentResult> {
-  const reference = normalizeReferenceDigits(input.reference);
+  const account: 'bdv' | 'binance' = input.account === 'binance' ? 'binance' : 'bdv';
+  const allowLetters = account === 'binance';
+  const reference = allowLetters
+    ? String(input.reference ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '')
+    : normalizeReferenceDigits(input.reference);
   if (reference.length < 4) {
-    throw invalidArgument('La referencia bancaria debe tener al menos 4 dígitos.');
+    throw invalidArgument(
+      allowLetters
+        ? 'La referencia de Binance debe tener al menos 4 caracteres.'
+        : 'La referencia bancaria debe tener al menos 4 dígitos.'
+    );
   }
 
   const config = await (deps?.getConfigFn ?? getConfig)();
@@ -522,7 +628,9 @@ export async function checkDirectPayment(
   }
 
   const dateFallback = String(input.date || '').trim() || statsService.dayKey();
-  const findConflict = deps?.findConflictFn ?? ((ref: string) => findReferenceConflict(ref));
+  const findConflict =
+    deps?.findConflictFn ??
+    ((ref: string) => findReferenceConflict(ref, { allowLetters }));
   const conflict = await findConflict(reference);
 
   if (conflict) {
@@ -532,15 +640,29 @@ export async function checkDirectPayment(
       found: true,
       alreadyUsed: true,
       isNew: false,
+      account,
+      conflictSource: conflict.source,
       existingOrderId: conflict.existingOrderId,
       existingOrderCode: conflict.existingOrderCode,
-      amountBs: null,
-      amountUsd: null,
-      bank: config.bank?.name ?? 'Banco de Venezuela',
+      existingLedgerId: conflict.existingLedgerId ?? null,
+      isOrphanLedger: conflict.isOrphanLedger === true,
+      ledgerAmountBs: conflict.ledgerAmountBs ?? null,
+      ledgerAccountKey: conflict.ledgerAccountKey ?? null,
+      pabiloPaymentId: null,
+      bankReferenceId: null,
+      amountBs: conflict.ledgerAmountBs ?? null,
+      amountUsd:
+        conflict.ledgerAmountBs != null
+          ? round(conflict.ledgerAmountBs / exchangeRate, 2)
+          : null,
+      amountUsdt: null,
+      bank: account === 'binance' ? 'Binance Pay' : (config.bank?.name ?? 'Banco de Venezuela'),
       date: dateFallback,
       reference,
       exchangeRate: round(exchangeRate, 4),
-      message: `Esa referencia ya fue utilizada en ${codeLabel}.`,
+      message: conflict.isOrphanLedger
+        ? `Hay un ingreso huérfano en Caja Bs (${conflict.existingOrderId || conflict.existingLedgerId}) sin orden final para esta referencia.`
+        : `Esa referencia ya fue utilizada en ${codeLabel}.`,
     };
   }
 
@@ -555,14 +677,27 @@ export async function checkDirectPayment(
   const result = await verifyFn({
     bankReference: reference,
     amount: expectedAmount,
-    account: 'bdv',
+    account,
   });
 
-  const amountBs =
+  const meta = extractVerifierPabiloMeta(result.raw);
+  const reported =
     typeof result.reportedAmount === 'number' && result.reportedAmount > 0
       ? round(result.reportedAmount, 2)
       : null;
-  const amountUsd = amountBs !== null ? round(amountBs / exchangeRate, 2) : null;
+  const amountBs =
+    reported !== null
+      ? account === 'binance'
+        ? round(reported * exchangeRate, 2)
+        : reported
+      : null;
+  const amountUsd =
+    reported !== null
+      ? account === 'binance'
+        ? reported
+        : round(reported / exchangeRate, 2)
+      : null;
+  const amountUsdt = account === 'binance' ? reported : null;
   const alreadyUsed = result.found && !result.isNew;
 
   return {
@@ -570,11 +705,20 @@ export async function checkDirectPayment(
     found: result.found,
     alreadyUsed,
     isNew: result.isNew,
+    account,
+    conflictSource: null,
     existingOrderId: null,
     existingOrderCode: null,
+    existingLedgerId: null,
+    isOrphanLedger: false,
+    ledgerAmountBs: null,
+    ledgerAccountKey: null,
+    pabiloPaymentId: meta.pabiloPaymentId,
+    bankReferenceId: meta.bankReferenceId,
     amountBs,
     amountUsd,
-    bank: config.bank?.name ?? 'Banco de Venezuela',
+    amountUsdt,
+    bank: account === 'binance' ? 'Binance Pay' : (config.bank?.name ?? 'Banco de Venezuela'),
     date: result.reportedDate ?? dateFallback,
     reference,
     exchangeRate: round(exchangeRate, 4),

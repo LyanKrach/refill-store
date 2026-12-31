@@ -119,6 +119,7 @@ export interface ContingencyDeps {
 
 export interface BurnReferenceInput {
   reference: string;
+  alternateReferences?: string[] | null;
   amountBs: number;
   bankAccountId?: string | null;
   note?: string | null;
@@ -128,6 +129,7 @@ export interface BurnReferenceInput {
 export interface BurnReferenceResult {
   burned: true;
   reference: string;
+  alternateReferences: string[];
   rawReference: string;
   lockIds: string[];
   amountBs: number;
@@ -190,6 +192,10 @@ export interface ManualCreateOrderInput {
   alternateReferences?: string[] | null;
   bankAccountId?: string | null;
   verifyWithPabilo?: boolean;
+  preverifiedPabilo?: {
+    pabiloPaymentId?: string | null;
+    bankReferenceId?: string | null;
+  } | null;
   initialStatus?: ManualInitialStatus | null;
   dispatchMode?: ManualDispatchMode;
   note?: string | null;
@@ -706,10 +712,16 @@ export async function burnPaymentReference(
     throw invalidArgument('El monto en Bs debe ser mayor a 0.');
   }
 
-  const { rawReference, cleanRef, lookupIds, writeIds } = normalizeContingencyReference(
+  const refSet = normalizeContingencyReferenceSet(
     input.reference,
-    config
+    Array.isArray(input.alternateReferences) ? input.alternateReferences : [],
+    config,
+    false
   );
+  if (!refSet.primaryCleanRef) {
+    throw invalidArgument('La referencia bancaria es obligatoria.');
+  }
+  const writeIds = [...refSet.writeIdMeta.keys()];
   const { resolved: bankAccount } = resolveContingencyBankAccount(
     input.bankAccountId,
     null,
@@ -723,25 +735,27 @@ export async function burnPaymentReference(
   const ts = (deps?.nowFn ?? now)();
   const pRefs = database.collection('paymentRefs');
 
-  // Falla en 409 si alguna variante ya fue registrada en una orden activa o en Caja Bs.
-  const lookupVariants = buildReferenceLookupVariants(rawReference, false);
-  await checkExternalOrderAndLedgerConflict(database, lookupVariants, null);
+  // Falla en 409 si alguna variante (principal o alternas) ya fue registrada en una orden activa o en Caja Bs.
+  await checkExternalOrderAndLedgerConflict(database, refSet.allLookupVariants, null);
 
   await database.runTransaction(async (tx) => {
-    const snaps = await Promise.all(lookupIds.map((id) => tx.get(pRefs.doc(id))));
+    const snaps = await Promise.all(refSet.lookupIds.map((id) => tx.get(pRefs.doc(id))));
     for (const snap of snaps) {
       if (!snap.exists) continue;
       throw buildLockConflictError(snap.id, snap.data() as Record<string, unknown> | undefined);
     }
 
-    for (const lockId of writeIds) {
+    for (const [lockId, meta] of refSet.writeIdMeta.entries()) {
       const isCanonical = lockId.startsWith('bank_ref_');
       tx.create(pRefs.doc(lockId), {
         orderId: CONTINGENCY_FALLBACK_ORDER_ID,
         orderCode: normalizedOrderCode,
         uid: actor.uid,
-        reference: cleanRef,
-        rawReference,
+        reference: meta.cleanRef,
+        rawReference: meta.rawReference,
+        ...(meta.isAlternate
+          ? { primaryReference: refSet.primaryCleanRef, isAlternate: true }
+          : {}),
         source: CONTINGENCY_SOURCE,
         kind: isCanonical ? 'pabilo_canonical' : CONTINGENCY_SOURCE,
         burnedBy: actor.uid,
@@ -757,8 +771,9 @@ export async function burnPaymentReference(
 
   return {
     burned: true,
-    reference: cleanRef,
-    rawReference,
+    reference: refSet.primaryCleanRef,
+    alternateReferences: refSet.alternateCleanRefs,
+    rawReference: refSet.primaryRawRef,
     lockIds: writeIds,
     amountBs,
     bankAccountId: bankAccount.accountKey,
@@ -1331,6 +1346,16 @@ export async function manualCreateOrder(
   if (verifyWithPabilo && ledgerMode !== 'create_new') {
     throw invalidArgument(
       'La verificación en Pabilo solo está permitida al crear un ingreso nuevo en Caja Bs.'
+    );
+  }
+  const hasPreverifiedInput = Boolean(
+    input.preverifiedPabilo &&
+      (String(input.preverifiedPabilo.pabiloPaymentId ?? '').trim() ||
+        String(input.preverifiedPabilo.bankReferenceId ?? '').trim())
+  );
+  if (hasPreverifiedInput && ledgerMode === 'link_existing') {
+    throw invalidArgument(
+      'No puedes combinar preverifiedPabilo con un ingreso existente de Caja Bs.'
     );
   }
   const effectiveDispatchMode: ManualDispatchMode =
@@ -1911,6 +1936,37 @@ export async function manualCreateOrder(
     pabiloRawResponse = pabiloResult.raw ?? { source: 'pabilo_admin_manual' };
     pabiloBankRefClean = pabiloMeta.bankReferenceClean;
     pabiloExtraLockIds = pabiloMeta.lockIds;
+  } else if (hasPreverifiedInput && input.preverifiedPabilo) {
+    // Pago ya verificado previamente en Verificador (no vuelve a llamar a Pabilo
+    // para evitar `409 is_new: false`), pero conserva metadatos y candados canónicos.
+    const preIdRaw = String(input.preverifiedPabilo.pabiloPaymentId ?? '').trim();
+    const preId = preIdRaw ? preIdRaw.replace(/[^\w.-]/g, '_') : null;
+    const preBankRef = String(input.preverifiedPabilo.bankReferenceId ?? '').trim() || null;
+    const preBankRefClean = preBankRef
+      ? normalizeReference(preBankRef, allowLetters) || null
+      : null;
+
+    const preLocks = new Set<string>();
+    if (preId) preLocks.add(`pabilo_id_${preId}`);
+    if (preBankRefClean) {
+      preLocks.add(`bank_ref_${preBankRefClean}`);
+      preLocks.add(preBankRefClean);
+    }
+
+    pabiloVerification = {
+      attempted: false,
+      verified: true,
+      pabiloPaymentId: preId,
+      bankReferenceId: preBankRef,
+    };
+    pabiloRawResponse = {
+      source: 'pabilo_admin_manual',
+      preverified: true,
+      pabiloPaymentId: preId,
+      bankReferenceId: preBankRef,
+    };
+    pabiloBankRefClean = preBankRefClean;
+    pabiloExtraLockIds = [...preLocks];
   }
 
   const effectiveAlternateRefs = [

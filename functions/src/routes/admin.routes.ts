@@ -3960,6 +3960,7 @@ const checkPaymentSchema = z.object({
   reference: z.string().trim().min(4).max(60),
   expectedAmountBs: z.number().positive().optional().nullable(),
   date: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+  account: z.enum(['bdv', 'binance']).optional().default('bdv'),
 });
 
 const lookupCustomerQuerySchema = z.object({
@@ -3991,6 +3992,7 @@ adminRouter.post(
       reference: body.reference,
       expectedAmountBs: body.expectedAmountBs ?? null,
       date: body.date ?? null,
+      account: body.account,
     });
     ok(res, result);
   })
@@ -4086,6 +4088,7 @@ adminRouter.get(
 
 const burnReferenceSchema = z.object({
   reference: z.string().trim().min(4).max(60),
+  alternateReferences: z.array(z.string().trim().max(60)).max(10).optional().default([]),
   amountBs: z.coerce.number().finite().positive().max(1_000_000_000),
   bankAccountId: z.string().trim().max(120).optional().nullable(),
   note: z.string().trim().max(500).optional().nullable(),
@@ -4135,6 +4138,13 @@ const manualCreateOrderSchema = z.object({
   alternateReferences: z.array(z.string().trim().max(60)).max(10).optional().default([]),
   bankAccountId: z.string().trim().max(120).optional().nullable(),
   verifyWithPabilo: z.boolean().optional().default(false),
+  preverifiedPabilo: z
+    .object({
+      pabiloPaymentId: z.string().trim().max(120).optional().nullable(),
+      bankReferenceId: z.string().trim().max(80).optional().nullable(),
+    })
+    .optional()
+    .nullable(),
   initialStatus: z.enum(['completed', 'awaiting_manual']).optional().nullable(),
   dispatchMode: z
     .enum(['auto_dispatch', 'mark_completed_only'])
@@ -4151,6 +4161,7 @@ adminRouter.post(
     const actor = currentUser(req);
     const result = await bankContingency.burnPaymentReference(actor, {
       reference: body.reference,
+      alternateReferences: body.alternateReferences,
       amountBs: body.amountBs,
       bankAccountId: body.bankAccountId ?? null,
       note: body.note ?? null,
@@ -4163,9 +4174,10 @@ adminRouter.post(
       actorEmail: actor.email,
       targetType: 'paymentRefs',
       targetId: result.reference,
-      summary: `Referencia ${result.reference} quemada manualmente (${result.amountBs.toFixed(2)} Bs${result.orderCode ? ` · ${result.orderCode}` : ''}).`,
+      summary: `Referencia ${result.reference} quemada manualmente (${result.amountBs.toFixed(2)} Bs${result.alternateReferences.length ? `, +${result.alternateReferences.length} alternas` : ''}${result.orderCode ? ` · ${result.orderCode}` : ''}).`,
       data: {
         reference: result.reference,
+        alternateReferences: result.alternateReferences,
         lockIds: result.lockIds,
         amountBs: result.amountBs,
         bankAccountId: result.bankAccountId,
@@ -4254,6 +4266,7 @@ adminRouter.post(
       alternateReferences: body.alternateReferences,
       bankAccountId: body.bankAccountId ?? null,
       verifyWithPabilo: body.verifyWithPabilo,
+      preverifiedPabilo: body.preverifiedPabilo ?? null,
       initialStatus: body.initialStatus ?? null,
       dispatchMode: body.dispatchMode,
       note: body.note ?? null,

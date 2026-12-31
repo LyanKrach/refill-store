@@ -1400,10 +1400,19 @@ export interface CheckAdminPaymentResponse {
   found: boolean;
   alreadyUsed: boolean;
   isNew: boolean;
+  account?: 'bdv' | 'binance';
+  conflictSource?: 'paymentRefs' | 'orders' | 'bankLedger' | null;
   existingOrderId: string | null;
   existingOrderCode: string | null;
+  existingLedgerId?: string | null;
+  isOrphanLedger?: boolean;
+  ledgerAmountBs?: number | null;
+  ledgerAccountKey?: string | null;
+  pabiloPaymentId?: string | null;
+  bankReferenceId?: string | null;
   amountBs: number | null;
   amountUsd: number | null;
+  amountUsdt?: number | null;
   bank: string | null;
   date: string;
   reference: string;
@@ -1510,6 +1519,7 @@ export function checkAdminPayment(input: {
   reference: string;
   expectedAmountBs?: number | null;
   date?: string | null;
+  account?: 'bdv' | 'binance';
 }) {
   return api.post<CheckAdminPaymentResponse>('/admin/payment-verifier/check', input);
 }
@@ -1590,6 +1600,7 @@ export function useLinkableBankLedger(query: string, enabled: boolean) {
 
 export interface BurnPaymentReferenceInput {
   reference: string;
+  alternateReferences?: string[];
   amountBs: number;
   bankAccountId?: string | null;
   note?: string | null;
@@ -1599,6 +1610,7 @@ export interface BurnPaymentReferenceInput {
 export interface BurnPaymentReferenceResponse {
   burned: true;
   reference: string;
+  alternateReferences?: string[];
   rawReference: string;
   lockIds: string[];
   amountBs: number;
@@ -1661,6 +1673,10 @@ export interface ManualCreateOrderInput {
   alternateReferences?: string[];
   bankAccountId?: string | null;
   verifyWithPabilo?: boolean;
+  preverifiedPabilo?: {
+    pabiloPaymentId?: string | null;
+    bankReferenceId?: string | null;
+  } | null;
   initialStatus?: ManualInitialStatus | null;
   dispatchMode?: ManualDispatchMode;
   note?: string | null;

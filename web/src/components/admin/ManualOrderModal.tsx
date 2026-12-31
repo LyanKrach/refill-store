@@ -96,13 +96,41 @@ const SOURCE_OPTIONS: Array<{ value: ManualOrderSource; label: string }> = [
 
 type DeliveryChoice = 'completed' | 'awaiting_manual' | 'auto_dispatch';
 
+export interface ManualOrderPrefill {
+  key: number;
+  itemMode?: ManualItemMode;
+  source?: ManualOrderSource;
+  ledgerMode?: ManualLedgerMode;
+  offLedgerMethod?: OffLedgerMethodOption;
+  existingLedgerId?: string | null;
+  existingLedgerItem?: LinkableBankLedgerItem | null;
+  reference?: string;
+  alternateReferences?: string[];
+  paidBs?: string;
+  saleAmountBs?: string;
+  priceUsd?: string;
+  bankAccountId?: string;
+  verifyWithPabilo?: boolean;
+  preverifiedPabilo?: {
+    pabiloPaymentId?: string | null;
+    bankReferenceId?: string | null;
+  } | null;
+  note?: string;
+}
+
 interface ManualOrderModalProps {
   open: boolean;
   onClose: () => void;
   onCreated?: (orderId: string, orderCode: string) => void;
+  initialPrefill?: ManualOrderPrefill | null;
 }
 
-export function ManualOrderModal({ open, onClose, onCreated }: ManualOrderModalProps) {
+export function ManualOrderModal({
+  open,
+  onClose,
+  onCreated,
+  initialPrefill,
+}: ManualOrderModalProps) {
   const { config } = useConfig();
   const activeRate = Number(config?.rate ?? 0);
 
@@ -132,6 +160,7 @@ export function ManualOrderModal({ open, onClose, onCreated }: ManualOrderModalP
   const [targetPayload, setTargetPayload] = useState('');
   const [priceUsdInput, setPriceUsdInput] = useState('');
   const [costUsdInput, setCostUsdInput] = useState('');
+  const [costCurrency, setCostCurrency] = useState<'USD' | 'BS'>('USD');
 
   // Pago, montos y Caja Bs
   const [source, setSource] = useState<ManualOrderSource>('whatsapp');
@@ -150,6 +179,10 @@ export function ManualOrderModal({ open, onClose, onCreated }: ManualOrderModalP
   const [reference, setReference] = useState('');
   const [alternateRefsInput, setAlternateRefsInput] = useState('');
   const [verifyWithPabilo, setVerifyWithPabilo] = useState(true);
+  const [preverifiedPabilo, setPreverifiedPabilo] = useState<{
+    pabiloPaymentId?: string | null;
+    bankReferenceId?: string | null;
+  } | null>(null);
   const [deliveryChoice, setDeliveryChoice] = useState<DeliveryChoice>('completed');
   const [note, setNote] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -199,11 +232,56 @@ export function ManualOrderModal({ open, onClose, onCreated }: ManualOrderModalP
       : saleAmountBs > 0 && activeRate > 0
         ? Math.round((saleAmountBs / activeRate) * 10000) / 10000
         : 0;
-  const customCostUsd = parseDecimal(costUsdInput);
+  const rawCostValue = parseDecimal(costUsdInput);
+  const customCostUsd =
+    costCurrency === 'BS'
+      ? activeRate > 0
+        ? Math.round((rawCostValue / activeRate) * 10000) / 10000
+        : 0
+      : rawCostValue;
   const estSaleUsd = itemMode === 'custom' ? customPriceUsd : catalogUsd;
   const estCostUsd = itemMode === 'custom' ? customCostUsd : catalogCostUsd;
   const estProfitUsd = Math.round((estSaleUsd - estCostUsd) * 10000) / 10000;
   const estMarginPct = estSaleUsd > 0 ? Math.round((estProfitUsd / estSaleUsd) * 1000) / 10 : 0;
+
+  useEffect(() => {
+    if (!open || !initialPrefill) return;
+    setCreatedResult(null);
+    setErrorMsg(null);
+    if (initialPrefill.itemMode) setItemMode(initialPrefill.itemMode);
+    if (initialPrefill.source) setSource(initialPrefill.source);
+    if (initialPrefill.ledgerMode) setLedgerMode(initialPrefill.ledgerMode);
+    if (initialPrefill.offLedgerMethod) setOffLedgerMethod(initialPrefill.offLedgerMethod);
+    if (initialPrefill.reference !== undefined) setReference(initialPrefill.reference);
+    if (initialPrefill.alternateReferences !== undefined) {
+      setAlternateRefsInput(initialPrefill.alternateReferences.join(', '));
+    }
+    if (initialPrefill.saleAmountBs !== undefined) setSaleAmountBsInput(initialPrefill.saleAmountBs);
+    if (initialPrefill.paidBs !== undefined) {
+      setPaidBsInput(initialPrefill.paidBs);
+      setPaidBsTouched(true);
+    }
+    if (initialPrefill.priceUsd !== undefined) setPriceUsdInput(initialPrefill.priceUsd);
+    if (initialPrefill.bankAccountId) setBankAccountId(initialPrefill.bankAccountId);
+    if (initialPrefill.note !== undefined) setNote(initialPrefill.note);
+    if (initialPrefill.existingLedgerItem) {
+      setSelectedLedger(initialPrefill.existingLedgerItem);
+    } else if (initialPrefill.existingLedgerId && initialPrefill.reference) {
+      setLedgerSearch(initialPrefill.reference);
+      setSelectedLedger(null);
+    } else {
+      setSelectedLedger(null);
+    }
+    if (initialPrefill.preverifiedPabilo) {
+      setPreverifiedPabilo(initialPrefill.preverifiedPabilo);
+      setVerifyWithPabilo(false);
+    } else {
+      setPreverifiedPabilo(null);
+      if (initialPrefill.verifyWithPabilo !== undefined) {
+        setVerifyWithPabilo(initialPrefill.verifyWithPabilo);
+      }
+    }
+  }, [open, initialPrefill?.key]);
 
   useEffect(() => {
     if (!open) return;
@@ -308,6 +386,7 @@ export function ManualOrderModal({ open, onClose, onCreated }: ManualOrderModalP
     setTargetPayload('');
     setPriceUsdInput('');
     setCostUsdInput('');
+    setCostCurrency('USD');
     setSource('whatsapp');
     setLedgerMode('create_new');
     setOffLedgerMethod('binance_pay');
@@ -320,6 +399,7 @@ export function ManualOrderModal({ open, onClose, onCreated }: ManualOrderModalP
     setReference('');
     setAlternateRefsInput('');
     setVerifyWithPabilo(true);
+    setPreverifiedPabilo(null);
     setDeliveryChoice('completed');
     setNote('');
     setErrorMsg(null);
@@ -475,7 +555,13 @@ export function ManualOrderModal({ open, onClose, onCreated }: ManualOrderModalP
         reference: cleanedRef || null,
         alternateReferences,
         bankAccountId: ledgerMode === 'none' ? null : bankAccountId || null,
-        verifyWithPabilo: ledgerMode === 'create_new' && verifyWithPabilo,
+        verifyWithPabilo: !preverifiedPabilo && ledgerMode === 'create_new' && verifyWithPabilo,
+        preverifiedPabilo:
+          preverifiedPabilo &&
+          (ledgerMode === 'create_new' ||
+            (ledgerMode === 'none' && offMeta.method === 'binance_pay'))
+            ? preverifiedPabilo
+            : null,
         initialStatus,
         dispatchMode,
         note: note.trim() || null,
@@ -872,13 +958,57 @@ export function ManualOrderModal({ open, onClose, onCreated }: ManualOrderModalP
                   hint={activeRate > 0 ? `Tasa ref: ${activeRate.toFixed(2)} Bs/$` : undefined}
                 />
                 <Input
-                  label="Costo real USD"
+                  label={
+                    <span className="flex w-full items-center justify-between gap-2">
+                      <span>Costo real ({costCurrency})</span>
+                      <span className="inline-flex rounded-md border border-base-600 bg-base-900 p-0.5 text-[10px] font-bold">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (costCurrency === 'USD') return;
+                            const num = parseDecimal(costUsdInput);
+                            setCostUsdInput(num > 0 && activeRate > 0 ? (num / activeRate).toFixed(2) : '');
+                            setCostCurrency('USD');
+                          }}
+                          className={cn(
+                            'rounded px-1.5 py-0.5 transition',
+                            costCurrency === 'USD'
+                              ? 'bg-base-700 text-white'
+                              : 'text-slate-400 hover:text-white'
+                          )}
+                        >
+                          USD
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (costCurrency === 'BS') return;
+                            const num = parseDecimal(costUsdInput);
+                            setCostUsdInput(num > 0 && activeRate > 0 ? (num * activeRate).toFixed(2) : '');
+                            setCostCurrency('BS');
+                          }}
+                          className={cn(
+                            'rounded px-1.5 py-0.5 transition',
+                            costCurrency === 'BS'
+                              ? 'bg-base-700 text-white'
+                              : 'text-slate-400 hover:text-white'
+                          )}
+                        >
+                          BS
+                        </button>
+                      </span>
+                    </span>
+                  }
                   required
                   value={costUsdInput}
                   onChange={(e) => setCostUsdInput(e.target.value)}
                   placeholder="0.00"
                   inputMode="decimal"
-                  hint="Lo que te costó el proveedor"
+                  hint={
+                    costCurrency === 'BS' && rawCostValue > 0 && activeRate > 0
+                      ? `≈ ${formatUsd(customCostUsd)} USD`
+                      : 'Lo que te costó el proveedor'
+                  }
                 />
                 <div className="flex flex-col justify-center rounded-xl border border-base-600 bg-base-800/80 px-3 py-2">
                   <span className="text-[11px] uppercase tracking-wide text-slate-400">
@@ -1026,7 +1156,43 @@ export function ManualOrderModal({ open, onClose, onCreated }: ManualOrderModalP
               </button>
             </div>
 
-            {ledgerMode === 'create_new' && (
+            {preverifiedPabilo &&
+              (ledgerMode === 'create_new' ||
+                (ledgerMode === 'none' && offLedgerMethod === 'binance_pay')) && (
+                <div className="flex min-w-0 flex-wrap items-start justify-between gap-2 rounded-xl border border-emerald-500/50 bg-emerald-500/15 p-3">
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="flex items-center gap-1.5 text-xs font-semibold text-emerald-200">
+                      <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden />
+                      <span className="min-w-0 break-words">
+                        Ya verificado en Pabilo (no se volverá a consultar)
+                      </span>
+                    </p>
+                    <p className="break-all font-mono text-[11px] text-emerald-100/85">
+                      {preverifiedPabilo.bankReferenceId
+                        ? `Ref bancaria: ${preverifiedPabilo.bankReferenceId}`
+                        : ''}
+                      {preverifiedPabilo.bankReferenceId && preverifiedPabilo.pabiloPaymentId
+                        ? ' · '
+                        : ''}
+                      {preverifiedPabilo.pabiloPaymentId
+                        ? `ID Pabilo: ${preverifiedPabilo.pabiloPaymentId}`
+                        : ''}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPreverifiedPabilo(null);
+                      setVerifyWithPabilo(true);
+                    }}
+                    className="rounded-lg border border-emerald-400/40 bg-emerald-950/50 px-2 py-1 text-[11px] font-semibold text-emerald-100 transition hover:bg-emerald-900/60"
+                  >
+                    Quitar
+                  </button>
+                </div>
+              )}
+
+            {ledgerMode === 'create_new' && !preverifiedPabilo && (
               <div
                 className={cn(
                   'rounded-xl border p-3 transition',
@@ -1243,6 +1409,10 @@ export function ManualOrderModal({ open, onClose, onCreated }: ManualOrderModalP
                 value={reference}
                 onChange={(e) => {
                   setReference(e.target.value);
+                  if (preverifiedPabilo) {
+                    setPreverifiedPabilo(null);
+                    setVerifyWithPabilo(true);
+                  }
                   if (errorMsg) setErrorMsg(null);
                 }}
                 placeholder={ledgerMode === 'none' ? 'Ej. ID Binance o vacío' : 'Ej. 008519223433'}
