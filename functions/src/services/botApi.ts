@@ -62,15 +62,135 @@ import type {
 export const BOT_CATALOG_CACHE_TTL_MS = 120_000;
 const BOT_IDEMPOTENCY_IN_PROGRESS_TTL_MS = 120_000;
 
+export const WHATSAPP_MARKUP = 1.02;
+export const BOT_MARGEN_COSTO = 1.32;
+export const BOT_RATE_COMMISSION = 0.09;
+
+const FREE_FIRE_NIVEL_WEB_IDS = new Set([
+  'co-topup-free-fire-latam--nivel-completo',
+  'co-topup-free-fire-latam--00147efa-cc79-4767-8306-9b5dc45e2757',
+  'co-topup-free-fire-latam--0d351e69-6360-42bc-9b83-94de2c26b4be',
+  'co-topup-free-fire-latam--3e2b9bd8-2293-4bd4-8978-316603eec328',
+  'co-topup-free-fire-latam--549739d0-f988-4d5d-9b18-5357bd8de9fa',
+  'co-topup-free-fire-latam--a9093b52-a726-4e9d-be8d-994df6ccd870',
+  'co-topup-free-fire-latam--5d18dc6d-98be-45c4-a472-68266f6a3c9d',
+]);
+
+function round2Bot(value: number): number {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.round(Number((n * 100).toPrecision(12))) / 100;
+}
+
+export interface BotPricingMeta {
+  rule:
+    | 'ff_level_up_parity'
+    | 'roblox_gift_card_plus_2pct'
+    | 'price_locked_plus_2pct'
+    | 'standard_cost_floor_32pct'
+    | 'standard_plus_2pct';
+  usdMarkupPct: number;
+  costMarginFloor: number | null;
+  webRateBs: number;
+  botRateBs: number;
+}
+
+export interface BotProductPricingResult {
+  webPriceUsd: number;
+  webPriceBs: number;
+  priceUsd: number;
+  priceBs: number;
+  botPricingMeta: BotPricingMeta;
+}
+
+export function computeBotExchangeRateBs(config: {
+  rate: { value: number; markupPercent?: number };
+}): { webRateBs: number; botRateBs: number; bcvPureBs: number } {
+  const webRateBs = Number(config.rate.value || 0);
+  const webMarkupPercent = Number(config.rate.markupPercent || 0);
+  const bcvPureBs =
+    webMarkupPercent > 0 ? webRateBs / (1 + webMarkupPercent / 100) : webRateBs;
+  const botRateBs = round(bcvPureBs * (1 + BOT_RATE_COMMISSION), 4);
+  return { webRateBs, botRateBs, bcvPureBs };
+}
+
+export function computeWhatsappProductPricing(
+  product: Pick<Product, 'id' | 'gameId' | 'kind' | 'priceUsd' | 'costUsd' | 'priceLocked'>,
+  game: Pick<Game, 'id' | 'providerFamily'> | null,
+  config: { rate: { value: number; markupPercent?: number }; pricing: { roundToBs: number } }
+): BotProductPricingResult {
+  const { webRateBs, botRateBs } = computeBotExchangeRateBs(config);
+  const roundToBs = config.pricing.roundToBs;
+
+  const webPriceUsd = round(Number(product.priceUsd ?? 0), 4);
+  const webPriceBs = usdToBs(round2Bot(webPriceUsd), webRateBs, roundToBs);
+  const cost = Number(product.costUsd ?? 0);
+  const hasCost = Number.isFinite(cost) && cost > 0;
+  const costFloorUsd = hasCost ? round2Bot(cost * BOT_MARGEN_COSTO) : null;
+
+  const gameRef = String(product.gameId || game?.id || '');
+  const isFreeFireLevelUp =
+    product.kind === 'level_up' || FREE_FIRE_NIVEL_WEB_IDS.has(product.id);
+  const isRobloxGiftCard =
+    /roblox/i.test(gameRef) &&
+    (/gift[_-]?card/i.test(gameRef) || game?.providerFamily === 'gift_card');
+
+  let priceUsd: number;
+  let rule: BotPricingMeta['rule'];
+
+  if (isFreeFireLevelUp) {
+    priceUsd = hasCost ? Math.max(webPriceUsd, costFloorUsd!) : webPriceUsd;
+    rule = 'ff_level_up_parity';
+  } else if (isRobloxGiftCard) {
+    priceUsd = round2Bot(webPriceUsd * WHATSAPP_MARKUP);
+    rule = 'roblox_gift_card_plus_2pct';
+  } else if (product.priceLocked === true) {
+    const webLocked = round2Bot(webPriceUsd * WHATSAPP_MARKUP);
+    priceUsd = hasCost ? Math.max(webLocked, costFloorUsd!) : webLocked;
+    rule = 'price_locked_plus_2pct';
+  } else if (hasCost) {
+    const webRounded = round2Bot(webPriceUsd);
+    priceUsd = Math.max(webRounded, costFloorUsd!);
+    rule = 'standard_cost_floor_32pct';
+  } else {
+    priceUsd = round2Bot(round2Bot(webPriceUsd) * WHATSAPP_MARKUP);
+    rule = 'standard_plus_2pct';
+  }
+
+  const priceBs = round2Bot(priceUsd * botRateBs);
+  const usdMarkupPct =
+    webPriceUsd > 0 ? round2Bot(((priceUsd - webPriceUsd) / webPriceUsd) * 100) : 0;
+
+  return {
+    webPriceUsd,
+    webPriceBs,
+    priceUsd,
+    priceBs,
+    botPricingMeta: {
+      rule,
+      usdMarkupPct,
+      costMarginFloor: isRobloxGiftCard ? null : costFloorUsd,
+      webRateBs,
+      botRateBs,
+    },
+  };
+}
+
 export interface BotCatalogProduct {
   id: string;
   name: string;
   kind: string;
   subcategory: string | null;
+  amount: number | null;
+  bonus: number | null;
+  stock: number | null;
+  webPriceUsd: number;
+  webPriceBs: number;
   priceUsd: number;
   priceBs: number;
   autoDelivery: boolean;
   available: boolean;
+  botPricingMeta: BotPricingMeta;
 }
 
 export interface BotCatalogGame {
@@ -87,6 +207,7 @@ export interface BotCatalogGame {
 export interface BotCatalogPayload {
   catalogVersion: string;
   exchangeRateBs: number;
+  webExchangeRateBs: number;
   updatedAt: string;
   games: BotCatalogGame[];
 }
@@ -154,14 +275,13 @@ function millisOf(value: unknown): number {
 function buildBotCatalogGame(
   game: Game,
   gameProducts: Product[],
-  rate: number,
-  roundToBs: number
+  config: { rate: { value: number; markupPercent?: number }; pricing: { roundToBs: number } }
 ): BotCatalogGame {
   const fields = catalog.resolvePlayerFields(game);
   const serverField = fields.find((field) => field.providerField === 'player_id2') ?? null;
 
   const products: BotCatalogProduct[] = gameProducts.map((product) => {
-    const priceUsd = round(Number(product.priceUsd ?? 0), 4);
+    const pricing = computeWhatsappProductPricing(product, game, config);
     const available =
       product.active === true &&
       product.providerRemoved !== true &&
@@ -171,10 +291,16 @@ function buildBotCatalogGame(
       name: product.name,
       kind: product.kind ?? 'currency',
       subcategory: product.subcategory ?? null,
-      priceUsd,
-      priceBs: usdToBs(priceUsd, rate, roundToBs),
+      amount: typeof product.amount === 'number' ? product.amount : null,
+      bonus: typeof product.bonus === 'number' ? product.bonus : null,
+      stock: typeof product.stock === 'number' ? product.stock : null,
+      webPriceUsd: pricing.webPriceUsd,
+      webPriceBs: pricing.webPriceBs,
+      priceUsd: pricing.priceUsd,
+      priceBs: pricing.priceBs,
       autoDelivery: product.fulfillment === 'auto',
       available,
+      botPricingMeta: pricing.botPricingMeta,
     };
   });
 
@@ -215,7 +341,7 @@ async function loadCatalogSnapshot(): Promise<{ payload: BotCatalogPayload; cach
         catalog.listProducts({ onlyActive: true }),
       ]);
 
-      const rate = config.rate.value;
+      const { webRateBs, botRateBs } = computeBotExchangeRateBs(config);
       const roundToBs = config.pricing.roundToBs;
 
       const productsByGame = new Map<string, Product[]>();
@@ -227,11 +353,12 @@ async function loadCatalogSnapshot(): Promise<{ payload: BotCatalogPayload; cach
       }
 
       const games: BotCatalogGame[] = activeGames.map((game) =>
-        buildBotCatalogGame(game, productsByGame.get(game.id) ?? [], rate, roundToBs)
+        buildBotCatalogGame(game, productsByGame.get(game.id) ?? [], config)
       );
 
       const contentForVersion = JSON.stringify({
-        exchangeRateBs: rate,
+        exchangeRateBs: botRateBs,
+        webExchangeRateBs: webRateBs,
         roundToBs,
         games,
       });
@@ -240,7 +367,8 @@ async function loadCatalogSnapshot(): Promise<{ payload: BotCatalogPayload; cach
 
       const payload: BotCatalogPayload = {
         catalogVersion,
-        exchangeRateBs: rate,
+        exchangeRateBs: botRateBs,
+        webExchangeRateBs: webRateBs,
         updatedAt,
         games,
       };
@@ -269,6 +397,7 @@ export async function getBotCatalog(options: { gameId?: string } = {}): Promise<
     ? {
         catalogVersion: basePayload.catalogVersion,
         exchangeRateBs: basePayload.exchangeRateBs,
+        webExchangeRateBs: basePayload.webExchangeRateBs,
         updatedAt: basePayload.updatedAt,
         games: basePayload.games.filter(
           (g) => g.id.toLowerCase() === filter || g.slug.toLowerCase() === filter
@@ -556,6 +685,7 @@ export interface BotCheckoutCustomerInput {
 
 export interface BotCheckoutInput {
   idempotencyKey: string;
+  expectedCatalogVersion?: string | null;
   items: BotCheckoutItemInput[];
   payment: BotCheckoutPaymentInput;
   customer: BotCheckoutCustomerInput;
@@ -579,11 +709,16 @@ export interface BotCheckoutResponse {
   orderCode: string;
   status: string;
   idempotentReplay: boolean;
+  catalogVersion: string;
   totals: {
     usd: number;
     bs: number;
     paidBs: number;
     overpaymentBs: number;
+    webUsd: number;
+    webBs: number;
+    botMarkupUsd: number;
+    botMarkupBs: number;
   };
   payment: {
     verified: boolean;
@@ -854,10 +989,11 @@ export async function checkoutBotCart(
   let burnedLockIds: string[] = [];
 
   try {
-    // 2. Recálculo servidor de precios y validación previa de catálogo/stock
+    // 2. Recálculo servidor de precios WHATSAPP (nunca confiar en montos del bot ni cobrar precio web base)
     const config = await getConfig();
-    const rate = config.rate.value;
-    const roundToBs = config.pricing.roundToBs;
+    const { webRateBs, botRateBs } = computeBotExchangeRateBs(config);
+    const rate = botRateBs;
+    const expectedCatalogVersion = input.expectedCatalogVersion?.trim() || null;
 
     const normalizedItems = input.items.map((item) => ({
       gameId: item.gameId.trim(),
@@ -887,6 +1023,19 @@ export async function checkoutBotCart(
     const productMap = new Map(productList.map((p) => [p.id, p]));
 
     let totalUsd = 0;
+    let totalBs = 0;
+    let webSubtotalUsd = 0;
+    let webSubtotalBs = 0;
+    const pricedItems: Array<{
+      gameId: string;
+      productId: string;
+      qty: number;
+      playerId: string;
+      serverId: string | null;
+      playerName: string | null;
+      botUnitPriceUsd: number;
+    }> = [];
+
     for (const item of normalizedItems) {
       const game = gameMap.get(item.gameId);
       const product = productMap.get(item.productId);
@@ -896,10 +1045,19 @@ export async function checkoutBotCart(
         throw invalidArgument(`El producto «${product.name}» no pertenece al juego «${game.name}».`);
       }
       catalog.assertPurchasable(product, game);
-      totalUsd += round(product.priceUsd * item.qty, 2);
+      const itemPricing = computeWhatsappProductPricing(product, game, config);
+      totalUsd += round2Bot(itemPricing.priceUsd * item.qty);
+      totalBs += round2Bot(itemPricing.priceBs * item.qty);
+      webSubtotalUsd += round2Bot(round2Bot(itemPricing.webPriceUsd) * item.qty);
+      webSubtotalBs += round2Bot(itemPricing.webPriceBs * item.qty);
+      pricedItems.push({ ...item, botUnitPriceUsd: itemPricing.priceUsd });
     }
-    totalUsd = round(totalUsd, 2);
-    const totalBs = usdToBs(totalUsd, rate, roundToBs);
+    totalUsd = round2Bot(totalUsd);
+    totalBs = round2Bot(totalBs);
+    webSubtotalUsd = round2Bot(webSubtotalUsd);
+    webSubtotalBs = round2Bot(webSubtotalBs);
+    const botMarkupUsd = round2Bot(Math.max(0, totalUsd - webSubtotalUsd));
+    const botMarkupBs = round2Bot(Math.max(0, totalBs - webSubtotalBs));
 
     // 3. Pago y Pabilo (pre-check de paymentRefs + verificación + monto ANTES de quemar)
     const lockIdSet = new Set<string>();
@@ -1019,6 +1177,17 @@ export async function checkoutBotCart(
     const minAllowedBs = round(totalBs * (1 - tolPct / 100), 2);
     if (!Number.isFinite(paidBs) || paidBs < minAllowedBs) {
       const safePaidBs = Number.isFinite(paidBs) ? round(paidBs, 2) : 0;
+      let currentCatalogVersion = '';
+      try {
+        currentCatalogVersion = (await getBotCatalog()).payload.catalogVersion;
+      } catch {
+        currentCatalogVersion = '';
+      }
+      const catalogChanged = Boolean(
+        expectedCatalogVersion &&
+          currentCatalogVersion &&
+          expectedCatalogVersion !== currentCatalogVersion
+      );
       throw new AppError(
         'invalid_argument',
         `Pago insuficiente. Se requieren ${totalBs.toFixed(2)} Bs y se recibieron ${safePaidBs.toFixed(2)} Bs.`,
@@ -1027,6 +1196,8 @@ export async function checkoutBotCart(
           requiredBs: totalBs,
           paidBs: safePaidBs,
           shortfallBs: round(Math.max(0, totalBs - safePaidBs), 2),
+          ...(currentCatalogVersion ? { catalogVersion: currentCatalogVersion } : {}),
+          catalogChanged,
         },
         422
       );
@@ -1073,13 +1244,14 @@ export async function checkoutBotCart(
     let createdOrder: Order;
     try {
       createdOrder = await createCartOrder(authUser, profile, {
-        items: normalizedItems.map((item) => ({
+        items: pricedItems.map((item) => ({
           gameId: item.gameId,
           productId: item.productId,
           quantity: item.qty,
           playerId: item.playerId,
           serverId: item.serverId,
           playerNickname: item.playerName,
+          unitPriceUsdOverride: item.botUnitPriceUsd,
         })),
         paymentMethod,
         contactPhone: normalizedPhone,
@@ -1097,6 +1269,15 @@ export async function checkoutBotCart(
           whatsappRawJid: input.customer.whatsappChatId?.trim() || null,
           chatJid: input.customer.whatsappChatId?.trim() || null,
           skipEmailVerification: true,
+          rateOverride: botRateBs,
+          totalBsOverride: totalBs,
+          botPricingBreakdown: {
+            webSubtotalUsd,
+            webSubtotalBs,
+            botMarkupUsd,
+            botMarkupBs,
+            webExchangeRateBs: webRateBs,
+          },
         },
       });
     } catch (createErr) {
@@ -1212,16 +1393,28 @@ export async function checkoutBotCart(
       ? ({ id: finalSnap.id, ...finalSnap.data() } as Order)
       : createdOrder;
 
+    let currentCatalogVersion = '';
+    try {
+      currentCatalogVersion = (await getBotCatalog()).payload.catalogVersion;
+    } catch {
+      currentCatalogVersion = '';
+    }
+
     const response: BotCheckoutResponse = {
       orderId: finalOrder.id,
       orderCode: finalOrder.code,
       status: finalOrder.status,
       idempotentReplay: false,
+      catalogVersion: currentCatalogVersion,
       totals: {
         usd: round(finalOrder.pricing?.totalUsd ?? totalUsd, 2),
         bs: round(orderTotalBs, 2),
         paidBs: round(paidBs, 2),
         overpaymentBs: round(orderOverpaymentBs, 2),
+        webUsd: webSubtotalUsd,
+        webBs: webSubtotalBs,
+        botMarkupUsd,
+        botMarkupBs,
       },
       payment: {
         verified: true,

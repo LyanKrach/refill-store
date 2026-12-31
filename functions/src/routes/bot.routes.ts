@@ -26,6 +26,7 @@ const validatePlayerSchema = z.object({
 
 const checkoutSchema = z.object({
   idempotencyKey: z.string().trim().min(1).max(200).optional(),
+  expectedCatalogVersion: z.string().trim().min(1).max(64).optional().nullable(),
   items: z
     .array(
       z.object({
@@ -107,6 +108,7 @@ botRouter.post(
     const result = await botApi.checkoutBotCart(
       {
         idempotencyKey,
+        expectedCatalogVersion: body.expectedCatalogVersion ?? null,
         items: body.items,
         payment: body.payment,
         customer: body.customer,

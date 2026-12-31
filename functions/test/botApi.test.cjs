@@ -433,7 +433,7 @@ function seedBaseFixtures() {
   const ts = Timestamp.now();
   store.set('config/app', {
     maintenance: false,
-    rate: { value: 750, source: 'manual', autoRefresh: false, updatedAt: ts, updatedBy: null },
+    rate: { value: 1019.416, markupPercent: 7.22, source: 'auto', autoRefresh: true, updatedAt: ts, updatedBy: null },
     pricing: { roundToBs: 1, defaultMarkupPercent: 10 },
     checkout: {
       maxOpenOrdersPerUser: 5,
@@ -632,6 +632,52 @@ test('requireBotApiKey: 503 sin BOT_API_KEY, 401 sin/inválida key, 200 válida'
   }
 });
 
+test('computeWhatsappProductPricing: replica exactamente reglas bot (estándar, level_up, roblox GC, priceLocked)', () => {
+  const cfg = { rate: { value: 1019.416, markupPercent: 7.22 }, pricing: { roundToBs: 1 } };
+  const rateInfo = botApi.computeBotExchangeRateBs(cfg);
+  assert.equal(rateInfo.webRateBs, 1019.416);
+  assert.equal(rateInfo.botRateBs, 1036.3397);
+
+  // Free Fire estándar (1.00 web, cost 0.80 -> max(1.00, 1.06) = 1.06)
+  const ffStd = botApi.computeWhatsappProductPricing(
+    { id: 'ff-110', gameId: 'free-fire', kind: 'currency', priceUsd: 1.0, costUsd: 0.8, priceLocked: false },
+    { id: 'free-fire', providerFamily: 'topup' },
+    cfg
+  );
+  assert.equal(ffStd.webPriceUsd, 1);
+  assert.equal(ffStd.priceUsd, 1.06);
+  assert.equal(ffStd.priceBs, 1098.52);
+  assert.equal(ffStd.botPricingMeta.rule, 'standard_cost_floor_32pct');
+
+  // Pase Nivel Free Fire (paridad 1:1 sin +2%)
+  const ffLevel = botApi.computeWhatsappProductPricing(
+    { id: 'co-topup-free-fire-latam--00147efa-cc79-4767-8306-9b5dc45e2757', gameId: 'co-topup-free-fire-latam', kind: 'level_up', priceUsd: 0.4082, costUsd: 0.2522 },
+    { id: 'co-topup-free-fire-latam', providerFamily: 'topup' },
+    cfg
+  );
+  assert.equal(ffLevel.priceUsd, 0.4082);
+  assert.equal(ffLevel.botPricingMeta.rule, 'ff_level_up_parity');
+
+  // Roblox Gift Card (+2% exacto, sin piso costUsd * 1.32)
+  const rbx = botApi.computeWhatsappProductPricing(
+    { id: 'rbx-800', gameId: 'co-gift_card-roblox-global', kind: 'gift_card', priceUsd: 10.6, costUsd: 8.9745 },
+    { id: 'co-gift_card-roblox-global', providerFamily: 'gift_card' },
+    cfg
+  );
+  assert.equal(rbx.priceUsd, 10.81);
+  assert.equal(rbx.botPricingMeta.rule, 'roblox_gift_card_plus_2pct');
+  assert.equal(rbx.botPricingMeta.costMarginFloor, null);
+
+  // priceLocked: max(web * 1.02, cost * 1.32)
+  const locked = botApi.computeWhatsappProductPricing(
+    { id: 'bs-locked', gameId: 'co-topup-blood-strike-global', kind: 'currency', priceUsd: 0.9, costUsd: 0.6765, priceLocked: true },
+    { id: 'co-topup-blood-strike-global', providerFamily: 'topup' },
+    cfg
+  );
+  assert.equal(locked.priceUsd, 0.92);
+  assert.equal(locked.botPricingMeta.rule, 'price_locked_plus_2pct');
+});
+
 test('GET /api/bot/catalog: caché 120s, filtro gameId y 304 Not Modified sin releer Firestore', async () => {
   seedBaseFixtures();
   process.env.BOT_API_KEY = TEST_BOT_KEY;
@@ -643,13 +689,16 @@ test('GET /api/bot/catalog: caché 120s, filtro gameId y 304 Not Modified sin re
     assert.equal(first.status, 200);
     const etag = first.headers.get('etag');
     assert.ok(etag && etag.startsWith('"'));
-    assert.equal(first.json.exchangeRateBs, 750);
+    assert.equal(first.json.webExchangeRateBs, 1019.416);
+    assert.equal(first.json.exchangeRateBs, 1036.3397);
     assert.equal(first.json.games.length, 2);
     const ff = first.json.games.find((g) => g.slug === 'free-fire');
-    assert.equal(ff.products[0].priceUsd, 1);
-    assert.equal(ff.products[0].priceBs, 750);
+    assert.equal(ff.products[0].webPriceUsd, 1);
+    assert.equal(ff.products[0].priceUsd, 1.06);
+    assert.equal(ff.products[0].priceBs, 1098.52);
     assert.equal(ff.products[0].autoDelivery, true);
     assert.equal(ff.products[0].available, true);
+    assert.ok(ff.products[0].botPricingMeta);
     const readsAfterFirst = totalOps(readCounts);
     assert.ok(readsAfterFirst > 0);
 
@@ -698,17 +747,19 @@ test('POST /api/bot/validate-player: normaliza "12390722218 " y hace 0 escritura
   });
 });
 
-test('POST /api/bot/orders/cart-checkout: multicuenta + overpaymentBs + Caja Bs + paymentRefs + replay idempotente', async () => {
+test('POST /api/bot/orders/cart-checkout: multicuenta + margen WhatsApp real + overpaymentBs + Caja Bs + replay idempotente', async () => {
   seedBaseFixtures();
   process.env.BOT_API_KEY = TEST_BOT_KEY;
+  // 3 × ff-110 WhatsApp = 3.18 USD -> 3295.56 Bs (web = 3.00 USD -> 3059 Bs)
+  // Cliente paga 3500 Bs -> overpaymentBs = 204.44 Bs (NO confunde margen extra con sobrepago)
   pabiloHandler = async () => ({
     isNew: true,
     found: true,
-    reportedAmount: 3000,
+    reportedAmount: 3500,
     amountVerifiedByProvider: false,
     reportedDate: '2026-12-31',
     message: 'OK',
-    raw: { data: { id: 9001, bank_reference_id: '001234567890', amount: 3000, is_new: true } },
+    raw: { data: { id: 9001, bank_reference_id: '001234567890', amount: 3500, is_new: true } },
     httpStatus: 200,
   });
 
@@ -721,7 +772,7 @@ test('POST /api/bot/orders/cart-checkout: multicuenta + overpaymentBs + Caja Bs 
       payment: {
         method: 'pagomovil_bdv',
         reference: '001234567890',
-        amountPaidBs: 3000,
+        amountPaidBs: 3500,
       },
       customer: {
         phone: '04121234567',
@@ -742,10 +793,14 @@ test('POST /api/bot/orders/cart-checkout: multicuenta + overpaymentBs + Caja Bs 
     assert.equal(res.status, 200, res.text);
     assert.equal(res.json.ok, true);
     assert.equal(res.json.idempotentReplay, false);
-    assert.equal(res.json.totals.usd, 3);
-    assert.equal(res.json.totals.bs, 2250);
-    assert.equal(res.json.totals.paidBs, 3000);
-    assert.equal(res.json.totals.overpaymentBs, 750);
+    assert.equal(res.json.totals.usd, 3.18);
+    assert.equal(res.json.totals.bs, 3295.56);
+    assert.equal(res.json.totals.paidBs, 3500);
+    assert.equal(res.json.totals.overpaymentBs, 204.44);
+    assert.equal(res.json.totals.webUsd, 3);
+    assert.equal(res.json.totals.botMarkupUsd, 0.18);
+    assert.ok(res.json.totals.botMarkupBs > 0);
+    assert.ok(res.json.catalogVersion);
     assert.equal(res.json.payment.verified, true);
     assert.equal(res.json.payment.bankReferenceId, '1234567890');
     assert.equal(res.json.items.length, 2);
@@ -756,11 +811,16 @@ test('POST /api/bot/orders/cart-checkout: multicuenta + overpaymentBs + Caja Bs 
     assert.equal(res.json.items[1].qty, 2);
     assert.equal(res.json.items[1].status, 'delivered');
 
-    // Verify order saved with source: 'whatsapp_bot'
+    // Verify order saved with source: 'whatsapp_bot' & real bot pricing breakdown
     const storedOrder = store.get(`orders/${res.json.orderId}`);
     assert.equal(storedOrder.source, 'whatsapp_bot');
     assert.equal(storedOrder.canal, 'WHATSAPP');
     assert.equal(storedOrder.isCartOrder, true);
+    assert.equal(storedOrder.pricing.webSubtotalUsd, 3);
+    assert.equal(storedOrder.pricing.botMarkupUsd, 0.18);
+    assert.equal(storedOrder.pricing.totalUsd, 3.18);
+    assert.equal(storedOrder.pricing.totalBs, 3295.56);
+    assert.equal(storedOrder.pricing.rate, 1036.3397);
 
     // Verify paymentRefs burned (including canonical locks)
     assert.ok(store.has('paymentRefs/1234567890'));
@@ -771,7 +831,7 @@ test('POST /api/bot/orders/cart-checkout: multicuenta + overpaymentBs + Caja Bs 
     // Verify Caja Bs (bankLedger) inflow created
     const ledgerEntries = [...store.entries()].filter(([k]) => k.startsWith('bankLedger/'));
     assert.equal(ledgerEntries.length, 1);
-    assert.equal(ledgerEntries[0][1].amountBs, 3000);
+    assert.equal(ledgerEntries[0][1].amountBs, 3500);
     assert.equal(ledgerEntries[0][1].orderId, res.json.orderId);
 
     // Verify dispatch hit each exact playerId (1x + 2x)
@@ -799,7 +859,7 @@ test('POST /api/bot/orders/cart-checkout: multicuenta + overpaymentBs + Caja Bs 
     assert.equal(lookup.status, 200);
     assert.equal(lookup.json.orderId, res.json.orderId);
     assert.equal(lookup.json.source, 'whatsapp_bot');
-    assert.equal(lookup.json.totals.overpaymentBs, 750);
+    assert.equal(lookup.json.totals.overpaymentBs, 204.44);
     assert.equal(lookup.json.items.length, 2);
 
     const missing = await reqJson(baseUrl, 'GET', '/api/bot/orders/RF-NOEXIST', {
@@ -830,6 +890,7 @@ test('POST /api/bot/orders/cart-checkout: pago insuficiente (422) sin quemar ref
         'idempotency-key': 'wa_short_555666777',
       },
       body: {
+        expectedCatalogVersion: 'stale_version_000',
         items: [{ gameId: 'free-fire', productId: 'ff-110', qty: 3, playerId: '12390722218' }],
         payment: { method: 'pagomovil_bdv', reference: '555666777' },
         customer: { phone: '04121234567' },
@@ -837,9 +898,11 @@ test('POST /api/bot/orders/cart-checkout: pago insuficiente (422) sin quemar ref
     });
     assert.equal(res.status, 422);
     assert.equal(res.json.error.details.code, 'INSUFFICIENT_PAYMENT');
-    assert.equal(res.json.error.details.requiredBs, 2250);
+    assert.equal(res.json.error.details.requiredBs, 3295.56);
     assert.equal(res.json.error.details.paidBs, 1000);
-    assert.equal(res.json.error.details.shortfallBs, 1250);
+    assert.equal(res.json.error.details.shortfallBs, 2295.56);
+    assert.ok(res.json.error.details.catalogVersion);
+    assert.equal(res.json.error.details.catalogChanged, true);
     assert.equal(store.has('paymentRefs/555666777'), false);
     assert.equal(store.has('paymentRefs/pabilo_id_9002'), false);
     assert.equal(store.has('botIdempotency/wa_short_555666777'), false);
@@ -891,11 +954,11 @@ test('POST /api/bot/orders/cart-checkout: referencia repetida (409) y fallo parc
     pabiloHandler = async () => ({
       isNew: true,
       found: true,
-      reportedAmount: 2250,
+      reportedAmount: 3295.56,
       amountVerifiedByProvider: false,
       reportedDate: '2026-12-31',
       message: 'OK',
-      raw: { data: { id: 9004, bank_reference_id: '444555666', amount: 2250, is_new: true } },
+      raw: { data: { id: 9004, bank_reference_id: '444555666', amount: 3295.56, is_new: true } },
       httpStatus: 200,
     });
     const partial = await reqJson(baseUrl, 'POST', '/api/bot/orders/cart-checkout', {
@@ -910,6 +973,7 @@ test('POST /api/bot/orders/cart-checkout: referencia repetida (409) y fallo parc
       },
     });
     assert.equal(partial.status, 200, partial.text);
+    assert.equal(partial.json.totals.overpaymentBs, 0);
     assert.equal(partial.json.items[0].status, 'delivered');
     assert.equal(partial.json.items[1].status, 'pending_manual');
     assert.ok(partial.json.items[1].error);

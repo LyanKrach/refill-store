@@ -1097,6 +1097,8 @@ export interface CreateCartOrderItemInput {
   targetEmail?: string | null;
   contactPhone?: string | null;
   manualData?: Record<string, string> | null;
+  /** Solo usado desde `botMeta` (server-to-server `/api/bot/*`); jamás desde clientes públicos. */
+  unitPriceUsdOverride?: number;
 }
 
 export interface CreateCartOrderBotMeta {
@@ -1110,6 +1112,15 @@ export interface CreateCartOrderBotMeta {
   whatsappRawJid?: string | null;
   chatJid?: string | null;
   skipEmailVerification?: boolean;
+  rateOverride?: number;
+  totalBsOverride?: number;
+  botPricingBreakdown?: {
+    webSubtotalUsd: number;
+    webSubtotalBs: number;
+    botMarkupUsd: number;
+    botMarkupBs: number;
+    webExchangeRateBs: number;
+  };
 }
 
 export interface CreateCartOrderInput {
@@ -1554,7 +1565,13 @@ export async function createCartOrder(
               sum + Math.max(0, Number((c as { costUsd?: number }).costUsd ?? 0)) * Math.max(1, c.quantity),
             0
           );
-    const unitPriceUsd = round(effectiveProduct.priceUsd, 4);
+    const unitPriceUsd =
+      input.botMeta &&
+      typeof rawItem.unitPriceUsdOverride === 'number' &&
+      Number.isFinite(rawItem.unitPriceUsdOverride) &&
+      rawItem.unitPriceUsdOverride > 0
+        ? round(rawItem.unitPriceUsdOverride, 4)
+        : round(effectiveProduct.priceUsd, 4);
     const unitCostUsd = round(rawUnitCost, 4);
     const subtotalUsd = round(unitPriceUsd * lineQty, 2);
     const costUsd = round(unitCostUsd * lineQty, 2);
@@ -1756,7 +1773,20 @@ export async function createCartOrder(
               idNumber: config.bank.idNumber,
               phone: config.bank.phone,
             };
-    const totalBs = usdToBs(split.amountDueUsd, rate, config.pricing.roundToBs);
+    const effectiveRate =
+      input.botMeta &&
+      typeof input.botMeta.rateOverride === 'number' &&
+      Number.isFinite(input.botMeta.rateOverride) &&
+      input.botMeta.rateOverride > 0
+        ? input.botMeta.rateOverride
+        : rate;
+    const totalBs =
+      input.botMeta &&
+      typeof input.botMeta.totalBsOverride === 'number' &&
+      Number.isFinite(input.botMeta.totalBsOverride) &&
+      input.botMeta.totalBsOverride > 0
+        ? round(input.botMeta.totalBsOverride, 2)
+        : usdToBs(split.amountDueUsd, effectiveRate, config.pricing.roundToBs);
     const hasAuto = rootSummary.fulfillment === 'auto';
 
     const order: Omit<Order, 'id'> = {
@@ -1795,7 +1825,7 @@ export async function createCartOrder(
       paqueteNombre: rootSummary.productName,
       productIds,
       montoBs: totalBs,
-      tasaBcv: rate,
+      tasaBcv: effectiveRate,
       montoUsd: pricingData.totalUsd,
       costoProveedorUsd: pricingData.costUsd,
       gananciaNetaUsd: pricingData.profitUsd,
@@ -1832,8 +1862,17 @@ export async function createCartOrder(
         totalUsd: pricingData.totalUsd,
         walletAppliedUsd: split.walletAppliedUsd,
         amountDueUsd: split.amountDueUsd,
-        rate,
+        rate: effectiveRate,
         totalBs,
+        ...(input.botMeta?.botPricingBreakdown
+          ? {
+              webSubtotalUsd: input.botMeta.botPricingBreakdown.webSubtotalUsd,
+              webSubtotalBs: input.botMeta.botPricingBreakdown.webSubtotalBs,
+              botMarkupUsd: input.botMeta.botPricingBreakdown.botMarkupUsd,
+              botMarkupBs: input.botMeta.botPricingBreakdown.botMarkupBs,
+              webExchangeRateBs: input.botMeta.botPricingBreakdown.webExchangeRateBs,
+            }
+          : {}),
         couponCode: metaCoupon.code,
         ...(metaCoupon.reservationKeys.length > 0
           ? { couponReservationKeys: metaCoupon.reservationKeys }

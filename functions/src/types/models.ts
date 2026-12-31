@@ -645,6 +645,12 @@ export interface OrderPricing {
   profitUsd: number;
   /** Excedente / sobrante pagado en Bs (informativo; no altera profitUsd). */
   overpaymentBs?: number | null;
+  /** Desglose de recargo WhatsApp para órdenes `source: 'whatsapp_bot'`. */
+  webSubtotalUsd?: number;
+  webSubtotalBs?: number;
+  botMarkupUsd?: number;
+  botMarkupBs?: number;
+  webExchangeRateBs?: number;
   /** Desglose informativo del descuento por nivel de lealtad. */
   tierDiscountUsd?: number;
   tierDirectPercent?: number;
