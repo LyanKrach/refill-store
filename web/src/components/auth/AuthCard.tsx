@@ -256,7 +256,7 @@ export function AuthCard({ onSuccess, isModal = false }: AuthCardProps) {
           onClick={() => void handlePasskeyLogin()}
           leftIcon={<Fingerprint className="h-5 w-5 text-neon-red" aria-hidden />}
         >
-          Iniciar sesión con llave de acceso / huella
+          {passkeyBusy ? 'Verificando llave...' : 'Entrar con llave de acceso'}
         </Button>
       )}
 
