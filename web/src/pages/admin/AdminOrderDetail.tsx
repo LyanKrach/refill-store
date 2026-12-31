@@ -763,6 +763,35 @@ export function AdminOrderDetail() {
               <dt className="text-slate-400">Intentos</dt>
               <dd className="tabular text-white">{order.payment.attempts}</dd>
             </div>
+            {(() => {
+              const overpaymentBs = Number(
+                order.payment.overpaymentBs ??
+                  order.pricing.overpaymentBs ??
+                  order.sobranteBs ??
+                  0
+              );
+              const pendingRefundBs = Number(order.payment.pendingRefundBs ?? 0);
+              return (
+                <>
+                  {overpaymentBs > 0 && (
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-slate-400">Excedente / Sobrante</dt>
+                      <dd className="tabular font-semibold text-amber-300">
+                        {formatBs(overpaymentBs)}
+                      </dd>
+                    </div>
+                  )}
+                  {pendingRefundBs > 0 && (
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-slate-400">Vuelto pendiente</dt>
+                      <dd className="tabular font-semibold text-amber-300">
+                        {formatBs(pendingRefundBs)}
+                      </dd>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
             <div className="flex justify-between gap-3">
               <dt className="text-slate-400">Método</dt>
               <dd className="text-right text-white">{paymentMethodLabel}</dd>

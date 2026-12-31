@@ -1114,6 +1114,61 @@ test('combo de 2 paquetes distintos al mismo ID suma ambos costos reales (Nivel 
   assert.equal(saved.pricing.profitUsd, 1.13);
 });
 
+test('syncWhatsappOrder persiste sobranteBs/overpaymentBs y preserva pendingRefundBs sin alterar profitUsd', async () => {
+  const ref = '008578639099';
+  const orderId = `wa_${ref}`;
+  store.set(`orders/${orderId}`, {
+    code: 'RF-TEST99',
+    uid: 'whatsapp:+584220397387',
+    referencia: ref,
+    canal: 'WHATSAPP',
+    origen: 'WHATSAPP',
+    status: 'completed',
+    payment: {
+      method: 'pagomovil_bdv',
+      reference: ref,
+      pendingRefundBs: 410.29,
+      overpaymentBs: 410.29,
+      partials: [],
+      paidBs: 5250,
+    },
+    pricing: {
+      totalBs: 4839.71,
+      totalUsd: 4.67,
+      costUsd: 3.4,
+      profitUsd: 1.27,
+    },
+  });
+
+  const res = await syncWhatsappOrder({
+    referencia: ref,
+    canal: 'WHATSAPP',
+    origen: 'WHATSAPP',
+    clienteContacto: '584220397387@s.whatsapp.net',
+    clienteNombre: 'Reyes',
+    juego: 'Free Fire',
+    gameId: 'free-fire',
+    paqueteNombre: '520+52💎',
+    playerId: '8755260093',
+    montoBs: 5250,
+    tasaBcv: 1036.34,
+    montoUsd: 5.07,
+    costoProveedorUsd: 3.4,
+    tipoDespacho: 'AUTOMATICO',
+    estado: 'COMPLETADO',
+    sobranteBs: 410.29,
+    subOrdenes: [],
+  });
+
+  const saved = (await mockDb.collection('orders').doc(res.orderId).get()).data();
+  assert.equal(saved.sobranteBs, 410.29);
+  assert.equal(saved.payment.overpaymentBs, 410.29);
+  assert.equal(saved.pricing.overpaymentBs, 410.29);
+  assert.equal(saved.payment.pendingRefundBs, 410.29);
+  // profitUsd sigue siendo exactamente montoUsd - costoProveedorUsd (sin sumar/restar sobranteBs)
+  assert.equal(saved.pricing.profitUsd, 1.67);
+});
+
 function round2(n) {
   return Math.round(n * 100) / 100;
 }

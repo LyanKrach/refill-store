@@ -432,6 +432,8 @@ export interface OrderPricing {
   /** Sólo presente para staff. */
   costUsd?: number;
   profitUsd?: number;
+  /** Excedente / sobrante pagado en Bs (informativo; no altera profitUsd). */
+  overpaymentBs?: number | null;
   /** Marca si el saldo descontado ya fue devuelto tras fallar la orden. */
   walletRefunded?: boolean;
 }
@@ -461,6 +463,8 @@ export interface OrderPayment {
   verifiedAt: TimestampLike;
   verifiedBy?: string | null;
   bankAccountId?: string | null;
+  overpaymentBs?: number | null;
+  pendingRefundBs?: number | null;
   attempts: number;
   timeoutPendingRef?: string | null;
   timeoutPendingAt?: TimestampLike | null;
@@ -478,6 +482,7 @@ export interface OrderPayment {
 
 export interface Order {
   id: string;
+  sobranteBs?: number | null;
   isCartOrder?: boolean;
   items?: OrderCartItem[];
   code: string;

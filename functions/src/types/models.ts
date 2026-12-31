@@ -631,6 +631,8 @@ export interface OrderPricing {
   /** Costo del proveedor, para calcular utilidad. Sólo lo ve el staff. */
   costUsd: number;
   profitUsd: number;
+  /** Excedente / sobrante pagado en Bs (informativo; no altera profitUsd). */
+  overpaymentBs?: number | null;
   /** Desglose informativo del descuento por nivel de lealtad. */
   tierDiscountUsd?: number;
   tierDirectPercent?: number;
@@ -702,6 +704,10 @@ export interface OrderPayment {
     accountType?: 'corriente' | 'ahorro';
     binancePayId?: string;
   };
+  /** Excedente / sobrante pagado por encima del total requerido (en Bs). */
+  overpaymentBs?: number | null;
+  /** Vuelto / saldo a favor pendiente de devolver al cliente (en Bs). */
+  pendingRefundBs?: number | null;
   /** Excedente transferido por encima del total requerido (en Bs). */
   surplusBs?: number | null;
   /** Excedente convertido a RefillCoins (truncado hacia abajo a 2 decimales). */
@@ -714,6 +720,8 @@ export interface OrderPayment {
 
 export interface Order {
   id: string;
+  /** Sobrante/excedente pagado en Bs (compatibilidad con RefillBot). */
+  sobranteBs?: number | null;
   /** Orden multi-producto creada vía carrito global (`items[]`). */
   isCartOrder?: boolean;
   /** Líneas estructuradas del carrito con precios, costos, datos de cuenta y estado por ítem. */

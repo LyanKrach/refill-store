@@ -159,6 +159,9 @@ export const whatsappSyncPayloadSchema = z.object({
   providerError: z.string().nullable().optional(),
   customerNote: z.string().nullable().optional(),
   adminNote: z.string().nullable().optional(),
+  /** Sobrante / excedente pagado en Bs por encima del paquete (informativo, no altera profitUsd). */
+  sobranteBs: z.number().nonnegative().nullable().optional(),
+  overpaymentBs: z.number().nonnegative().nullable().optional(),
   /** Respuesta cruda del proveedor (Pabilo) para reservar también sus candados canónicos. */
   providerResponse: z.record(z.unknown()).nullable().optional(),
   /** Identificadores canónicos que el bot puede reenviar en el payload. */
@@ -1251,6 +1254,21 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
           };
 
     const preservedRawJid = rawWhatsappJid ?? existing?.whatsappRawJid ?? null;
+    const rawOverpaymentBs =
+      input.overpaymentBs ??
+      input.sobranteBs ??
+      existing?.payment?.overpaymentBs ??
+      existing?.pricing?.overpaymentBs ??
+      existing?.sobranteBs ??
+      null;
+    const resolvedOverpaymentBs =
+      rawOverpaymentBs !== null && Number.isFinite(Number(rawOverpaymentBs)) && Number(rawOverpaymentBs) > 0
+        ? round(Number(rawOverpaymentBs), 2)
+        : null;
+    const preservedPendingRefundBs =
+      typeof existing?.payment?.pendingRefundBs === 'number' && existing.payment.pendingRefundBs > 0
+        ? round(existing.payment.pendingRefundBs, 2)
+        : null;
 
     const orderDoc: Omit<Order, 'id'> = {
       code,
@@ -1308,6 +1326,7 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
         creatorCode: null,
         costUsd: finalCostoProveedorUsd,
         profitUsd: finalGananciaNetaUsd,
+        ...(resolvedOverpaymentBs !== null ? { overpaymentBs: resolvedOverpaymentBs } : {}),
       },
       creator: existing?.creator ?? null,
       contactPhone: normalizedPhone,
@@ -1329,6 +1348,8 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
         paidBs: montoBs,
         verifiedAt: createdAt,
         attempts: 1,
+        ...(resolvedOverpaymentBs !== null ? { overpaymentBs: resolvedOverpaymentBs } : {}),
+        ...(preservedPendingRefundBs !== null ? { pendingRefundBs: preservedPendingRefundBs } : {}),
         providerResponse: existing?.payment?.providerResponse ?? { source: 'whatsapp_pabilo' },
         bankSnapshot:
           existing?.payment?.bankSnapshot &&
@@ -1362,6 +1383,7 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
         existing?.adminNote ??
         null,
       meta: existing?.meta ?? { ip: 'whatsapp-bot', userAgent: 'RefillBot-Sync/1.0' },
+      ...(resolvedOverpaymentBs !== null ? { sobranteBs: resolvedOverpaymentBs } : {}),
       createdAt,
       updatedAt: timestamp,
       expiresAt: existing?.expiresAt ?? timestamp,
