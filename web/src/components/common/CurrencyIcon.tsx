@@ -1,25 +1,23 @@
 /**
- * Ícono de la moneda de un juego.
- *
- * Los juegos traen una imagen (`currencyIconUrl`) y, como respaldo, el emoji de
- * siempre. El emoji se veía genérico —el mismo 🪙 para el Gold de Blood Strike
- * y para los Tokens de Honor of Kings—, así que la imagen manda cuando existe;
- * si falla al cargar (URL rota puesta desde el panel) se vuelve al emoji en vez
- * de dejar un hueco.
+ * Ícono de la moneda de un juego o de una variante resuelta (`extraCurrencies`).
  */
 import { useEffect, useState } from 'react';
+import type { CurrencyVisual } from '@/lib/currencyVisual';
 import { cn } from '@/lib/utils';
 import type { Game } from '@/types/models';
 
 interface CurrencyIconProps {
-  game: Pick<Game, 'currencyIcon' | 'currencyIconUrl' | 'currencyLabel'>;
+  game?: Pick<Game, 'currencyIcon' | 'currencyIconUrl' | 'currencyLabel'> | null;
+  visual?: CurrencyVisual | null;
   /** Clases de tamaño; por defecto un cuadrado de 1.5rem. */
   className?: string;
 }
 
-export function CurrencyIcon({ game, className }: CurrencyIconProps) {
+export function CurrencyIcon({ game, visual, className }: CurrencyIconProps) {
   const [failed, setFailed] = useState(false);
-  const url = game.currencyIconUrl?.trim();
+  const url = (visual ? visual.imageUrl : game?.currencyIconUrl)?.trim() || '';
+  const emoji = (visual ? visual.emoji : game?.currencyIcon)?.trim() || '';
+  const badgeText = visual?.badgeText?.trim() || '';
 
   useEffect(() => setFailed(false), [url]);
 
@@ -36,12 +34,26 @@ export function CurrencyIcon({ game, className }: CurrencyIconProps) {
     );
   }
 
+  if (badgeText) {
+    return (
+      <span
+        aria-label={visual?.label || badgeText}
+        className={cn(
+          'inline-flex h-7 shrink-0 items-center justify-center rounded-lg border border-amber-400/55 bg-amber-500/20 px-1.5 text-[10px] font-black uppercase leading-none tracking-wider text-amber-200',
+          className
+        )}
+      >
+        {badgeText}
+      </span>
+    );
+  }
+
   return (
     <span
       aria-hidden
       className={cn('inline-flex h-6 w-6 shrink-0 items-center justify-center leading-none', className)}
     >
-      {game.currencyIcon || '🎮'}
+      {emoji || game?.currencyIcon || '🎮'}
     </span>
   );
 }

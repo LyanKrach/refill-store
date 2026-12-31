@@ -81,6 +81,14 @@ export const DEFAULT_PLAYER_FIELD: PlayerField = {
   sensitive: false,
 };
 
+export interface GameCurrencyVariant {
+  key: string;
+  label: string;
+  imageUrl?: string | null;
+  emoji?: string | null;
+  keywords?: string[];
+}
+
 export interface Game {
   /** Slug legible usado como ID de documento: `free-fire`, `blood-strike`. */
   id: string;
@@ -121,6 +129,8 @@ export interface Game {
   currencyIcon: string;
   /** Imagen de la moneda. Si está vacía se cae al emoji de `currencyIcon`. */
   currencyIconUrl: string;
+  /** Monedas adicionales para juegos con 2+ monedas (ej. PUBG Mobile `wow`, `tokens`, `crystals`). */
+  extraCurrencies?: GameCurrencyVariant[];
   /**
    * Campos que se le piden al comprador, en orden.
    *

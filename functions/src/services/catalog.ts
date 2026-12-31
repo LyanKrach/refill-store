@@ -16,6 +16,7 @@ import { DEFAULT_PLAYER_FIELD } from '../types/models';
 import { paginate, type Page } from '../lib/pagination';
 import { slugify } from '../lib/ids';
 import { resolvePlayerValidationCategory } from '../lib/validation';
+import { normalizeExtraCurrencies } from '../lib/currencyVisual';
 import { resolveRegionInfo, extractPackageRegionNotice, compareCatalogGames } from '../lib/regions';
 import { invalidatePublicCatalogCache } from '../lib/publicCatalogCache';
 import { isCentralOneProvider, normalizeReadProvider } from './providers';
@@ -464,6 +465,9 @@ export function toPublicGame(game: Game): Game {
         ? known.label
         : publicGame.currencyLabel,
     currencyIconUrl: expiredCanvaIcon ? known?.iconUrl ?? '' : currentIconUrl || known?.iconUrl || '',
+    ...(Array.isArray(publicGame.extraCurrencies) && publicGame.extraCurrencies.length > 0
+      ? { extraCurrencies: normalizeExtraCurrencies(publicGame.extraCurrencies, { onDuplicate: 'dedupe' }) }
+      : {}),
     validatesPlayerId: publicGame.validatesPlayerId ?? false,
   };
 }

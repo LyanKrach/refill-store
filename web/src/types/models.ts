@@ -59,6 +59,14 @@ export const DEFAULT_PLAYER_FIELD: PlayerField = {
   sensitive: false,
 };
 
+export interface GameCurrencyVariant {
+  key: string;
+  label: string;
+  imageUrl?: string | null;
+  emoji?: string | null;
+  keywords?: string[];
+}
+
 export interface Game {
   id: string;
   name: string;
@@ -82,6 +90,7 @@ export interface Game {
   currencyLabel: string;
   currencyIcon: string;
   currencyIconUrl: string;
+  extraCurrencies?: GameCurrencyVariant[];
   /** La API siempre lo devuelve resuelto; puede faltar en datos muy antiguos. */
   playerFields: PlayerField[];
   /** `false` = el proveedor acepta cualquier ID y cobra igual. */

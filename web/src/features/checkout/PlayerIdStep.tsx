@@ -17,6 +17,8 @@ import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Field';
 import { Modal } from '@/components/ui/Modal';
 import { Badge } from '@/components/ui/Feedback';
+import { CurrencyIcon } from '@/components/common/CurrencyIcon';
+import { resolveProductCurrencyVisual } from '@/lib/currencyVisual';
 import {
   PlayerFields,
   fieldsAreValid,
@@ -151,6 +153,7 @@ export function PlayerIdStep({
 
   const isFreeFireGame = /free[\s-]?fire/i.test(`${game.id} ${game.name}`);
   const isPubgWow = isPubgWowProduct(product, game);
+  const currencyVisual = resolveProductCurrencyVisual(game, product);
   const levelUpEligibility = useMemo(
     () => (isFreeFireGame ? getLevelUpEligibility(product, currentProfile) : { blocked: false, kind: null, badge: null, reason: null }),
     [isFreeFireGame, product, currentProfile]
@@ -325,11 +328,18 @@ export function PlayerIdStep({
     <div className="space-y-5">
       <div className="card">
         <div className="mb-4 flex items-start justify-between gap-3">
-          <div>
+          <div className="min-w-0">
             <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
               Vas a comprar
             </p>
-            <h2 className="mt-1 text-lg font-bold text-white">{product.name}</h2>
+            <h2 className="mt-1 flex min-w-0 items-center gap-2 text-lg font-bold text-white">
+              <CurrencyIcon
+                game={game}
+                visual={currencyVisual}
+                className={currencyVisual.badgeText ? 'h-6 text-[9px]' : 'h-6 w-6 text-xl'}
+              />
+              <span className="min-w-0 break-words">{product.name}</span>
+            </h2>
             <p className="mt-0.5 text-sm text-slate-400">{game.name}</p>
           </div>
           <Badge variant={product.fulfillment === 'auto' ? 'brand' : 'success'}>

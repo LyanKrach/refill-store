@@ -20,7 +20,16 @@ import {
   normalizeProviderId,
 } from '@/lib/providers';
 import { errorMessage } from '@/lib/utils';
+import { normalizeCurrencyKey } from '@/lib/currencyVisual';
 import { DEFAULT_PLAYER_FIELD, type Game, type PlayerField } from '@/types/models';
+
+interface ExtraCurrencyFormItem {
+  key: string;
+  label: string;
+  imageUrl: string;
+  emoji: string;
+  keywords: string;
+}
 
 interface GameFormState {
   id: string;
@@ -34,6 +43,7 @@ interface GameFormState {
   currencyLabel: string;
   currencyIcon: string;
   currencyIconUrl: string;
+  extraCurrencies: ExtraCurrencyFormItem[];
   playerFields: PlayerField[];
   validatesPlayerId: boolean;
   howToFindId: string;
@@ -129,6 +139,7 @@ const EMPTY: GameFormState = {
   currencyLabel: 'Monedas',
   currencyIcon: '🎮',
   currencyIconUrl: '',
+  extraCurrencies: [],
   playerFields: [{ ...DEFAULT_PLAYER_FIELD }],
   validatesPlayerId: false,
   howToFindId: '',
@@ -165,6 +176,13 @@ function toForm(game: Game): GameFormState {
     currencyLabel: game.currencyLabel,
     currencyIcon: game.currencyIcon ?? '🎮',
     currencyIconUrl: game.currencyIconUrl ?? '',
+    extraCurrencies: (game.extraCurrencies ?? []).map((item) => ({
+      key: item.key ?? '',
+      label: item.label ?? '',
+      imageUrl: item.imageUrl ?? '',
+      emoji: item.emoji ?? '',
+      keywords: Array.isArray(item.keywords) ? item.keywords.join(', ') : '',
+    })),
     playerFields: fields.map((field) => ({ ...field })),
     validatesPlayerId: game.validatesPlayerId ?? false,
     howToFindId: (game.howToFindId ?? []).join('\n'),
@@ -193,8 +211,12 @@ export function AdminGames() {
   const [providersOpen, setProvidersOpen] = useState(false);
   const [providerFilter, setProviderFilter] = useState('');
   const [iconUploading, setIconUploading] = useState(false);
+  const [extraUploading, setExtraUploading] = useState<Record<number, boolean>>({});
   const [editing, setEditing] = useState<Game | null>(null);
   const [form, setForm] = useState<GameFormState>(EMPTY);
+  const editingProductsQuery = useAdminProducts(formOpen && editing ? editing.id : undefined);
+  const anyExtraUploading = Object.values(extraUploading).some(Boolean);
+  const anyIconUploading = iconUploading || anyExtraUploading;
   const [toDelete, setToDelete] = useState<Game | null>(null);
   const toDeleteProducts = useAdminProducts(toDelete?.id);
   const toDeleteCount = toDeleteProducts.data?.products?.length ?? toDelete?.productCount;
@@ -225,7 +247,114 @@ export function AdminGames() {
     (field) => field.providerField === 'player_id2'
   );
 
+  const addExtraCurrency = (preset?: Partial<ExtraCurrencyFormItem>) => {
+    const nextKey = normalizeCurrencyKey(preset?.key ?? '');
+    if (nextKey && form.extraCurrencies.some((item) => normalizeCurrencyKey(item.key) === nextKey)) {
+      toast.error(`La moneda «${nextKey}» ya está agregada.`);
+      return;
+    }
+    setForm({
+      ...form,
+      extraCurrencies: [
+        ...form.extraCurrencies,
+        {
+          key: nextKey,
+          label: preset?.label ?? '',
+          imageUrl: preset?.imageUrl ?? '',
+          emoji: preset?.emoji ?? '',
+          keywords: preset?.keywords ?? '',
+        },
+      ],
+    });
+  };
+
+  const patchExtraCurrency = (index: number, patch: Partial<ExtraCurrencyFormItem>) => {
+    setForm({
+      ...form,
+      extraCurrencies: form.extraCurrencies.map((item, position) =>
+        position === index ? { ...item, ...patch } : item
+      ),
+    });
+  };
+
+  const removeExtraCurrency = (index: number) => {
+    setForm({
+      ...form,
+      extraCurrencies: form.extraCurrencies.filter((_, position) => position !== index),
+    });
+    setExtraUploading((prev) => {
+      const next: Record<number, boolean> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        const idx = Number(k);
+        if (idx < index && v) next[idx] = true;
+        else if (idx > index && v) next[idx - 1] = true;
+      }
+      return next;
+    });
+  };
+
+  const detectedCurrencySuggestions = useMemo(() => {
+    if (!editing) return [];
+    const mainKey = normalizeCurrencyKey(form.currencyLabel);
+    const existingKeys = new Set(form.extraCurrencies.map((c) => normalizeCurrencyKey(c.key)).filter(Boolean));
+    const found = new Map<string, ExtraCurrencyFormItem>();
+    for (const prod of editingProductsQuery.data?.products ?? []) {
+      const rawSub = normalizeCurrencyKey(prod.subcategory);
+      if (rawSub && rawSub !== 'special' && rawSub !== mainKey && !existingKeys.has(rawSub) && !found.has(rawSub)) {
+        const isWow = rawSub === 'wow';
+        found.set(rawSub, {
+          key: rawSub,
+          label: isWow ? 'Monedas WOW' : rawSub.toUpperCase(),
+          imageUrl: '',
+          emoji: isWow ? '✨' : '🪙',
+          keywords: isWow ? 'wow, monedas wow, wow coins' : rawSub,
+        });
+      }
+      if (!found.has('wow') && !existingKeys.has('wow') && /\bwow\b|world\s+of\s+wonder/i.test(prod.name || '')) {
+        found.set('wow', {
+          key: 'wow',
+          label: 'Monedas WOW',
+          imageUrl: '',
+          emoji: '✨',
+          keywords: 'wow, monedas wow, wow coins',
+        });
+      }
+    }
+    return Array.from(found.values());
+  }, [editing, editingProductsQuery.data?.products, form.currencyLabel, form.extraCurrencies]);
+
   const submit = () => {
+    const normalizedExtras = [];
+    const seenKeys = new Set<string>();
+    for (const item of form.extraCurrencies) {
+      const key = normalizeCurrencyKey(item.key);
+      const label = item.label.trim();
+      if (!key) {
+        toast.error('Cada moneda adicional debe tener una clave (ej. wow).');
+        return;
+      }
+      if (!label) {
+        toast.error(`Indica el nombre visible de la moneda «${key}».`);
+        return;
+      }
+      if (seenKeys.has(key)) {
+        toast.error(`La clave de moneda «${key}» está repetida.`);
+        return;
+      }
+      seenKeys.add(key);
+      const keywords = item.keywords
+        .split(',')
+        .map((kw) => kw.trim().toLowerCase())
+        .filter(Boolean);
+      normalizedExtras.push({
+        key,
+        label,
+        imageUrl: item.imageUrl.trim() || null,
+        emoji: item.emoji.trim() || null,
+        ...(keywords.length > 0 ? { keywords } : {}),
+      });
+    }
+
     const payload: Record<string, unknown> = {
       name: form.name.trim(),
       shortName: form.shortName.trim() || form.name.trim(),
@@ -236,6 +365,7 @@ export function AdminGames() {
       currencyLabel: form.currencyLabel.trim(),
       currencyIcon: form.currencyIcon.trim(),
       currencyIconUrl: form.currencyIconUrl.trim(),
+      extraCurrencies: normalizedExtras,
       // Gift cards y keys se entregan como código: no le piden nada al comprador.
       playerFields: !form.requiresPlayerData ? [] : form.playerFields.map((field) => ({
         ...field,
@@ -444,14 +574,14 @@ export function AdminGames() {
 
       <Modal
         open={formOpen}
-        onClose={() => { if (!iconUploading) setFormOpen(false); }}
+        onClose={() => { if (!anyIconUploading) { setExtraUploading({}); setFormOpen(false); } }}
         title={editing ? `Editar ${editing.name}` : 'Nuevo juego'}
         size="lg"
         footer={
           <Button
             fullWidth
             loading={saveGame.isPending}
-            disabled={iconUploading || form.name.trim().length < 2}
+            disabled={anyIconUploading || form.name.trim().length < 2}
             onClick={submit}
           >
             {editing ? 'Guardar cambios' : 'Crear juego'}
@@ -594,6 +724,129 @@ export function AdminGames() {
             folder="monedas"
             hint="Manda sobre el emoji. Se ve junto a la cantidad en cada paquete."
           />
+
+          <div className="rounded-2xl border border-base-600 bg-base-900/50 p-4">
+            <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-white">
+                  Monedas adicionales (juegos con 2+ monedas)
+                </h3>
+                <p className="text-xs text-slate-400">
+                  La moneda principal sigue siendo el respaldo por defecto. Agrega variantes como{' '}
+                  <code className="font-mono">wow</code>, <code className="font-mono">tokens</code> o{' '}
+                  <code className="font-mono">crystals</code>.
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                leftIcon={<Plus className="h-3.5 w-3.5" aria-hidden />}
+                onClick={() => addExtraCurrency()}
+              >
+                Agregar moneda
+              </Button>
+            </div>
+
+            {detectedCurrencySuggestions.length > 0 && (
+              <div className="mb-3 flex flex-wrap items-center gap-1.5">
+                {detectedCurrencySuggestions.map((suggestion) => (
+                  <button
+                    key={suggestion.key}
+                    type="button"
+                    onClick={() => addExtraCurrency(suggestion)}
+                    className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-200 transition hover:border-amber-400 hover:bg-amber-500/20"
+                  >
+                    + Detectar: {suggestion.key}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {form.extraCurrencies.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                Sin monedas adicionales configuradas.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {form.extraCurrencies.map((item, index) => (
+                  <div
+                    key={index}
+                    className="space-y-3 rounded-xl border border-base-600 bg-base-800 p-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold uppercase tracking-wide text-slate-300">
+                        Moneda #{index + 1}
+                        {item.key ? ` · ${item.key}` : ''}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => removeExtraCurrency(index)}
+                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-red-300 transition hover:bg-red-500/15"
+                        aria-label={`Eliminar moneda ${item.key || index + 1}`}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden />
+                        Quitar moneda
+                      </button>
+                    </div>
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <Input
+                        label="Clave / Subcategoría"
+                        value={item.key}
+                        onChange={(event) =>
+                          patchExtraCurrency(index, { key: event.target.value })
+                        }
+                        placeholder="wow"
+                        hint="Coincide con subcategory del producto."
+                      />
+                      <Input
+                        label="Nombre visible"
+                        value={item.label}
+                        onChange={(event) =>
+                          patchExtraCurrency(index, { label: event.target.value })
+                        }
+                        placeholder="Monedas WOW"
+                      />
+                    </div>
+
+                    <div className="grid gap-3 sm:grid-cols-3">
+                      <div className="sm:col-span-2">
+                        <Input
+                          label="Palabras clave (opc.)"
+                          value={item.keywords}
+                          onChange={(event) =>
+                            patchExtraCurrency(index, { keywords: event.target.value })
+                          }
+                          placeholder="wow, monedas wow, wow coins"
+                          hint="Separadas por coma para emparejar por nombre."
+                        />
+                      </div>
+                      <Input
+                        label="Emoji de respaldo"
+                        value={item.emoji}
+                        onChange={(event) =>
+                          patchExtraCurrency(index, { emoji: event.target.value })
+                        }
+                        placeholder="✨"
+                      />
+                    </div>
+
+                    <ImageUpload
+                      label="Imagen de la moneda"
+                      value={item.imageUrl}
+                      onChange={(imageUrl) => patchExtraCurrency(index, { imageUrl })}
+                      onUploadingChange={(uploading) =>
+                        setExtraUploading((prev) => ({ ...prev, [index]: uploading }))
+                      }
+                      folder="monedas"
+                      hint="Sube el icono o pega una URL."
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
 
           {/* --- Datos que se le piden al comprador --- */}
           {form.requiresPlayerData && (<>

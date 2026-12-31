@@ -49,6 +49,8 @@ import {
 } from '@/features/catalog/PlayerFields';
 import { VerifiedPlayerCard } from '@/features/catalog/VerifiedPlayerCard';
 import { resolvePlayerValidationCategory } from '@/features/catalog/validation';
+import { CurrencyIcon } from '@/components/common/CurrencyIcon';
+import { resolveProductCurrencyVisual } from '@/lib/currencyVisual';
 import { PUBG_WOW_CHECKOUT_REMINDER, isPubgWowProduct } from '@/lib/pubg';
 import { PaymentStep } from '@/features/checkout/PaymentStep';
 import {
@@ -452,6 +454,22 @@ function CartGameCard({
               {/* Línea 1 (móvil) / columna izquierda (escritorio): Nombre + badges */}
               <div className="min-w-0 lg:flex-1">
                 <div className="flex items-center gap-1.5">
+                  {game && (() => {
+                    const matchedProd = catalogQuery.data?.products?.find((p) => p.id === item.productId);
+                    const visual = resolveProductCurrencyVisual(game, {
+                      id: item.productId,
+                      gameId: group.gameId,
+                      name: item.productName,
+                      subcategory: matchedProd?.subcategory,
+                    });
+                    return (
+                      <CurrencyIcon
+                        game={game}
+                        visual={visual}
+                        className={visual.badgeText ? 'h-4 rounded px-1 text-[8px]' : 'h-4 w-4 text-sm'}
+                      />
+                    );
+                  })()}
                   <p className="min-w-0 flex-1 truncate text-sm font-semibold text-white lg:flex-none">
                     {item.productName}
                   </p>

@@ -12,9 +12,12 @@ import { formatBs, formatUsd } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { useVirtualKeyboardOpen } from '@/hooks/useVirtualKeyboardOpen';
 import { setPurchaseBarState } from '@/features/catalog/purchaseBarState';
-import type { PublicProduct } from '@/types/models';
+import { CurrencyIcon } from '@/components/common/CurrencyIcon';
+import { resolveProductCurrencyVisual } from '@/lib/currencyVisual';
+import type { Game, PublicProduct } from '@/types/models';
 
 interface PurchaseBarProps {
+  game?: Game | null;
   product: PublicProduct | null;
   quantity: number;
   onQuantityChange: (quantity: number) => void;
@@ -41,6 +44,7 @@ interface PurchaseBarProps {
 const MAX_QUANTITY = 10;
 
 export function PurchaseBar({
+  game,
   product,
   quantity,
   onQuantityChange,
@@ -59,6 +63,7 @@ export function PurchaseBar({
   const limit = Math.max(1, Math.min(MAX_QUANTITY, maxQuantity));
   const fallbackBs = product ? product.priceBs * quantity : 0;
   const fallbackUsd = product ? product.priceUsd * quantity : 0;
+  const currencyVisual = product && game ? resolveProductCurrencyVisual(game, product) : null;
   const barRef = useRef<HTMLDivElement | null>(null);
   const isKeyboardOpen = useVirtualKeyboardOpen();
   const hasProduct = Boolean(product);
@@ -114,8 +119,21 @@ export function PurchaseBar({
                 cifras en bolívares no cabe junto al selector y el botón. */}
             <div className="flex flex-col gap-2.5 sm:flex-row sm:items-end sm:justify-between sm:gap-3">
               <div className="min-w-0">
-                <p className="truncate text-xs text-slate-400">
-                  {quantity > 1 ? `${quantity}× ${product.name}` : product.name}
+                <p className="flex min-w-0 items-center gap-1.5 truncate text-xs text-slate-400">
+                  {currencyVisual && (
+                    <CurrencyIcon
+                      game={game}
+                      visual={currencyVisual}
+                      className={
+                        currencyVisual.badgeText
+                          ? 'h-4 rounded px-1 text-[8px]'
+                          : 'h-4 w-4 text-sm'
+                      }
+                    />
+                  )}
+                  <span className="truncate">
+                    {quantity > 1 ? `${quantity}× ${product.name}` : product.name}
+                  </span>
                 </p>
                 {warningNote && (
                   <p className="mt-0.5 truncate text-[11px] font-medium text-amber-300">

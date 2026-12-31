@@ -33,6 +33,7 @@ import {
   round,
 } from '../lib/money';
 import { slugify } from '../lib/ids';
+import { normalizeExtraCurrencies } from '../lib/currencyVisual';
 import type { NonDirectPricingRule, ProductPricingMode } from '../types/models';
 import { MAX_DISCOUNT_PERCENT, TIER_ORDER, isDirectRechargeGame, normalizeLadder } from '../lib/tiers';
 import { requireAuth, requireStaff, requireAdmin, currentUser } from '../middleware/auth';
@@ -1051,6 +1052,14 @@ const playerFieldSchema = z.object({
   sensitive: z.boolean().default(false),
 });
 
+const extraCurrencySchema = z.object({
+  key: z.string().trim().min(1).max(40),
+  label: z.string().trim().min(1).max(40),
+  imageUrl: z.string().trim().max(500).nullable().optional(),
+  emoji: z.string().trim().max(12).nullable().optional(),
+  keywords: z.array(z.string().trim().max(40)).max(12).optional(),
+});
+
 const gameSchema = z.object({
   name: z.string().trim().min(2).max(120),
   shortName: z.string().trim().min(2).max(120).optional(),
@@ -1063,6 +1072,7 @@ const gameSchema = z.object({
   currencyLabel: z.string().trim().min(1).max(30),
   currencyIcon: z.string().trim().max(8).optional(),
   currencyIconUrl: z.string().trim().max(500).optional(),
+  extraCurrencies: z.array(extraCurrencySchema).max(12).optional(),
   // Vacío sólo para gift cards y keys, que no piden datos del jugador.
   // Central One puede pedir más de tres datos (la sync no los recorta).
   playerFields: z.array(playerFieldSchema).max(10).optional(),
@@ -1207,6 +1217,9 @@ adminRouter.post(
       currencyLabel: body.currencyLabel,
       currencyIcon: body.currencyIcon ?? '🎮',
       currencyIconUrl: body.currencyIconUrl ?? '',
+      extraCurrencies: body.extraCurrencies
+        ? normalizeExtraCurrencies(body.extraCurrencies, { onDuplicate: 'throw' })
+        : [],
       playerFields,
       // Sólo Free Fire valida el ID contra el juego; el resto acepta cualquier
       // número. Se asume lo conservador y la tienda pedirá confirmarlo.
@@ -1250,6 +1263,9 @@ adminRouter.patch(
 
     const current = await catalog.getGame(id);
     const patch: Record<string, unknown> = { ...body };
+    if (body.extraCurrencies !== undefined) {
+      patch.extraCurrencies = normalizeExtraCurrencies(body.extraCurrencies, { onDuplicate: 'throw' });
+    }
     if (body.provider !== undefined) {
       const requestedCanonical = providersService.normalizeProviderId(body.provider);
       const currentCanonical = providersService.normalizeProviderId(current.provider);

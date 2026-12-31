@@ -63,6 +63,8 @@ import { playUiPop } from '@/lib/uiSounds';
 import { getLevelUpEligibility } from '@/lib/freeFireLevelUp';
 import { resolveRegionInfo, extractPackageRegionNotice, compareCatalogGames } from '@/lib/regions';
 import { isNonRepeatableCartProduct, resolveMaxCartQuantity } from '@/lib/cartProductRules';
+import { CurrencyIcon } from '@/components/common/CurrencyIcon';
+import { resolveCurrencyVariantVisual } from '@/lib/currencyVisual';
 import {
   PUBG_WOW_CHECKOUT_REMINDER,
   classifyPubgMobileProduct,
@@ -1597,6 +1599,29 @@ export function GamePage() {
                 {availableTabs.map((t) => {
                   const Icon = t.icon;
                   const isActive = activeTab === t.key;
+                  const tabVisual =
+                    isPubgGlobal && t.key === 'auto'
+                      ? {
+                          source: 'main' as const,
+                          key: null,
+                          label: game?.currencyLabel || 'UC',
+                          imageUrl: game?.currencyIconUrl?.trim() || null,
+                          emoji: game?.currencyIcon?.trim() || null,
+                          badgeText: null,
+                        }
+                      : isPubgGlobal && t.key === 'wow'
+                        ? resolveCurrencyVariantVisual(game, 'wow')
+                        : t.key === 'auto' && game?.currencyIconUrl?.trim()
+                          ? {
+                              source: 'main' as const,
+                              key: null,
+                              label: game.currencyLabel || 'Monedas',
+                              imageUrl: game.currencyIconUrl.trim(),
+                              emoji: null,
+                              badgeText: null,
+                            }
+                          : null;
+                  const showTabVisual = Boolean(tabVisual && (tabVisual.imageUrl || (t.key === 'wow' && tabVisual.emoji)));
                   return (
                     <button
                       key={t.key}
@@ -1622,7 +1647,15 @@ export function GamePage() {
                           : 'text-slate-400 hover:text-white'
                       )}
                     >
-                      <Icon className="h-3 w-3 shrink-0" aria-hidden />
+                      {showTabVisual ? (
+                        <CurrencyIcon
+                          game={game}
+                          visual={tabVisual}
+                          className="h-3.5 w-3.5 text-xs"
+                        />
+                      ) : (
+                        <Icon className="h-3 w-3 shrink-0" aria-hidden />
+                      )}
                       <span className="truncate">{t.label}</span>
                     </button>
                   );
@@ -1868,6 +1901,7 @@ export function GamePage() {
       </div>
 
       <PurchaseBar
+        game={game}
         product={selected}
         quantity={quantity}
         onQuantityChange={setQuantity}
