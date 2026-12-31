@@ -202,6 +202,8 @@ export interface ValidatePlayerParams {
   gameSlug: string;
   playerId: string;
   serverId?: string | null;
+  /** Cuando es `false` (ej. `/api/bot/validate-player`), no escribe en `playerIdCache`. */
+  persistCache?: boolean;
 }
 
 export type PlayerValidationStatus = 'valid' | 'invalid' | 'unverified';
@@ -365,20 +367,22 @@ export async function validatePlayerId(
           : null;
 
       // Guardar en caché sin bloquear si falla la escritura
-      playerIdCache()
-        .doc(cacheKey)
-        .set({
-          gameSlug: gameConfig.gameSlug,
-          playerId,
-          serverId: serverId || null,
-          playerName,
-          status: 'valid',
-          cachedAt: now(),
-          updatedAt: now(),
-        })
-        .catch((err) => {
-          log.warn('Fallo al escribir en playerIdCache', { error: String(err) });
-        });
+      if (params.persistCache !== false) {
+        playerIdCache()
+          .doc(cacheKey)
+          .set({
+            gameSlug: gameConfig.gameSlug,
+            playerId,
+            serverId: serverId || null,
+            playerName,
+            status: 'valid',
+            cachedAt: now(),
+            updatedAt: now(),
+          })
+          .catch((err) => {
+            log.warn('Fallo al escribir en playerIdCache', { error: String(err) });
+          });
+      }
 
       return {
         status: 'valid',

@@ -103,6 +103,14 @@ export const SYNC_SECRET_KEY = defineSecret('SYNC_SECRET_KEY');
  */
 export const WHATSAPP_LINK_WEBHOOK_SECRET = defineSecret('WHATSAPP_LINK_WEBHOOK_SECRET');
 
+/**
+ * API key Server-to-Server para `/api/bot/*` desde `refillbot-pro`.
+ * Vive en Secret Manager; el mismo valor va en `BOT_API_KEY` del .env del bot.
+ *
+ *   firebase functions:secrets:set BOT_API_KEY --project refill-e254f
+ */
+export const BOT_API_KEY = defineSecret('BOT_API_KEY');
+
 /** Todos los secretos que necesita la función `api`. */
 export const API_SECRETS = [
   PABILO_API_KEY,
@@ -118,6 +126,7 @@ export const API_SECRETS = [
   GMAIL_APP_PASSWORD,
   SYNC_SECRET_KEY,
   WHATSAPP_LINK_WEBHOOK_SECRET,
+  BOT_API_KEY,
   TELEGRAM_SUPPORT_BOT_TOKEN,
   TELEGRAM_SUPPORT_WEBHOOK_SECRET,
 ];
@@ -178,6 +187,22 @@ export const whatsappLinkWebhookSecret = (): string | null => {
     // Fuera de Cloud Functions el secreto no está enlazado.
   }
   if (!raw) raw = fromEnv('WHATSAPP_LINK_WEBHOOK_SECRET', '');
+  if (isPlaceholder(raw)) return null;
+  return raw;
+};
+
+/**
+ * API key Server-to-Server para los endpoints `/api/bot/*` consumidos por `refillbot-pro`.
+ * Devuelve `null` si no está configurada o contiene un marcador placeholder.
+ */
+export const botApiKey = (): string | null => {
+  let raw = '';
+  try {
+    raw = BOT_API_KEY.value().trim();
+  } catch {
+    // Fuera de Cloud Functions el secreto no está enlazado.
+  }
+  if (!raw) raw = fromEnv('BOT_API_KEY', '');
   if (isPlaceholder(raw)) return null;
   return raw;
 };

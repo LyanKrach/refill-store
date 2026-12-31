@@ -79,6 +79,7 @@ import type {
   Order,
   OrderBusinessEstado,
   OrderCartItem,
+  OrderChannel,
   OrderCreatorRef,
   OrderPricing,
   OrderStatus,
@@ -1098,6 +1099,19 @@ export interface CreateCartOrderItemInput {
   manualData?: Record<string, string> | null;
 }
 
+export interface CreateCartOrderBotMeta {
+  source: string;
+  canal: OrderChannel;
+  customerSource: 'whatsapp_registered' | 'whatsapp_guest';
+  isGuestWhatsapp: boolean;
+  customerName?: string | null;
+  customerPhone?: string | null;
+  customerPhoneNormalized?: string | null;
+  whatsappRawJid?: string | null;
+  chatJid?: string | null;
+  skipEmailVerification?: boolean;
+}
+
 export interface CreateCartOrderInput {
   items: CreateCartOrderItemInput[];
   couponCode?: string | null;
@@ -1112,6 +1126,7 @@ export interface CreateCartOrderInput {
   customerNote?: string | null;
   ip: string | null;
   userAgent: string | null;
+  botMeta?: CreateCartOrderBotMeta;
 }
 
 /** Reparte un descuento entero en centavos de forma proporcional (largest-remainder). */
@@ -1357,7 +1372,9 @@ export async function createCartOrder(
   const config = await getConfig();
   assertStoreNotInMaintenance(config, user);
   usersService.assertNotBanned(profile);
-  await usersService.assertEmailVerified(user, profile);
+  if (input.botMeta?.skipEmailVerification !== true) {
+    await usersService.assertEmailVerified(user, profile);
+  }
 
   // Cargar juegos y productos únicos en paralelo.
   const uniqueGameIds = [...new Set(input.items.map((i) => i.gameId))];
@@ -1748,9 +1765,32 @@ export async function createCartOrder(
       code: orderCode,
       uid: user.uid,
       userId: user.uid,
-      canal: 'WEB',
-      origen: 'WEB',
-      clienteContacto: firstPhone ?? firstEmail ?? user.email ?? '',
+      canal: input.botMeta?.canal ?? 'WEB',
+      origen: input.botMeta?.canal ?? 'WEB',
+      ...(input.botMeta
+        ? {
+            source: input.botMeta.source,
+            customerSource: input.botMeta.customerSource,
+            isGuestWhatsapp: input.botMeta.isGuestWhatsapp,
+            ...(input.botMeta.customerName !== undefined
+              ? { customerName: input.botMeta.customerName }
+              : {}),
+            ...(input.botMeta.customerPhone !== undefined
+              ? { customerPhone: input.botMeta.customerPhone }
+              : {}),
+            ...(input.botMeta.customerPhoneNormalized !== undefined
+              ? { customerPhoneNormalized: input.botMeta.customerPhoneNormalized }
+              : {}),
+            ...(input.botMeta.whatsappRawJid !== undefined
+              ? { whatsappRawJid: input.botMeta.whatsappRawJid }
+              : {}),
+            ...(input.botMeta.chatJid !== undefined
+              ? { chatJid: input.botMeta.chatJid }
+              : {}),
+          }
+        : {}),
+      clienteContacto:
+        input.botMeta?.customerPhoneNormalized ?? firstPhone ?? firstEmail ?? user.email ?? '',
       juego: rootSummary.gameName,
       paqueteNombre: rootSummary.productName,
       productIds,

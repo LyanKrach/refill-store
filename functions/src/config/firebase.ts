@@ -85,6 +85,8 @@ export const COLLECTIONS = {
   userPasskeys: 'userPasskeys',
   /** Challenges efímeros de un solo uso para registro/login WebAuthn (TTL 5 min). */
   passkeyChallenges: 'passkeyChallenges',
+  /** Llaves de idempotencia del checkout final Server-to-Server (`/api/bot/orders/cart-checkout`). */
+  botIdempotency: 'botIdempotency',
 } as const;
 
 export const CONFIG_DOC_ID = 'app';
@@ -122,6 +124,7 @@ export const reviews = () => db.collection(COLLECTIONS.reviews);
 export const orderFeedback = () => db.collection(COLLECTIONS.orderFeedback);
 export const userPasskeys = () => db.collection(COLLECTIONS.userPasskeys);
 export const passkeyChallenges = () => db.collection(COLLECTIONS.passkeyChallenges);
+export const botIdempotency = () => db.collection(COLLECTIONS.botIdempotency);
 export const configDoc = () => db.collection(COLLECTIONS.config).doc(CONFIG_DOC_ID);
 /** Configuración privada de la tienda (alertas, adminNumber, márgenes, email). */
 export const privateAppConfigDoc = () => db.collection('privateConfig').doc('app');

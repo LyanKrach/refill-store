@@ -21,6 +21,7 @@ import { webhooksRouter } from './routes/webhooks.routes';
 import { authRouter } from './routes/auth.routes';
 import { passkeysRouter } from './routes/passkeys.routes';
 import { notificationsRouter } from './routes/notifications.routes';
+import { botRouter } from './routes/bot.routes';
 
 export function createApp() {
   const app = express();
@@ -57,6 +58,8 @@ export function createApp() {
       path.startsWith('/health/') ||
       path === '/orders/sync-whatsapp' ||
       path.startsWith('/orders/sync-whatsapp/') ||
+      path === '/bot' ||
+      path.startsWith('/bot/') ||
       path === '/webhooks' ||
       path.startsWith('/webhooks/');
     if (excluded) return next();
@@ -131,6 +134,7 @@ export function createApp() {
   mount('/auth', authRouter);
   mount('/orders', whatsappSyncRouter);
   mount('/orders', ordersRouter);
+  mount('/bot', botRouter);
   mount('/cart', cartRouter);
   mount('/me', meRouter);
   mount('/notifications', notificationsRouter);
