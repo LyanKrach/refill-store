@@ -273,6 +273,8 @@ export interface Product {
   /** Sólo aplica si `fulfillment` es `manual`. */
   manualFlow: ManualFlow;
   kind: ProductKind;
+  /** Subcategoría opcional para separar variantes dentro de un mismo juego (ej. PUBG `uc` | `wow` | `special`). */
+  subcategory?: 'uc' | 'wow' | 'special' | null;
   /** Cantidad base de moneda del juego (sin bono). */
   amount: number;
   /** Bono incluido. */

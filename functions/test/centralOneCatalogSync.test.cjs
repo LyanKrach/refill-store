@@ -2038,3 +2038,127 @@ test('mapCentralOneCatalog + planCentralOneCombos excluyen los 9 sin bono y mant
     }
   }
 });
+
+test('PUBG Mobile (GLOBAL): UC y monedas WOW coexisten sin colisionar y Prime/packs se clasifican como special', () => {
+  const denoms = [
+    [60, 0.9085, 0.8888],
+    [325, 4.6164, 4.6157],
+    [660, 9.2398, 9.2314],
+    [1800, 22.6808, 23.0684],
+    [3850, 45.7941, 46.1469],
+    [8100, 90.4117, 92.3039],
+  ];
+
+  for (const [amount] of denoms) {
+    const ucKey = sync.deduplicationKeyForOffer(
+      {
+        productId: `uc-${amount}`,
+        kind: 'package',
+        label: `${amount} UC`,
+        amount,
+        bonus: 0,
+        preserveDistinct: false,
+      },
+      'UC'
+    );
+    const wowEsKey = sync.deduplicationKeyForOffer(
+      {
+        productId: `wow-es-${amount}`,
+        kind: 'package',
+        label: `${amount} monedas WOW`,
+        amount,
+        bonus: 0,
+        preserveDistinct: false,
+      },
+      'UC'
+    );
+    const wowEnKey = sync.deduplicationKeyForOffer(
+      {
+        productId: `wow-en-${amount}`,
+        kind: 'package',
+        label: `${amount} WOW Coins`,
+        amount,
+        bonus: 0,
+        preserveDistinct: false,
+      },
+      'UC'
+    );
+    assert.notEqual(ucKey, wowEsKey, `No debe colisionar ${amount} UC con ${amount} monedas WOW`);
+    assert.notEqual(ucKey, wowEnKey, `No debe colisionar ${amount} UC con ${amount} WOW Coins`);
+    assert.equal(wowEsKey, wowEnKey, `Equivalentes puros WOW de ${amount} deben compartir clave`);
+  }
+
+  const base = {
+    category: 'gaming_topup',
+    status: 'active',
+    currency: 'USD',
+    product_family_id: 'pubg-mobile',
+    product_family_name: 'PUBG Mobile',
+    region: 'GLOBAL',
+    target_fields: ['player_id'],
+  };
+
+  const catalog = [
+    ...denoms.map(([amount, ucCost]) => ({
+      ...base,
+      product_id: `uc-${amount}`,
+      name: `${amount} UC`,
+      reseller_price: String(ucCost),
+    })),
+    ...denoms.map(([amount, , wowCost]) => ({
+      ...base,
+      product_id: `wow-${amount}`,
+      name: `${amount} monedas WOW`,
+      reseller_price: String(wowCost),
+    })),
+    { ...base, product_id: 'prime-1w', name: 'Prime (1 Week)', reseller_price: '0.3434' },
+    { ...base, product_id: 'prime-1m', name: 'Prime (1 mes)', reseller_price: '0.8484' },
+    { ...base, product_id: 'prime-plus-1m', name: 'Prime Plus (1 mes)', reseller_price: '8.5749' },
+    { ...base, product_id: 'prime-6m', name: 'Prime (6 meses)', reseller_price: '5.1409' },
+    { ...base, product_id: 'prime-plus-6m', name: 'Prime Plus (6 Months)', reseller_price: '51.4191' },
+    { ...base, product_id: 'prime-12m', name: 'Prime (12 meses)', reseller_price: '10.2919' },
+    { ...base, product_id: 'prime-plus-12m', name: 'Prime Plus (12 Months)', reseller_price: '102.8382' },
+    { ...base, product_id: 'first-purchase', name: 'First Purchase Pack', reseller_price: '0.8484' },
+    { ...base, product_id: 'mythic-emblem', name: 'Mythic Emblem Pack', reseller_price: '4.2925' },
+    { ...base, product_id: 'paq-emblema', name: 'Paquete semanal de emblema mítico', reseller_price: '2.525' },
+    { ...base, product_id: 'elite-pass', name: 'Pase Élite NV1-100', reseller_price: '10.1202' },
+    {
+      category: 'gaming_topup',
+      status: 'active',
+      currency: 'USD',
+      product_family_id: 'rainbow-six-mobile',
+      product_family_name: 'Rainbow Six Mobile',
+      region: 'GLOBAL',
+      target_fields: ['player_id'],
+      product_id: 'r6-first',
+      name: '250 Platinum (FIRST PURCHASE ONLY)',
+      reseller_price: '2.00',
+    },
+  ];
+
+  const mapping = sync.mapCentralOneCatalog(catalog);
+  const pubg = mapping.games.find((g) => g.id === sync.PUBG_MOBILE_GLOBAL_GAME_ID);
+  assert.ok(pubg);
+
+  const ucOffers = pubg.offers.filter((o) => o.subcategory === 'uc');
+  const wowOffers = pubg.offers.filter((o) => o.subcategory === 'wow');
+  const specialOffers = pubg.offers.filter((o) => o.subcategory === 'special');
+
+  assert.deepEqual(
+    ucOffers.map((o) => o.amount).sort((a, b) => a - b),
+    [60, 325, 660, 1800, 3850, 8100]
+  );
+  assert.deepEqual(
+    wowOffers.map((o) => o.amount).sort((a, b) => a - b),
+    [60, 325, 660, 1800, 3850, 8100]
+  );
+  assert.ok(ucOffers.every((o) => o.kind === 'package'));
+  assert.ok(wowOffers.every((o) => o.kind === 'package'));
+  assert.equal(specialOffers.length, 11);
+  assert.ok(specialOffers.every((o) => o.kind === 'special'));
+
+  const r6 = mapping.games.find((g) => g.id === 'co-topup-rainbow-six-mobile-global');
+  assert.ok(r6);
+  assert.equal(r6.offers[0].kind, 'package');
+});
+

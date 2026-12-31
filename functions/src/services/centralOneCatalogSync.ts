@@ -432,7 +432,33 @@ function levelOf(label: string): number | null {
 const LEVEL_UP_PASS = /level\s*up\s*pass/i;
 const LEVEL_UP = /\b(level\s*up|subida\s+de\s+nivel|nivel\s*\d+|lvl\s*\d*)\b/i;
 const SPECIAL_WORDS =
-  /\b(pass|pase|membership|membres[ií]a|card|tarjeta|bundle|cofre|chest|bag|bolsa|evo|subscription|suscripci[oó]n|weekly|monthly|semanal|mensual|pack|giftpack|reward|rewards|reserve|rental|voucher|deal|box|crate|ticket|vip)\b/i;
+  /\b(pass|pase|membership|membres[ií]a|card|tarjeta|bundle|cofre|chest|bag|bolsa|evo|subscription|suscripci[oó]n|weekly|monthly|semanal|mensual|pack|giftpack|reward|rewards|reserve|rental|voucher|deal|box|crate|ticket|vip|prime|paquete|emblema|mythic\s+emblem|first\s+purchase\s+pack|primera\s+compra)\b/i;
+
+export const PUBG_MOBILE_GLOBAL_GAME_ID = 'co-topup-pubg-mobile-global';
+const PUBG_WOW_LABEL_RE = /\b(?:wow|world\s+of\s+wonder)\b/i;
+
+/** Detecta juegos de PUBG Mobile (por id o nombre). */
+export function isPubgMobileGame(idOrName?: string | null): boolean {
+  const s = (idOrName ?? '').toLowerCase();
+  return s.includes('pubg-mobile') || s.includes('pubg_mobile') || (s.includes('pubg') && s.includes('mobile'));
+}
+
+/** Detecta paquetes de monedas WOW (World of Wonder) en PUBG Mobile. */
+export function isPubgWowLabel(label?: string | null): boolean {
+  return PUBG_WOW_LABEL_RE.test(label ?? '');
+}
+
+/** Clasifica un producto de PUBG Mobile en `uc`, `wow` o `special`. */
+export function classifyPubgMobileSubcategory(product: {
+  name?: string | null;
+  kind?: ProductKind | string | null;
+}): 'uc' | 'wow' | 'special' {
+  const name = (product.name ?? '').trim();
+  if (product.kind === 'special' || product.kind === 'level_up') return 'special';
+  if (classifyCentralOneKind(name, 'topup') === 'special') return 'special';
+  if (isPubgWowLabel(name)) return 'wow';
+  return 'uc';
+}
 
 /**
  * Naturaleza comercial de una oferta (D5).
@@ -824,6 +850,7 @@ export interface CentralOneOffer {
   /** `status === 'active'` y con stock (o stock no informado). */
   providerAvailable: boolean;
   kind: ProductKind;
+  subcategory?: 'uc' | 'wow' | 'special' | null;
   amount: number;
   bonus: number;
   /** Claves de `target_payload` (`[]` en gift cards). */
@@ -978,7 +1005,9 @@ function normalizeOfferUnit(raw: string): string {
 }
 
 const PURE_DENOM_DISALLOWED =
-  /\((?:android|ios|pc|xbox|ps|nintendo|steam)\)|\b(?:wow|bp|season|day|days|dias|días|month|months|week|weeks|rental|pin|usd|eur|brl|kzt|pack|reward|rewards|reserve|deal|voucher|ticket|vip|x\d+)\b|&/i;
+  /\((?:android|ios|pc|xbox|ps|nintendo|steam)\)|\b(?:wow|world\s+of\s+wonder|bp|season|day|days|dias|días|month|months|week|weeks|rental|pin|usd|eur|brl|kzt|pack|reward|rewards|reserve|deal|voucher|ticket|vip|x\d+)\b|&/i;
+const PURE_WOW_COIN_RE =
+  /^\s*\d[\d.,]*(?:\s*\+\s*\d[\d.,]*)?\s+(?:(?:monedas?|coins?)\s+wow|wow(?:\s+(?:monedas?|coins?))?)\s*$/i;
 const PURE_DENOM_SUFFIX =
   /^\s*\d[\d.,]*(?:\s*\+\s*\d[\d.,]*)?(?:\s+([a-zA-Z\u00C0-\u017F]{2,20}))?(?:\s*\([^)]*bono[^)]*\))?\s*$/i;
 const PURE_DENOM_PREFIX =
@@ -999,6 +1028,10 @@ export function deduplicationKeyForOffer(
     return `level_up:${offer.amount > 0 ? offer.amount : normalizeOfferKey(offer.label)}`;
   }
   const label = (offer.label ?? '').trim();
+  // Las monedas WOW (PUBG) nunca deben agruparse ni competir por precio con UC.
+  if (offer.kind === 'package' && offer.amount > 0 && PURE_WOW_COIN_RE.test(label)) {
+    return `pkg:${offer.amount}:${offer.bonus}:wow`;
+  }
   if (offer.kind === 'package' && offer.amount > 0 && !PURE_DENOM_DISALLOWED.test(label)) {
     const suffixMatch = label.match(PURE_DENOM_SUFFIX);
     const prefixMatch = suffixMatch ? null : label.match(PURE_DENOM_PREFIX);
@@ -1272,6 +1305,10 @@ export function mapCentralOneCatalog(
           : distinctBooyah && isLimitedFreeFireBooyah(item, stock)
             ? 'LIMITADO'
             : null;
+      const subcategory =
+        family === 'topup' && isPubgMobileGame(id)
+          ? classifyPubgMobileSubcategory({ name: label, kind })
+          : undefined;
       offers.push({
         docId: coProductId(id, item.product_id),
         productId: item.product_id,
@@ -1283,6 +1320,7 @@ export function mapCentralOneCatalog(
         stock,
         providerAvailable: stock === null || stock > 0,
         kind,
+        ...(subcategory ? { subcategory } : {}),
         amount,
         bonus,
         targetFields,
@@ -2935,6 +2973,7 @@ function upsertGame(
           fulfillment: 'auto',
           manualFlow: 'notify',
           kind: offer.kind,
+          ...(offer.subcategory ? { subcategory: offer.subcategory } : {}),
           amount: offer.amount,
           bonus: offer.bonus,
           costUsd: offer.costUsd,
@@ -3041,8 +3080,18 @@ function upsertGame(
             sortOrder: offer.sortOrder,
           }
         : {};
+    const pubgCategoryPatch =
+      plan.family === 'topup' && isPubgMobileGame(plan.id)
+        ? {
+            kind: offer.kind,
+            subcategory: offer.subcategory ?? classifyPubgMobileSubcategory({ name: offer.label, kind: offer.kind }),
+            ...(current.kind !== offer.kind ? { sortOrder: offer.sortOrder } : {}),
+          }
+        : {};
     const changed = changedPatch(current, {
-      ...(offer.preserveDistinct ? { name: offer.label, badge: offer.badge ?? null } : { ...robloxNamePatch, ...bloodStrikePatch }),
+      ...(offer.preserveDistinct
+        ? { name: offer.label, badge: offer.badge ?? null }
+        : { ...robloxNamePatch, ...bloodStrikePatch, ...pubgCategoryPatch }),
       provider: 'centralone',
       providerOfferId: offer.productId,
       providerSku: offer.providerSku ?? null,

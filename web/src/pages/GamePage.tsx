@@ -16,6 +16,7 @@ import {
   ChevronDown,
   ChevronLeft,
   Flame,
+  Gamepad2,
   HelpCircle,
   Loader2,
   Sparkles,
@@ -62,9 +63,15 @@ import { playUiPop } from '@/lib/uiSounds';
 import { getLevelUpEligibility } from '@/lib/freeFireLevelUp';
 import { resolveRegionInfo, extractPackageRegionNotice, compareCatalogGames } from '@/lib/regions';
 import { isNonRepeatableCartProduct, resolveMaxCartQuantity } from '@/lib/cartProductRules';
+import {
+  PUBG_WOW_CHECKOUT_REMINDER,
+  classifyPubgMobileProduct,
+  isPubgMobileGlobalGame,
+  isPubgWowProduct,
+} from '@/lib/pubg';
 import type { PricePreview, PublicProduct } from '@/types/models';
 
-type Tab = 'auto' | 'evo' | 'manual' | 'level_up';
+type Tab = 'auto' | 'wow' | 'evo' | 'manual' | 'level_up';
 
 const ROBLOX_RULES_ACK_KEY = 'refill_roblox_user_rules_ack_v1';
 
@@ -178,6 +185,7 @@ export function GamePage() {
   const verifyTimerRef = useRef<number | null>(null);
   const profileRetryAbortRef = useRef<AbortController | null>(null);
   const profileRetryTimerRef = useRef<number | null>(null);
+  const lastSyncedPubgPkgRef = useRef<string | null>(null);
   const lastVerifiedKeyRef = useRef('');
   const verifyPlayerIdRef = useRef<(auto?: boolean) => Promise<void>>(async () => {});
 
@@ -192,6 +200,7 @@ export function GamePage() {
 
   const game = catalog.data?.game;
   const isRobloxUser = isRobloxUserGame(game);
+  const isPubgGlobal = isPubgMobileGlobalGame(game);
   // El perfil enriquecido sólo existe para Free Fire; el resto de juegos
   // conserva exactamente su flujo actual.
   const isFreeFireGame = /free[\s-]?fire/i.test(
@@ -259,15 +268,35 @@ export function GamePage() {
 
   const isEvoProduct = (name?: string) => /\b(evo|fragmento|caja.*evo)\b/i.test(name || '');
 
+  const pubgGroups = useMemo(() => {
+    if (!isPubgGlobal || isGiftCard) return null;
+    const uc: PublicProduct[] = [];
+    const wow: PublicProduct[] = [];
+    const special: PublicProduct[] = [];
+    for (const p of products) {
+      const group = classifyPubgMobileProduct(p);
+      if (group === 'wow') wow.push(p);
+      else if (group === 'special') special.push(p);
+      else uc.push(p);
+    }
+    uc.sort((a, b) => (a.amount + (a.bonus || 0)) - (b.amount + (b.bonus || 0)) || a.priceUsd - b.priceUsd);
+    wow.sort((a, b) => (a.amount + (a.bonus || 0)) - (b.amount + (b.bonus || 0)) || a.priceUsd - b.priceUsd);
+    special.sort((a, b) => a.priceUsd - b.priceUsd || (a.name || '').localeCompare(b.name || '', 'es'));
+    return { uc, wow, special };
+  }, [isPubgGlobal, isGiftCard, products]);
+
   const evoProducts = useMemo(() => {
-    if (isGiftCard) return [];
+    if (isGiftCard || pubgGroups) return [];
     return products
       .filter((p) => isEvoProduct(p.name))
       .sort((a, b) => a.priceUsd - b.priceUsd);
-  }, [isGiftCard, products]);
+  }, [isGiftCard, pubgGroups, products]);
+
+  const wowProducts = useMemo(() => (pubgGroups ? pubgGroups.wow : []), [pubgGroups]);
 
   const specials = useMemo(() => {
     if (isGiftCard) return [];
+    if (pubgGroups) return pubgGroups.special;
     const hasAuto = products.some((p) => p.kind !== 'level_up' && !isEvoProduct(p.name) && p.fulfillment === 'auto');
     return products.filter((p) => {
       if (p.kind === 'level_up') return false;
@@ -277,15 +306,16 @@ export function GamePage() {
       if (hasAuto && p.fulfillment === 'manual') return true;
       return false;
     });
-  }, [isGiftCard, products]);
+  }, [isGiftCard, pubgGroups, products]);
 
   const currencyProducts = useMemo(() => {
     if (isGiftCard) return [];
+    if (pubgGroups) return pubgGroups.uc;
     const specialIds = new Set(specials.map((p) => p.id));
     const levelUpIds = new Set(levelUp.map((p) => p.id));
     const evoIds = new Set(evoProducts.map((p) => p.id));
     return products.filter((p) => !specialIds.has(p.id) && !levelUpIds.has(p.id) && !evoIds.has(p.id));
-  }, [isGiftCard, products, specials, levelUp, evoProducts]);
+  }, [isGiftCard, pubgGroups, products, specials, levelUp, evoProducts]);
 
   const availableTabs = useMemo(() => {
     if (isGiftCard) return [];
@@ -295,6 +325,13 @@ export function GamePage() {
         key: 'auto',
         label: game?.currencyLabel || 'Recargas',
         icon: Zap,
+      });
+    }
+    if (wowProducts.length > 0) {
+      tabs.push({
+        key: 'wow',
+        label: 'WOW',
+        icon: Gamepad2,
       });
     }
     if (evoProducts.length > 0) {
@@ -319,7 +356,7 @@ export function GamePage() {
       });
     }
     return tabs;
-  }, [isGiftCard, currencyProducts.length, evoProducts.length, levelUp.length, specials.length, game?.currencyLabel]);
+  }, [isGiftCard, currencyProducts.length, wowProducts.length, evoProducts.length, levelUp.length, specials.length, game?.currencyLabel]);
 
   // Solo mostrar pestañas si NO es Gift Card y hay más de 1 categoría con paquetes reales
   const showTabs = !isGiftCard && availableTabs.length > 1;
@@ -330,13 +367,21 @@ export function GamePage() {
     return availableTabs[0]?.key ?? 'auto';
   }, [showTabs, availableTabs, tab]);
 
+  const tabProductsMap = useMemo<Record<Tab, PublicProduct[]>>(
+    () => ({
+      auto: currencyProducts,
+      wow: wowProducts,
+      evo: evoProducts,
+      level_up: levelUp,
+      manual: specials,
+    }),
+    [currencyProducts, wowProducts, evoProducts, levelUp, specials]
+  );
+
   const visible = useMemo(() => {
     let list: PublicProduct[];
     if (!showTabs) list = products;
-    else if (activeTab === 'evo') list = evoProducts;
-    else if (activeTab === 'level_up') list = levelUp;
-    else if (activeTab === 'manual') list = specials;
-    else list = currencyProducts;
+    else list = tabProductsMap[activeTab] ?? currencyProducts;
 
     // Blindaje defensivo de deduplicación visual:
     // Evita renderizar dos tarjetas repetidas de la misma denominación en la misma pestaña
@@ -348,7 +393,9 @@ export function GamePage() {
       if (isPkg && p.amount > 0) {
         key = isRobloxUser
           ? `pkg:${p.amount}:${p.bonus || 0}:${robloxAgeVariantKey(p)}`
-          : `pkg:${p.amount}:${p.bonus || 0}`;
+          : isPubgGlobal
+            ? `pkg:${p.amount}:${p.bonus || 0}:${classifyPubgMobileProduct(p)}`
+            : `pkg:${p.amount}:${p.bonus || 0}`;
       } else {
         const clean = name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
         const isBooyahPass = /\bbooyah\b/i.test(name) && !/\btarjeta\b/i.test(name);
@@ -387,8 +434,9 @@ export function GamePage() {
       });
     }
     return result;
-  }, [showTabs, activeTab, products, evoProducts, levelUp, specials, currencyProducts, isRobloxUser, robloxAge]);
+  }, [showTabs, activeTab, products, tabProductsMap, currencyProducts, isRobloxUser, isPubgGlobal, robloxAge]);
   const selected = products.find((item) => item.id === selectedProductId) ?? null;
+  const isSelectedPubgWow = isPubgWowProduct(selected, game);
   // Misma regla que `catalog.maxOrderQuantity` en el servidor: las recargas
   // del catálogo de Central One (juegos `co-*` y extras que la sincronización
   // cuelga de Free Fire) se compran de a una; las gift cards pueden ir varias y
@@ -643,6 +691,19 @@ export function GamePage() {
     clearPendingProfileRetry();
     lastVerifiedKeyRef.current = '';
   }, [game?.id]);
+
+  // Al volver desde checkout con ?pkg=... en PUBG Mobile, sincroniza la pestaña inicial con el paquete.
+  useEffect(() => {
+    if (!isPubgGlobal || !selected) {
+      if (!selected) lastSyncedPubgPkgRef.current = null;
+      return;
+    }
+    if (lastSyncedPubgPkgRef.current === selected.id) return;
+    lastSyncedPubgPkgRef.current = selected.id;
+    const targetGroup = classifyPubgMobileProduct(selected);
+    const targetTab: Tab = targetGroup === 'wow' ? 'wow' : targetGroup === 'special' ? 'manual' : 'auto';
+    setTab(targetTab);
+  }, [game?.id, isPubgGlobal, selected?.id]);
 
   // Al cambiar la edad de la cuenta en Roblox por usuario, se deselecciona el paquete
   // si no corresponde a la variante de edad elegida.
@@ -1527,7 +1588,12 @@ export function GamePage() {
             </h2>
 
             {showTabs && (
-              <div className="inline-flex rounded-xl border border-base-600 bg-base-800 p-1 max-sm:grid max-sm:w-full max-sm:grid-cols-2 max-sm:gap-1">
+              <div
+                className={cn(
+                  'inline-flex rounded-xl border border-base-600 bg-base-800 p-1 max-sm:grid max-sm:w-full max-sm:gap-1',
+                  availableTabs.length === 3 ? 'max-sm:grid-cols-3' : 'max-sm:grid-cols-2'
+                )}
+              >
                 {availableTabs.map((t) => {
                   const Icon = t.icon;
                   const isActive = activeTab === t.key;
@@ -1536,24 +1602,51 @@ export function GamePage() {
                       key={t.key}
                       type="button"
                       onClick={() => {
-                        if (activeTab !== t.key) playUiPop();
+                        if (activeTab !== t.key) {
+                          playUiPop();
+                          if (selected && !tabProductsMap[t.key].some((item) => item.id === selected.id)) {
+                            lastSyncedPubgPkgRef.current = null;
+                            const next = new URLSearchParams(searchParams);
+                            next.delete('pkg');
+                            setSearchParams(next, { replace: true });
+                            setQuantity(1);
+                            setLevelUpConfirmed(false);
+                          }
+                        }
                         setTab(t.key);
                       }}
                       className={cn(
-                        'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition max-sm:justify-center max-sm:px-2',
+                        'inline-flex min-w-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition max-sm:justify-center max-sm:px-2',
                         isActive
                           ? 'bg-brand-gradient text-white shadow-glow'
                           : 'text-slate-400 hover:text-white'
                       )}
                     >
-                      <Icon className="h-3 w-3" aria-hidden />
-                      {t.label}
+                      <Icon className="h-3 w-3 shrink-0" aria-hidden />
+                      <span className="truncate">{t.label}</span>
                     </button>
                   );
                 })}
               </div>
             )}
           </div>
+
+          {showTabs && activeTab === 'wow' && (
+            <div
+              role="note"
+              className="mb-3 flex items-start gap-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs leading-relaxed text-amber-100"
+            >
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden />
+              <p className="min-w-0 break-words">
+                <strong className="font-semibold text-amber-200">Atención:</strong> Las Monedas WOW{' '}
+                <strong className="font-semibold text-white">no son UC</strong> y{' '}
+                <strong className="font-semibold text-white">
+                  solo se pueden usar dentro del modo World of Wonder (WOW)
+                </strong>
+                .
+              </p>
+            </div>
+          )}
 
           {showTabs && activeTab === 'level_up' && (
             <p className="mb-3 rounded-xl border border-sky-500/25 bg-sky-500/10 px-3 py-2 text-xs text-sky-200">
@@ -1787,6 +1880,7 @@ export function GamePage() {
         updatingPrice={pricePreview.isPending}
         disabled={continueDisabled}
         disabledReason={disabledReason}
+        warningNote={isSelectedPubgWow ? PUBG_WOW_CHECKOUT_REMINDER : null}
         maxQuantity={maxQuantity}
       />
 
@@ -1823,6 +1917,11 @@ export function GamePage() {
             {selectedNotice && (
               <div className="rounded-xl border border-amber-500/50 bg-amber-950/80 p-3 text-xs leading-relaxed text-amber-200">
                 <span className="font-bold text-amber-300">⚠️ Restricción del paquete:</span> {selectedNotice.replace(/^[⚠️\s]+/, '')}
+              </div>
+            )}
+            {isSelectedPubgWow && (
+              <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-100">
+                <span className="font-bold text-amber-200">⚠️ Recordatorio:</span> {PUBG_WOW_CHECKOUT_REMINDER}
               </div>
             )}
           </div>

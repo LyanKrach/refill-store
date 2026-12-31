@@ -29,6 +29,7 @@ import { getLevelUpEligibility } from '@/lib/freeFireLevelUp';
 import type { EnrichedFreeFireProfile } from '@/components/PlayerProfileCard';
 import { useAuth } from '@/providers/AuthProvider';
 import { formatBs, formatUsd, formatRefillCoins } from '@/lib/format';
+import { PUBG_WOW_CHECKOUT_REMINDER, isPubgWowProduct } from '@/lib/pubg';
 import { cn } from '@/lib/utils';
 import type { Game, PricePreview, PublicProduct } from '@/types/models';
 
@@ -149,6 +150,7 @@ export function PlayerIdStep({
   const currentProfile = isVerifiedForCurrentInput ? validation.profile : null;
 
   const isFreeFireGame = /free[\s-]?fire/i.test(`${game.id} ${game.name}`);
+  const isPubgWow = isPubgWowProduct(product, game);
   const levelUpEligibility = useMemo(
     () => (isFreeFireGame ? getLevelUpEligibility(product, currentProfile) : { blocked: false, kind: null, badge: null, reason: null }),
     [isFreeFireGame, product, currentProfile]
@@ -347,6 +349,18 @@ export function PlayerIdStep({
                 <strong>Importante:</strong>{' '}
                 {product.regionNotice ||
                   `Este producto solo es canjeable en cuentas de región ${product.region || 'indicada'}. Asegúrate de que tu cuenta coincida antes de comprar.`}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {isPubgWow && (
+          <div className="mb-4 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-100">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" aria-hidden />
+              <p className="min-w-0 break-words">
+                <strong className="font-semibold text-amber-200">Recordatorio:</strong>{' '}
+                {PUBG_WOW_CHECKOUT_REMINDER}
               </p>
             </div>
           </div>

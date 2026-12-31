@@ -29,6 +29,8 @@ interface PurchaseBarProps {
   updatingPrice?: boolean;
   disabled: boolean;
   disabledReason?: string;
+  /** Nota breve de advertencia mostrada junto al resumen (ej. monedas WOW). */
+  warningNote?: string | null;
   /**
    * Tope de unidades por orden. Las recargas de Central One van de a una
    * (el servidor rechaza más), así que el selector no debe ofrecerlas.
@@ -51,6 +53,7 @@ export function PurchaseBar({
   updatingPrice = false,
   disabled,
   disabledReason,
+  warningNote,
   maxQuantity = MAX_QUANTITY,
 }: PurchaseBarProps) {
   const limit = Math.max(1, Math.min(MAX_QUANTITY, maxQuantity));
@@ -114,6 +117,11 @@ export function PurchaseBar({
                 <p className="truncate text-xs text-slate-400">
                   {quantity > 1 ? `${quantity}× ${product.name}` : product.name}
                 </p>
+                {warningNote && (
+                  <p className="mt-0.5 truncate text-[11px] font-medium text-amber-300">
+                    {warningNote}
+                  </p>
+                )}
                 <div className="flex items-baseline gap-2">
                   <p className="whitespace-nowrap text-xl font-extrabold leading-tight tabular text-white">
                     {formatBs(totalBs ?? fallbackBs)}

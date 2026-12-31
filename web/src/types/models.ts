@@ -190,6 +190,7 @@ export interface Product {
   fulfillment: FulfillmentType;
   manualFlow: ManualFlow;
   kind: ProductKind;
+  subcategory?: 'uc' | 'wow' | 'special' | null;
   amount: number;
   bonus: number;
   costUsd: number;
@@ -245,6 +246,7 @@ export interface PublicProduct {
   fulfillment: FulfillmentType;
   manualFlow: ManualFlow;
   kind: ProductKind;
+  subcategory?: 'uc' | 'wow' | 'special' | null;
   /**
    * Proveedor del despacho cuando difiere del juego (p. ej. la subida de
    * nivel de Central One dentro de un juego base). El catálogo

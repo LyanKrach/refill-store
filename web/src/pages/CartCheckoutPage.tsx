@@ -49,6 +49,7 @@ import {
 } from '@/features/catalog/PlayerFields';
 import { VerifiedPlayerCard } from '@/features/catalog/VerifiedPlayerCard';
 import { resolvePlayerValidationCategory } from '@/features/catalog/validation';
+import { PUBG_WOW_CHECKOUT_REMINDER, isPubgWowProduct } from '@/lib/pubg';
 import { PaymentStep } from '@/features/checkout/PaymentStep';
 import {
   OrderProcessingOverlay,
@@ -470,6 +471,11 @@ function CartGameCard({
                     </span>
                   )}
                 </div>
+                {isPubgWowProduct({ id: item.productId, gameId: group.gameId, name: item.productName }) && (
+                  <p className="mt-0.5 break-words text-[11px] font-medium text-amber-300">
+                    {PUBG_WOW_CHECKOUT_REMINDER}
+                  </p>
+                )}
                 <p className="mt-0.5 hidden text-xs tabular text-slate-400 lg:block">
                   {formatUsd(item.unitPriceUsd)} c/u · {formatBs(toBs(lineUsd))}
                 </p>

@@ -13,6 +13,7 @@ import { motion } from 'framer-motion';
 import { Check, Lock, MessageCircle, Star, Zap } from 'lucide-react';
 import { CurrencyIcon } from '@/components/common/CurrencyIcon';
 import { formatBs, formatProductBadge, formatStockIndicator, formatUsd } from '@/lib/format';
+import { isPubgWowProduct } from '@/lib/pubg';
 import { cn, hexToRgb } from '@/lib/utils';
 import type { Game, PublicProduct } from '@/types/models';
 
@@ -47,6 +48,7 @@ export function PackageCard({
   const isBlocked = !soldOut && Boolean(disabledBadge);
   const isDisabled = soldOut || isBlocked;
   const isManual = product.fulfillment === 'manual';
+  const isPubgWow = isPubgWowProduct(product, game);
   const isMusePackage =
     product.id === 'ia-cuenta-muse-incluido' || product.id === 'ia-cuenta-muse';
   const isStackedServiceLogo =
@@ -154,6 +156,13 @@ export function PackageCard({
                 : 'h-7 w-7 shrink-0 self-center object-contain'
             }
           />
+        ) : isPubgWow ? (
+          <span
+            aria-label="Monedas WOW"
+            className="inline-flex h-8 shrink-0 items-center justify-center self-center rounded-lg border border-amber-400/55 bg-amber-500/20 px-1.5 text-[10px] font-black uppercase tracking-wider text-amber-200"
+          >
+            WOW
+          </span>
         ) : (
           <CurrencyIcon
             game={game}
@@ -261,6 +270,12 @@ export function PackageCard({
                 Instantáneo
               </>
             )}
+          </span>
+        )}
+
+        {isPubgWow && (
+          <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-amber-400/45 bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-amber-200">
+            No es UC
           </span>
         )}
 
