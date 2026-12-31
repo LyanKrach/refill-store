@@ -1524,3 +1524,84 @@ test('manualCreateOrder verifyWithPabilo false/omitido no llama a Pabilo y recha
   );
   assert.equal(pabiloCalled, 0);
 });
+
+test('listLinkableInflows excluye cmp_* con orders/wa_<ref> activo y mantiene cmp_* huérfano; link_existing rechaza 409', async () => {
+  seedBaseFixtures();
+  const ts = Timestamp.fromMillis(Date.now());
+  // Falso huérfano: cmp_* cuya orden real ya existe en orders/wa_<ref>
+  store.set('bankLedger/inflow_cmp_with_wa', {
+    type: 'inflow',
+    accountKey: '0102-V32463319-04222003851',
+    bankCode: '0102',
+    bankName: 'Banco de Venezuela',
+    cedula: 'V32463319',
+    phone: '04222003851',
+    amountBs: 1200,
+    source: 'whatsapp',
+    orderId: 'cmp_already_wa',
+    orderCode: null,
+    reference: '8578639099',
+    note: 'Pago WA ya sincronizado',
+    createdAt: ts,
+    createdBy: 'bot',
+  });
+  store.set('orders/wa_008578639099', {
+    code: 'WA-888111',
+    referencia: '008578639099',
+    status: 'completed',
+    payment: { method: 'pagomovil_bdv', reference: '008578639099' },
+  });
+
+  // Huérfano real: cmp_* sin orden activa (solo una cancelada)
+  store.set('bankLedger/inflow_cmp_orphan', {
+    type: 'inflow',
+    accountKey: '0102-V32463319-04222003851',
+    bankCode: '0102',
+    bankName: 'Banco de Venezuela',
+    cedula: 'V32463319',
+    phone: '04222003851',
+    amountBs: 800,
+    source: 'whatsapp',
+    orderId: 'cmp_true_orphan',
+    orderCode: null,
+    reference: '77665544',
+    note: 'Abono sin orden final',
+    createdAt: ts,
+    createdBy: 'bot',
+  });
+  store.set('orders/wa_77665544', {
+    code: 'WA-CANC01',
+    referencia: '77665544',
+    status: 'cancelled',
+    payment: { method: 'pagomovil_bdv', reference: '77665544' },
+  });
+
+  const linkable = await bankLedgerService.listLinkableInflows({}, mockDb);
+  assert.deepEqual(
+    linkable.items.map((item) => item.id),
+    ['inflow_cmp_orphan'],
+    'Debe excluir cmp_* con orders/wa_<ref> activo y conservar el huérfano real'
+  );
+
+  // Fail-closed: incluso intentando link_existing directo por ID debe devolver 409 con WA-888111
+  const { deps } = makeDeps({ listGamesFn: async () => [] });
+  await assert.rejects(
+    () =>
+      bankContingency.manualCreateOrder(
+        ADMIN_ACTOR,
+        {
+          itemMode: 'custom',
+          customGameName: 'TikTok',
+          customProductName: '700 Monedas',
+          saleAmountBs: 1200,
+          costUsd: 8,
+          ledgerMode: 'link_existing',
+          existingLedgerId: 'inflow_cmp_with_wa',
+          reference: '8578639099',
+          initialStatus: 'completed',
+        },
+        deps
+      ),
+    (err) => err.status === 409 && /WA-888111/.test(err.message)
+  );
+});

@@ -1445,7 +1445,7 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
 
   if (montoBs > 0 && txOutcome.effectiveRef) {
     try {
-      await bankLedgerService.recordInflow({
+      const inflowRes = await bankLedgerService.recordInflow({
         bankSnapshot: txOutcome.bankSnapshot,
         fallbackBank: storeConfig?.bank,
         paymentMethod: 'pagomovil_bdv',
@@ -1457,6 +1457,14 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
         createdAt: txOutcome.createdAt,
         createdBy: 'system:whatsapp',
       });
+      if (inflowRes.duplicate && inflowRes.accountKey) {
+        await bankLedgerService.relinkPlaceholderInflow({
+          accountKey: inflowRes.accountKey,
+          reference: txOutcome.effectiveRef,
+          orderId,
+          orderCode: txOutcome.savedOrder.code,
+        });
+      }
     } catch (err) {
       log.warn('No se pudo registrar ingreso de WhatsApp en bankLedger', {
         orderId,

@@ -1738,6 +1738,29 @@ export async function manualCreateOrder(
     );
   }
 
+  // Validación fail-closed adicional en `link_existing`: aunque `bankLedger`
+  // conserve `orderId: cmp_*` sin `orderCode`, verificar si ya existe una orden
+  // real en `orders` (incluyendo `orders/wa_<ref>`) para esa referencia.
+  if (ledgerMode === 'link_existing') {
+    const existingRealOrder = await bankLedgerService.findRealOrderByReferences(database, [
+      typeof preLedgerEntry?.reference === 'string' ? preLedgerEntry.reference : null,
+      refSet.primaryRawRef,
+      refSet.primaryCleanRef,
+      ...refSet.alternateCleanRefs,
+    ]);
+    if (existingRealOrder) {
+      throw conflict(
+        `Ese ingreso de Caja Bs ya tiene la orden real ${existingRealOrder.orderCode}.`,
+        {
+          source: 'orders',
+          existingOrderId: existingRealOrder.orderId,
+          existingOrderCode: existingRealOrder.orderCode,
+          existingLedgerId,
+        }
+      );
+    }
+  }
+
   // En `link_existing`, descubrimos todos los candados previos apuntando al
   // `previousOrderId` (ej. `pabilo_id_*`, `bank_ref_*`, `{cleanRef}`) para
   // preservarlos y actualizarlos hacia la nueva orden dentro de la transacción.

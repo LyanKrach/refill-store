@@ -13,7 +13,7 @@
  */
 import { db, now } from '../config/firebase';
 import { failedPrecondition, invalidArgument, notFound } from '../lib/errors';
-import { generateToken } from '../lib/ids';
+import { buildReferenceLookupVariants, generateToken } from '../lib/ids';
 import { log } from '../lib/logger';
 import { round } from '../lib/money';
 import { getConfig } from './settings';
@@ -369,8 +369,160 @@ export interface LinkableInflowsResult {
   total: number;
 }
 
+export interface RealOrderRefMatch {
+  orderId: string;
+  orderCode: string;
+  status: string;
+}
+
+function collectReferenceVariants(rawRefs: Array<string | null | undefined>): {
+  variants: string[];
+  waOrderIds: string[];
+} {
+  const variantSet = new Set<string>();
+  const waIdSet = new Set<string>();
+  for (const raw of rawRefs) {
+    const trimmed = String(raw ?? '').trim();
+    if (!trimmed) continue;
+    const allowLetters = /[a-zA-Z]/.test(trimmed);
+    const norm = normalizeLedgerReference(trimmed);
+    const built = buildReferenceLookupVariants(trimmed, allowLetters);
+    const allForRef = new Set<string>([trimmed, ...(norm ? [norm] : []), ...built]);
+    for (const v of allForRef) {
+      if (!v) continue;
+      variantSet.add(v);
+      waIdSet.add(`wa_${v}`);
+    }
+  }
+  return { variants: [...variantSet], waOrderIds: [...waIdSet] };
+}
+
+function isActiveRealOrderDoc(id: string, data: Record<string, unknown> | undefined): boolean {
+  if (!data) return false;
+  if (id.startsWith('cmp_')) return false;
+  const status = String(data.status ?? '').trim();
+  if (status === 'cancelled' || status === 'expired') return false;
+  return true;
+}
+
 /**
- * Lista ingresos en `bankLedger` que aún no están enlazados a una orden real,
+ * Busca en `orders` si alguna referencia (incluyendo `orders/wa_<rawRef>`,
+ * `orders/wa_<cleanRef>`, `referencia` y `payment.reference`) ya pertenece a
+ * una orden real activa (no cancelada ni expirada).
+ */
+export async function findRealOrderByReferences(
+  firestore: FirebaseFirestore.Firestore,
+  rawReferences: Array<string | null | undefined>
+): Promise<RealOrderRefMatch | null> {
+  const { variants, waOrderIds } = collectReferenceVariants(rawReferences);
+  if (variants.length === 0) return null;
+
+  const ordersCol = firestore.collection('orders');
+  const waSnaps = await Promise.all(waOrderIds.map((id) => ordersCol.doc(id).get()));
+  for (const snap of waSnaps) {
+    if (!snap.exists) continue;
+    const data = snap.data() as Record<string, unknown> | undefined;
+    if (!isActiveRealOrderDoc(snap.id, data)) continue;
+    return {
+      orderId: snap.id,
+      orderCode: String(data?.code || snap.id),
+      status: String(data?.status ?? ''),
+    };
+  }
+
+  for (let i = 0; i < variants.length; i += 10) {
+    const chunk = variants.slice(i, i + 10);
+    const [byRef, byPaymentRef] = await Promise.all([
+      ordersCol.where('referencia', 'in', chunk).limit(10).get(),
+      ordersCol.where('payment.reference', 'in', chunk).limit(10).get(),
+    ]);
+    for (const doc of [...byRef.docs, ...byPaymentRef.docs]) {
+      const data = doc.data() as Record<string, unknown> | undefined;
+      if (!isActiveRealOrderDoc(doc.id, data)) continue;
+      return {
+        orderId: doc.id,
+        orderCode: String(data?.code || doc.id),
+        status: String(data?.status ?? ''),
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Si ya existe un asiento `inflow` placeholder (`!orderId`, `cmp_*`,
+ * `admin_manual_contingency` o sin `orderCode`) para la misma cuenta y
+ * referencia, lo actualiza en sitio con el `orderId` y `orderCode` reales sin
+ * tocar `amountBs` ni crear un segundo documento.
+ */
+export async function relinkPlaceholderInflow(
+  input: {
+    accountKey: string;
+    reference: string;
+    orderId: string;
+    orderCode: string;
+  },
+  firestore: FirebaseFirestore.Firestore = db
+): Promise<{ relinked: boolean; docId?: string; previousOrderId?: string | null }> {
+  const cleanRef = normalizeLedgerReference(input.reference);
+  if (!cleanRef || !input.accountKey || !input.orderId) {
+    return { relinked: false };
+  }
+  const rawDigits = String(input.reference ?? '').replace(/\D/g, '');
+  const col = firestore.collection(BANK_LEDGER_COLLECTION);
+  const candidateIds = new Set<string>([inflowDocId(input.accountKey, cleanRef)]);
+  if (rawDigits.length >= 4 && rawDigits !== cleanRef) {
+    candidateIds.add(inflowDocId(input.accountKey, rawDigits));
+  }
+
+  const { variants } = collectReferenceVariants([input.reference, cleanRef]);
+  for (let i = 0; i < variants.length; i += 10) {
+    const chunk = variants.slice(i, i + 10);
+    const snap = await col.where('reference', 'in', chunk).limit(10).get();
+    for (const d of snap.docs) {
+      const data = d.data() as Partial<BankLedgerEntry>;
+      if (data.type === 'inflow' && data.accountKey === input.accountKey) {
+        candidateIds.add(d.id);
+      }
+    }
+  }
+
+  const ids = [...candidateIds];
+  return firestore.runTransaction(async (tx) => {
+    const snaps = await Promise.all(ids.map((id) => tx.get(col.doc(id))));
+    for (const snap of snaps) {
+      if (!snap.exists) continue;
+      const data = snap.data() as Partial<BankLedgerEntry>;
+      if (data.type !== 'inflow' || data.accountKey !== input.accountKey) continue;
+      if (data.orderId === input.orderId && data.orderCode === input.orderCode) {
+        return { relinked: false, docId: snap.id, previousOrderId: data.previousOrderId ?? null };
+      }
+      if (
+        !isLedgerEntryLinkable({
+          type: data.type,
+          orderId: data.orderId ?? null,
+          orderCode: data.orderCode ?? null,
+        })
+      ) {
+        continue;
+      }
+      const previousOrderId = String(data.orderId ?? '').trim() || null;
+      tx.update(col.doc(snap.id), {
+        orderId: input.orderId,
+        orderCode: input.orderCode,
+        previousOrderId,
+        updatedAt: now(),
+      });
+      return { relinked: true, docId: snap.id, previousOrderId };
+    }
+    return { relinked: false };
+  });
+}
+
+/**
+ * Lista ingresos en `bankLedger` que aún no están enlazados a una orden real
+ * (ni tienen una orden activa equivalente en `orders` como `orders/wa_<ref>`),
  * ordenados del más reciente al más antiguo, para vincularlos desde Admin sin
  * duplicar el asiento de Caja Bs.
  */
@@ -389,7 +541,7 @@ export async function listLinkableInflows(
     .where('type', '==', 'inflow')
     .get();
 
-  const matches: Array<BankLedgerEntry & { accountLabel: string }> = [];
+  const candidates: Array<BankLedgerEntry & { accountLabel: string }> = [];
 
   for (const doc of snap.docs) {
     const data = doc.data() as Omit<BankLedgerEntry, 'id'>;
@@ -421,14 +573,59 @@ export async function listLinkableInflows(
       phone: entry.phone || '',
     });
 
-    matches.push({ ...entry, accountLabel });
+    candidates.push({ ...entry, accountLabel });
   }
 
-  matches.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+  candidates.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+
+  // Cruzar todas las variantes de referencia contra `orders` (incluyendo `wa_<ref>`)
+  // para excluir falsos huérfanos `cmp_*` que ya tienen una orden real activa.
+  const refsToCheck = candidates.map((c) => c.reference).filter((r): r is string => Boolean(r));
+  const matchedVariantKeys = new Set<string>();
+  if (refsToCheck.length > 0) {
+    const { variants, waOrderIds } = collectReferenceVariants(refsToCheck);
+    const ordersCol = firestore.collection('orders');
+
+    const registerOrderVariants = (id: string, data: Record<string, unknown> | undefined) => {
+      if (!isActiveRealOrderDoc(id, data)) return;
+      const payment = (data?.payment ?? {}) as Record<string, unknown>;
+      const rawRefs: Array<string | null | undefined> = [
+        typeof data?.referencia === 'string' ? data.referencia : null,
+        typeof payment.reference === 'string' ? payment.reference : null,
+        id.startsWith('wa_') ? id.slice(3) : null,
+      ];
+      const { variants: orderVariants } = collectReferenceVariants(rawRefs);
+      for (const v of orderVariants) matchedVariantKeys.add(v);
+    };
+
+    const waSnaps = await Promise.all(waOrderIds.map((id) => ordersCol.doc(id).get()));
+    for (const s of waSnaps) {
+      if (s.exists) registerOrderVariants(s.id, s.data() as Record<string, unknown> | undefined);
+    }
+
+    const chunkPromises: Array<Promise<FirebaseFirestore.QuerySnapshot>> = [];
+    for (let i = 0; i < variants.length; i += 10) {
+      const chunk = variants.slice(i, i + 10);
+      chunkPromises.push(ordersCol.where('referencia', 'in', chunk).limit(10).get());
+      chunkPromises.push(ordersCol.where('payment.reference', 'in', chunk).limit(10).get());
+    }
+    const querySnaps = await Promise.all(chunkPromises);
+    for (const qSnap of querySnaps) {
+      for (const doc of qSnap.docs) {
+        registerOrderVariants(doc.id, doc.data() as Record<string, unknown> | undefined);
+      }
+    }
+  }
+
+  const trueOrphans = candidates.filter((entry) => {
+    if (!entry.reference) return true;
+    const { variants } = collectReferenceVariants([entry.reference]);
+    return !variants.some((v) => matchedVariantKeys.has(v));
+  });
 
   return {
-    items: matches.slice(0, limit),
-    total: matches.length,
+    items: trueOrphans.slice(0, limit),
+    total: trueOrphans.length,
   };
 }
 

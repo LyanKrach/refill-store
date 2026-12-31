@@ -1169,6 +1169,58 @@ test('syncWhatsappOrder persiste sobranteBs/overpaymentBs y preserva pendingRefu
   assert.equal(saved.pricing.profitUsd, 1.67);
 });
 
+test('syncWhatsappOrder enlaza orderId y orderCode en bankLedger cmp_* existente sin duplicarlo ni alterar amountBs', async () => {
+  const ref = '008599112233';
+  const cleanRef = '8599112233';
+  const accountKey = '0102-V32463319-04222003851';
+  const existingId = `inflow_${accountKey}_${cleanRef}`;
+  const oldTs = Timestamp.fromMillis(Date.now() - 600_000);
+  store.set(`bankLedger/${existingId}`, {
+    type: 'inflow',
+    accountKey,
+    bankCode: '0102',
+    bankName: 'Banco de Venezuela',
+    cedula: 'V32463319',
+    phone: '04222003851',
+    amountBs: 1800,
+    source: 'whatsapp',
+    orderId: 'cmp_prev_wa_1',
+    orderCode: null,
+    reference: cleanRef,
+    note: 'Comprobante previo Pabilo',
+    createdAt: oldTs,
+    createdBy: 'bot',
+  });
+
+  const res = await syncWhatsappOrder({
+    referencia: ref,
+    canal: 'WHATSAPP',
+    origen: 'WHATSAPP',
+    clienteContacto: '584220397387@s.whatsapp.net',
+    clienteNombre: 'Carlos',
+    juego: 'Free Fire',
+    gameId: 'free-fire',
+    paqueteNombre: '100+10💎',
+    playerId: '123456789',
+    montoBs: 1800,
+    tasaBcv: 1000,
+    montoUsd: 1.8,
+    costoProveedorUsd: 1.2,
+    tipoDespacho: 'AUTOMATICO',
+    estado: 'COMPLETADO',
+    subOrdenes: [],
+  });
+
+  const ledgerKeys = [...store.keys()].filter((k) => k.startsWith('bankLedger/inflow_') && k.includes(cleanRef));
+  assert.equal(ledgerKeys.length, 1, 'No debe crear un segundo inflow_ para esa referencia');
+  const updated = store.get(`bankLedger/${existingId}`);
+  assert.equal(updated.orderId, res.orderId);
+  assert.equal(updated.orderCode, res.code);
+  assert.equal(updated.previousOrderId, 'cmp_prev_wa_1');
+  assert.equal(updated.amountBs, 1800, 'No debe alterar el monto original');
+  assert.ok(updated.updatedAt);
+});
+
 function round2(n) {
   return Math.round(n * 100) / 100;
 }
