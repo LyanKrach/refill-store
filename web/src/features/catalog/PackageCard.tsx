@@ -50,7 +50,6 @@ export function PackageCard({
   const isDisabled = soldOut || isBlocked;
   const isManual = product.fulfillment === 'manual';
   const isPubgWow = isPubgWowProduct(product, game);
-  const currencyVisual = resolveProductCurrencyVisual(game, product);
   const isMusePackage =
     product.id === 'ia-cuenta-muse-incluido' || product.id === 'ia-cuenta-muse';
   const isStackedServiceLogo =
@@ -61,8 +60,18 @@ export function PackageCard({
     (!product.imageUrl && /caja/i.test(product.name) && /evo/i.test(product.name))
       ? DEFAULT_EVO_BOX_IMAGE_URL
       : product.imageUrl;
-  const hasCustomImage = Boolean(effectiveImageUrl && effectiveImageUrl !== game.coverUrl && effectiveImageUrl !== game.logoUrl);
-  const showProductImage = Boolean(effectiveImageUrl && (game.providerFamily !== 'topup' || hasCustomImage));
+  const currencyVisual = resolveProductCurrencyVisual(game, {
+    ...product,
+    imageUrl: effectiveImageUrl,
+  });
+  const hasCustomImage = Boolean(
+    effectiveImageUrl &&
+      effectiveImageUrl !== game.coverUrl &&
+      effectiveImageUrl !== game.logoUrl
+  );
+  const showProductImage = Boolean(
+    effectiveImageUrl && (game.providerFamily !== 'topup' || hasCustomImage)
+  );
   // Los catálogos sincronizados (Central One) nombran
   // cada oferta a su manera: el nombre dice más que la cantidad sola.
   const isSyncedCatalog = game.provider === 'centralone' || game.provider === 'central_one';

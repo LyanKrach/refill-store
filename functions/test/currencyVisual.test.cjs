@@ -171,8 +171,77 @@ test('resolveProductCurrencyVisual: resuelve UC, WOW (con/sin imagen) y 3ra mone
     name: '60 UC',
     subcategory: 'uc',
   });
+  assert.equal(mainVisual.mode, 'base');
   assert.equal(mainVisual.source, 'main');
   assert.equal(mainVisual.imageUrl, 'https://example.com/uc.webp');
+  assert.equal(mainVisual.isSpecial, false);
+});
+
+test('resolveProductCurrencyVisual: especiales NUNCA usan moneda base salvo imagen propia del producto', () => {
+  const pubg = {
+    id: 'co-topup-pubg-mobile-global',
+    providerFamily: 'topup',
+    currencyLabel: 'UC',
+    currencyIcon: '🪙',
+    currencyIconUrl: 'https://example.com/uc.webp',
+    coverUrl: 'https://example.com/pubg-cover.webp',
+    logoUrl: 'https://example.com/pubg-logo.webp',
+    extraCurrencies: [
+      {
+        key: 'wow',
+        label: 'Monedas WOW',
+        imageUrl: 'https://example.com/wow.webp',
+      },
+    ],
+  };
+
+  const freeFire = {
+    id: 'free-fire',
+    providerFamily: 'topup',
+    currencyLabel: 'Diamantes',
+    currencyIcon: '💎',
+    currencyIconUrl: '/coins/diamante-freefire.svg',
+    coverUrl: 'https://example.com/ff-cover.webp',
+    logoUrl: 'https://example.com/ff-logo.webp',
+  };
+
+  // Moneda base -> SÍ usa moneda base
+  const ffBase = cv.resolveProductCurrencyVisual(freeFire, {
+    name: '520+52 Diamantes',
+    kind: 'combo',
+  });
+  assert.equal(ffBase.mode, 'base');
+  assert.equal(ffBase.source, 'main');
+  assert.equal(ffBase.imageUrl, '/coins/diamante-freefire.svg');
+  assert.equal(ffBase.isSpecial, false);
+
+  // Especiales sin imagen propia -> NUNCA moneda base (imageUrl: null, emoji: null, mode: 'special_placeholder')
+  for (const [game, prod] of [
+    [pubg, { name: 'Prime (1 Week)', kind: 'special', subcategory: 'special', imageUrl: '' }],
+    [pubg, { name: 'Prime Plus (1 mes)', kind: 'package', imageUrl: 'https://example.com/pubg-cover.webp' }],
+    [pubg, { name: 'Pase Élite NV1-100', kind: 'special', subcategory: 'special' }],
+    [pubg, { name: 'Paquete de emblema mítico', kind: 'special', subcategory: 'special' }],
+    [freeFire, { name: 'Tarjeta Semanal', kind: 'special' }],
+    [freeFire, { name: 'Subida de nivel 10', kind: 'level_up' }],
+  ]) {
+    const res = cv.resolveProductCurrencyVisual(game, prod);
+    assert.equal(res.mode, 'special_placeholder', `Especial sin imagen debe ser placeholder: ${prod.name}`);
+    assert.equal(res.source, 'special');
+    assert.equal(res.imageUrl, null, `Especial no debe devolver imageUrl base: ${prod.name}`);
+    assert.equal(res.emoji, null, `Especial no debe devolver emoji base: ${prod.name}`);
+    assert.equal(res.isSpecial, true);
+  }
+
+  // Especial CON imagen propia -> SÍ muestra su imagen propia
+  const ownImg = cv.resolveProductCurrencyVisual(freeFire, {
+    name: 'Tarjeta Semanal',
+    kind: 'special',
+    imageUrl: '/products/tarjeta-semanal.svg',
+  });
+  assert.equal(ownImg.mode, 'custom_image');
+  assert.equal(ownImg.source, 'product');
+  assert.equal(ownImg.imageUrl, '/products/tarjeta-semanal.svg');
+  assert.equal(ownImg.isSpecial, true);
 });
 
 test('toPublicGame y centralOneCatalogSync preservan extraCurrencies y currencyIconUrl', () => {

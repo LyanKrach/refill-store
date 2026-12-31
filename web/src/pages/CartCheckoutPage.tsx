@@ -460,6 +460,8 @@ function CartGameCard({
                       id: item.productId,
                       gameId: group.gameId,
                       name: item.productName,
+                      kind: matchedProd?.kind,
+                      imageUrl: matchedProd?.imageUrl,
                       subcategory: matchedProd?.subcategory,
                     });
                     return (

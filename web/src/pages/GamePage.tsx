@@ -1602,23 +1602,27 @@ export function GamePage() {
                   const tabVisual =
                     isPubgGlobal && t.key === 'auto'
                       ? {
+                          mode: 'base' as const,
                           source: 'main' as const,
                           key: null,
                           label: game?.currencyLabel || 'UC',
                           imageUrl: game?.currencyIconUrl?.trim() || null,
                           emoji: game?.currencyIcon?.trim() || null,
                           badgeText: null,
+                          isSpecial: false,
                         }
                       : isPubgGlobal && t.key === 'wow'
                         ? resolveCurrencyVariantVisual(game, 'wow')
                         : t.key === 'auto' && game?.currencyIconUrl?.trim()
                           ? {
+                              mode: 'base' as const,
                               source: 'main' as const,
                               key: null,
                               label: game.currencyLabel || 'Monedas',
                               imageUrl: game.currencyIconUrl.trim(),
                               emoji: null,
                               badgeText: null,
+                              isSpecial: false,
                             }
                           : null;
                   const showTabVisual = Boolean(tabVisual && (tabVisual.imageUrl || (t.key === 'wow' && tabVisual.emoji)));

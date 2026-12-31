@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import { Clock, MessageCircle, Star, Zap } from 'lucide-react';
 import { CurrencyIcon } from '@/components/common/CurrencyIcon';
+import { resolveProductCurrencyVisual } from '@/lib/currencyVisual';
 import { ROUTES } from '@/lib/constants';
 import { formatBs, formatProductBadge, formatUsd } from '@/lib/format';
 import { cn, hexToRgb } from '@/lib/utils';
@@ -29,6 +30,7 @@ export function ProductCard({ product, game, currencyIcon, className }: ProductC
   if (!product.active || soldOut) return null;
 
   const total = product.amount + product.bonus;
+  const currencyVisual = resolveProductCurrencyVisual(game, product);
 
   return (
     <Link
@@ -71,9 +73,9 @@ export function ProductCard({ product, game, currencyIcon, className }: ProductC
       )}
 
       <div className="flex items-start gap-3">
-        {product.imageUrl ? (
+        {currencyVisual.mode === 'custom_image' && currencyVisual.imageUrl ? (
           <img
-            src={product.imageUrl}
+            src={currencyVisual.imageUrl}
             alt=""
             className="h-11 w-11 shrink-0 rounded-xl object-cover"
             loading="lazy"
@@ -81,11 +83,25 @@ export function ProductCard({ product, game, currencyIcon, className }: ProductC
         ) : (
           <span
             className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-xl"
-            style={{ backgroundColor: `rgba(${hexToRgb(accent)}, 0.15)` }}
+            style={
+              currencyVisual.isSpecial
+                ? undefined
+                : { backgroundColor: `rgba(${hexToRgb(accent)}, 0.15)` }
+            }
             aria-hidden
           >
-            {game ? (
-              <CurrencyIcon game={game} className="h-7 w-7 text-xl" />
+            {game || currencyVisual.isSpecial || currencyVisual.badgeText ? (
+              <CurrencyIcon
+                game={game}
+                visual={currencyVisual}
+                className={
+                  currencyVisual.badgeText
+                    ? 'h-7 text-[10px]'
+                    : currencyVisual.isSpecial
+                      ? 'h-11 w-11 rounded-xl'
+                      : 'h-7 w-7 text-xl'
+                }
+              />
             ) : (
               (currencyIcon ?? '🎮')
             )}
