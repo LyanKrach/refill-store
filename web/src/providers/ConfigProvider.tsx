@@ -2,7 +2,7 @@
  * Configuración pública de la tienda (tasa, datos bancarios, avisos y mantenimiento).
  *
  * Optimizado para cero lecturas directas de Firestore y cero polling constante:
- * - Cachea la respuesta en `localStorage` por ciclo diario (`09:00 VET`).
+ * - Cachea la respuesta en `localStorage` por ciclo diario (`18:05 VET`).
  * - Dentro del mismo ciclo diario sirve la tasa/config desde caché local al
  *   instante (0 requests HTTP a `/api/config`).
  * - Al cambiar el ciclo diario valida con `If-None-Match` (`304 Not Modified`).

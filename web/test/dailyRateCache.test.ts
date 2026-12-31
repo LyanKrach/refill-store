@@ -38,25 +38,25 @@ function makeFakeQueryClient(initialConfig?: PublicConfig) {
   };
 }
 
-test('getDailyCycleKey corta exactamente a las 09:00 America/Caracas (UTC-4)', () => {
-  // 2026-12-31T12:59:00Z = 08:59 VET -> pertenece al ciclo del 2026-12-30
-  assert.equal(getDailyCycleKey(Date.parse('2026-12-31T12:59:00.000Z')), '2026-12-30');
-  // 2026-12-31T13:00:00Z = 09:00 VET -> abre ciclo del 2026-12-31
-  assert.equal(getDailyCycleKey(Date.parse('2026-12-31T13:00:00.000Z')), '2026-12-31');
+test('getDailyCycleKey corta exactamente a las 18:05 America/Caracas (UTC-4)', () => {
+  // 2026-12-31T22:04:00Z = 18:04 VET -> pertenece al ciclo del 2026-12-30
+  assert.equal(getDailyCycleKey(Date.parse('2026-12-31T22:04:00.000Z')), '2026-12-30');
+  // 2026-12-31T22:05:00Z = 18:05 VET -> abre ciclo del 2026-12-31
+  assert.equal(getDailyCycleKey(Date.parse('2026-12-31T22:05:00.000Z')), '2026-12-31');
 });
 
-test('isCacheFreshForCycle respeta el mismo ciclo y caduca al cruzar 09:00 VET', () => {
+test('isCacheFreshForCycle respeta el mismo ciclo y caduca al cruzar 18:05 VET', () => {
   const config = { rate: 950 } as PublicConfig;
   const entry = {
     rateBs: 950,
-    updatedAt: '2026-12-30T13:05:00.000Z',
+    updatedAt: '2026-12-30T22:06:00.000Z',
     etag: '"abc"',
     syncedCycleKey: '2026-12-30',
     config,
   };
 
-  assert.equal(isCacheFreshForCycle(entry, Date.parse('2026-12-31T12:30:00.000Z')), true);
-  assert.equal(isCacheFreshForCycle(entry, Date.parse('2026-12-31T13:01:00.000Z')), false);
+  assert.equal(isCacheFreshForCycle(entry, Date.parse('2026-12-31T22:00:00.000Z')), true);
+  assert.equal(isCacheFreshForCycle(entry, Date.parse('2026-12-31T22:06:00.000Z')), false);
 });
 
 test('syncRateFromServerResponse actualiza localStorage y React Query si cambia la tasa', () => {

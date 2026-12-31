@@ -210,14 +210,14 @@ async function withServer(fn) {
   }
 }
 
-test('msUntilNextDailyRateCutoff calcula correctamente el próximo corte 09:00 VET', () => {
-  // 2026-12-31T12:00:00Z = 08:00 VET -> faltan 1 hora (3,600,000 ms)
-  const before = Date.parse('2026-12-31T12:00:00.000Z');
-  assert.equal(msUntilNextDailyRateCutoff(before, 9), 60 * 60 * 1000);
+test('msUntilNextDailyRateCutoff calcula correctamente el próximo corte 18:05 VET', () => {
+  // 2026-12-31T21:05:00Z = 17:05 VET -> faltan 1 hora (3,600,000 ms)
+  const before = Date.parse('2026-12-31T21:05:00.000Z');
+  assert.equal(msUntilNextDailyRateCutoff(before), 60 * 60 * 1000);
 
-  // 2026-12-31T14:00:00Z = 10:00 VET -> faltan 23 horas
-  const after = Date.parse('2026-12-31T14:00:00.000Z');
-  assert.equal(msUntilNextDailyRateCutoff(after, 9), 23 * 60 * 60 * 1000);
+  // 2026-12-31T23:05:00Z = 19:05 VET -> faltan 23 horas
+  const after = Date.parse('2026-12-31T23:05:00.000Z');
+  assert.equal(msUntilNextDailyRateCutoff(after), 23 * 60 * 60 * 1000);
 });
 
 test('getExchangeRate cachea por ciclo diario (1 sola lectura Firestore en llamadas múltiples y concurrentes)', async () => {

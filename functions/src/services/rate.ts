@@ -41,7 +41,7 @@ registerCacheInvalidationListener(invalidateRateCache);
 
 /**
  * Devuelve la tasa vigente desde caché en memoria (TTL alineado al corte diario
- * `09:00 VET`, con deduplicación `inFlight`). Se invalida al instante cuando
+ * `18:05 VET`, con deduplicación `inFlight`). Se invalida al instante cuando
  * cambia la configuración o el admin edita la tasa manualmente.
  */
 export async function getExchangeRate(options: { fresh?: boolean } = {}): Promise<CachedExchangeRate> {

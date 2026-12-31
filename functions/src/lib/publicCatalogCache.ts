@@ -1,12 +1,13 @@
 /**
- * Caché en memoria por instancia alineada al corte diario de tasa (`09:00 VET`,
+ * Caché en memoria por instancia alineada al corte diario de tasa (`18:05 VET`,
  * `America/Caracas` / UTC-4) para respuestas del catálogo público, configuración
  * y tasa. Se invalida al instante cuando el admin o la sincronización modifican
  * catálogo, configuración o tasa.
  */
 import { createHash } from 'node:crypto';
 
-export const DAILY_RATE_CUTOFF_HOUR_VET = 9;
+export const DAILY_RATE_CUTOFF_HOUR_VET = 18;
+export const DAILY_RATE_CUTOFF_MINUTE_VET = 5;
 const VET_OFFSET_MS = 4 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MIN_CACHE_TTL_MS = 60_000;
@@ -40,12 +41,13 @@ export function getCaracasMinuteOfDay(nowMs = Date.now()): number {
 }
 
 /**
- * Milisegundos restantes hasta el próximo corte diario (`cutoffHourVet:00` en
- * `America/Caracas`), siempre acotado a `[60_000, 86_400_000]`.
+ * Milisegundos restantes hasta el próximo corte diario (`cutoffHourVet:cutoffMinuteVet`
+ * en `America/Caracas`), siempre acotado a `[60_000, 86_400_000]`.
  */
 export function msUntilNextDailyRateCutoff(
   nowMs = Date.now(),
-  cutoffHourVet = DAILY_RATE_CUTOFF_HOUR_VET
+  cutoffHourVet = DAILY_RATE_CUTOFF_HOUR_VET,
+  cutoffMinuteVet = DAILY_RATE_CUTOFF_MINUTE_VET
 ): number {
   const vetNow = new Date(nowMs - VET_OFFSET_MS);
   const targetVet = Date.UTC(
@@ -53,7 +55,7 @@ export function msUntilNextDailyRateCutoff(
     vetNow.getUTCMonth(),
     vetNow.getUTCDate(),
     cutoffHourVet,
-    0,
+    cutoffMinuteVet,
     0,
     0
   );

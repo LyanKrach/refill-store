@@ -1,5 +1,5 @@
 /**
- * Caché local en `localStorage` alineada al corte diario de tasa (`09:00 VET`,
+ * Caché local en `localStorage` alineada al corte diario de tasa (`18:05 VET`,
  * `America/Caracas` / UTC-4).
  *
  * Evita volver a golpear `/api/config` en cada recarga o navegación dentro del
@@ -10,7 +10,8 @@
 import type { QueryClient } from '@tanstack/react-query';
 import type { PublicConfig } from '@/types/models';
 
-export const DAILY_RATE_CUTOFF_HOUR_VET = 9;
+export const DAILY_RATE_CUTOFF_HOUR_VET = 18;
+export const DAILY_RATE_CUTOFF_MINUTE_VET = 5;
 export const DAILY_CONFIG_CACHE_KEY = 'refill:dailyConfigCache:v1';
 const VET_OFFSET_MS = 4 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -25,17 +26,19 @@ export interface DailyConfigCacheEntry {
 
 /**
  * Clave de ciclo diario (`YYYY-MM-DD`) en `America/Caracas` (UTC-4).
- * Antes de las `09:00` VET pertenece al ciclo del día anterior; desde las
- * `09:00` VET abre el ciclo del día actual.
+ * Antes de las `18:05` VET pertenece al ciclo del día anterior; desde las
+ * `18:05` VET abre el ciclo del día actual.
  */
 export function getDailyCycleKey(
   nowMs = Date.now(),
-  cutoffHourVet = DAILY_RATE_CUTOFF_HOUR_VET
+  cutoffHourVet = DAILY_RATE_CUTOFF_HOUR_VET,
+  cutoffMinuteVet = DAILY_RATE_CUTOFF_MINUTE_VET
 ): string {
   const vetMs = nowMs - VET_OFFSET_MS;
   const vetDate = new Date(vetMs);
-  const effectiveMs =
-    vetDate.getUTCHours() < cutoffHourVet ? vetMs - DAY_MS : vetMs;
+  const vetMinutes = vetDate.getUTCHours() * 60 + vetDate.getUTCMinutes();
+  const cutoffMinutes = cutoffHourVet * 60 + cutoffMinuteVet;
+  const effectiveMs = vetMinutes < cutoffMinutes ? vetMs - DAY_MS : vetMs;
   const d = new Date(effectiveMs);
   const y = d.getUTCFullYear();
   const m = String(d.getUTCMonth() + 1).padStart(2, '0');
@@ -46,10 +49,11 @@ export function getDailyCycleKey(
 export function isCacheFreshForCycle(
   entry: DailyConfigCacheEntry | null | undefined,
   nowMs = Date.now(),
-  cutoffHourVet = DAILY_RATE_CUTOFF_HOUR_VET
+  cutoffHourVet = DAILY_RATE_CUTOFF_HOUR_VET,
+  cutoffMinuteVet = DAILY_RATE_CUTOFF_MINUTE_VET
 ): boolean {
   if (!entry || !entry.config || !(entry.rateBs > 0)) return false;
-  return entry.syncedCycleKey === getDailyCycleKey(nowMs, cutoffHourVet);
+  return entry.syncedCycleKey === getDailyCycleKey(nowMs, cutoffHourVet, cutoffMinuteVet);
 }
 
 function getSafeStorage(): Storage | null {

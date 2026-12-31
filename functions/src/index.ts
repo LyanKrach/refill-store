@@ -147,12 +147,12 @@ export const resolveDispatches = onSchedule(
 );
 
 /**
- * Refresca la tasa Bs/USD 1 vez al día a las 09:00 `America/Caracas`, con
- * máximo 1 reintento de respaldo a las 09:25 solo si la tasa aún no cambió hoy.
+ * Refresca la tasa Bs/USD 1 vez al día a las 18:05 `America/Caracas`, con
+ * máximo 1 reintento de respaldo a las 18:20 solo si la tasa aún no cambió hoy.
  */
 export const refreshRate = onSchedule(
   {
-    schedule: '0,25 9 * * *',
+    schedule: '5,20 18 * * *',
     timeZone: STORE_TIMEZONE,
     timeoutSeconds: 60,
     // Sin declararlos aquí, `PABILO_API_KEY.value()` llega vacío en esta
@@ -161,7 +161,7 @@ export const refreshRate = onSchedule(
     secrets: [PABILO_API_KEY, TELEGRAM_BOT_TOKEN],
   },
   async () => {
-    const isBackupRetry = getCaracasMinuteOfDay() % 60 >= 20;
+    const isBackupRetry = getCaracasMinuteOfDay() % 60 >= 15;
     const result = await refreshAutoRate(false, { skipIfUpdatedToday: isBackupRetry });
     if (!isBackupRetry || result.updated) {
       await ensureTodayBcvRate();
