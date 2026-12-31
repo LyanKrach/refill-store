@@ -16,10 +16,12 @@
 import { FieldValue } from 'firebase-admin/firestore';
 import { db, now } from '../config/firebase';
 import {
+  AppError,
   conflict,
   failedPrecondition,
   invalidArgument,
   notFound,
+  providerError,
 } from '../lib/errors';
 import {
   buildReferenceLookupVariants,
@@ -41,6 +43,7 @@ import * as dispatchService from './dispatch';
 import { addEvent } from './orderEvents';
 import { sendOrderEmail } from './orderEmails';
 import * as notifications from './notifications';
+import * as pabilo from './pabilo';
 import * as pushNotifications from './pushNotifications';
 import {
   isCentralOneProvider,
@@ -111,6 +114,7 @@ export interface ContingencyDeps {
   getProductFn?: typeof catalog.getProduct;
   listGamesFn?: typeof catalog.listGames;
   resolveDispatchModeFn?: typeof resolveDispatchMode;
+  verifyPaymentFn?: typeof pabilo.verifyPayment;
 }
 
 export interface BurnReferenceInput {
@@ -185,9 +189,17 @@ export interface ManualCreateOrderInput {
   reference?: string | null;
   alternateReferences?: string[] | null;
   bankAccountId?: string | null;
+  verifyWithPabilo?: boolean;
   initialStatus?: ManualInitialStatus | null;
   dispatchMode?: ManualDispatchMode;
   note?: string | null;
+}
+
+export interface ManualPabiloVerificationResult {
+  attempted: boolean;
+  verified: boolean;
+  pabiloPaymentId: string | null;
+  bankReferenceId: string | null;
 }
 
 export interface ManualCreateOrderResult {
@@ -198,7 +210,9 @@ export interface ManualCreateOrderResult {
   reference: string;
   alternateReferences: string[];
   lockIds: string[];
+  lockedReferences: string[];
   relinkedLockIds: string[];
+  pabiloVerification: ManualPabiloVerificationResult;
   amountBs: number;
   saleAmountBs: number;
   paidBs: number;
@@ -378,6 +392,73 @@ function normalizeContingencyReferenceSet(
     lookupIds: [...lookupSet],
     writeIdMeta,
     allLookupVariants: [...variantsSet],
+  };
+}
+
+function extractPabiloMetadata(raw: Record<string, unknown> | null | undefined): {
+  pabiloPaymentId: string | null;
+  bankReferenceId: string | null;
+  bankReferenceClean: string | null;
+  lockIds: string[];
+} {
+  if (!raw || typeof raw !== 'object') {
+    return {
+      pabiloPaymentId: null,
+      bankReferenceId: null,
+      bankReferenceClean: null,
+      lockIds: [],
+    };
+  }
+  const data = (raw.data && typeof raw.data === 'object' ? raw.data : raw) as Record<
+    string,
+    unknown
+  >;
+  const nested = (
+    data.user_bank_payment && typeof data.user_bank_payment === 'object'
+      ? data.user_bank_payment
+      : data.userBankPayment && typeof data.userBankPayment === 'object'
+        ? data.userBankPayment
+        : null
+  ) as Record<string, unknown> | null;
+
+  const rawMovementId = nested
+    ? (nested.id ?? nested.payment_id ?? nested.movement_id)
+    : (data.id ??
+      data.pabilo_id ??
+      data.user_bank_payment_id ??
+      data.payment_id ??
+      data.movement_id);
+  const pabiloPaymentId =
+    typeof rawMovementId === 'number' && Number.isFinite(rawMovementId)
+      ? String(rawMovementId)
+      : typeof rawMovementId === 'string' && rawMovementId.trim().length > 0
+        ? rawMovementId.trim().replace(/[^\w.-]/g, '_')
+        : null;
+
+  const rawBankReferenceId =
+    nested?.bank_reference_id ??
+    nested?.bankReferenceId ??
+    data.bank_reference_id ??
+    data.bankReferenceId;
+  const bankReferenceId =
+    typeof rawBankReferenceId === 'string' || typeof rawBankReferenceId === 'number'
+      ? String(rawBankReferenceId).trim() || null
+      : null;
+  const bankReferenceClean = bankReferenceId
+    ? normalizeReference(bankReferenceId, false) || null
+    : null;
+
+  const lockIds = new Set<string>();
+  if (pabiloPaymentId) lockIds.add(`pabilo_id_${pabiloPaymentId}`);
+  if (bankReferenceClean) {
+    lockIds.add(`bank_ref_${bankReferenceClean}`);
+    lockIds.add(bankReferenceClean);
+  }
+  return {
+    pabiloPaymentId,
+    bankReferenceId,
+    bankReferenceClean,
+    lockIds: [...lockIds],
   };
 }
 
@@ -1246,6 +1327,12 @@ export async function manualCreateOrder(
 
   const itemMode: ManualItemMode = input.itemMode === 'custom' ? 'custom' : 'catalog';
   const ledgerMode: ManualLedgerMode = input.ledgerMode ?? 'create_new';
+  const verifyWithPabilo = input.verifyWithPabilo === true;
+  if (verifyWithPabilo && ledgerMode !== 'create_new') {
+    throw invalidArgument(
+      'La verificación en Pabilo solo está permitida al crear un ingreso nuevo en Caja Bs.'
+    );
+  }
   const effectiveDispatchMode: ManualDispatchMode =
     input.dispatchMode ?? 'mark_completed_only';
   const explicitInitialStatus: ManualInitialStatus | null =
@@ -1663,6 +1750,18 @@ export async function manualCreateOrder(
     }
   }
 
+  // Pre-chequeo de `paymentRefs` ANTES de invocar Pabilo (evita quemar en
+  // Pabilo una referencia que ya está bloqueada localmente).
+  if (verifyWithPabilo && refSet.lookupIds.length > 0) {
+    const preLockSnaps = await Promise.all(
+      refSet.lookupIds.map((id) => pRefs.doc(id).get())
+    );
+    for (const snap of preLockSnaps) {
+      if (!snap.exists) continue;
+      throw buildLockConflictError(snap.id, snap.data() as Record<string, unknown> | undefined);
+    }
+  }
+
   const safeFallbackPhone =
     input.customerPhone && !String(input.customerPhone).includes('@')
       ? input.customerPhone
@@ -1684,6 +1783,140 @@ export async function manualCreateOrder(
     customer.phoneNormalized && !customer.phoneNormalized.includes('@')
       ? customer.phoneNormalized
       : null;
+
+  // Paso B: Verificación y quema opcional en Pabilo (solo `create_new`, tras
+  // validar payload y conflictos previos en orders/bankLedger/paymentRefs).
+  let pabiloVerification: ManualPabiloVerificationResult = {
+    attempted: false,
+    verified: false,
+    pabiloPaymentId: null,
+    bankReferenceId: null,
+  };
+  let pabiloRawResponse: Record<string, unknown> | null = null;
+  let pabiloBankRefClean: string | null = null;
+  let pabiloExtraLockIds: string[] = [];
+
+  if (verifyWithPabilo) {
+    pabiloVerification.attempted = true;
+    const verifyFn = deps?.verifyPaymentFn ?? pabilo.verifyPayment;
+    let pabiloResult: pabilo.PabiloVerifyResult;
+    try {
+      pabiloResult = await verifyFn({
+        bankReference: refSet.primaryRawRef || refSet.primaryCleanRef,
+        amount: paidBs,
+        account: paymentMethod === 'binance_pay' ? 'binance' : 'bdv',
+      });
+    } catch (err) {
+      const baseMsg =
+        err instanceof Error
+          ? err.message
+          : 'No pudimos comunicarnos con Pabilo.';
+      throw providerError(
+        `${baseMsg} Si BDV/Pabilo está caído, puedes desactivar "Verificar y quemar en Pabilo" para registrar manualmente.`,
+        {
+          reason: 'pabilo_provider_error',
+          reference: refSet.primaryCleanRef,
+          paidBs,
+        }
+      );
+    }
+
+    const pabiloMeta = extractPabiloMetadata(pabiloResult.raw);
+
+    if (!pabiloResult.found) {
+      throw new AppError(
+        'payment_rejected',
+        `${pabiloResult.message || 'No encontramos ese pago en Pabilo.'} Verifica la referencia y el monto (${paidBs.toFixed(2)} Bs). Si BDV/Pabilo está caído, desactiva "Verificar y quemar en Pabilo".`,
+        {
+          reason: 'pabilo_not_found',
+          reference: refSet.primaryCleanRef,
+          paidBs,
+        },
+        422
+      );
+    }
+
+    if (!pabiloResult.isNew) {
+      throw conflict(
+        "Pabilo indica que esta referencia ya fue consumida. Si ya la verificaste antes, desactiva 'Pasar por Pabilo' o usa 'Vincular existente'.",
+        {
+          reason: 'pabilo_already_used',
+          reference: refSet.primaryCleanRef,
+          pabiloPaymentId: pabiloMeta.pabiloPaymentId,
+          bankReferenceId: pabiloMeta.bankReferenceId,
+        }
+      );
+    }
+
+    if (!pabiloResult.amountVerifiedByProvider) {
+      const reported = Number(pabiloResult.reportedAmount ?? 0);
+      const tolPct = Math.max(0, Number(config.checkout?.amountTolerancePercent ?? 1));
+      const minAccepted = round(paidBs * (1 - tolPct / 100), 2);
+      if (!Number.isFinite(reported) || reported <= 0) {
+        throw new AppError(
+          'payment_rejected',
+          'Pabilo encontró la referencia pero no devolvió un monto legible para validar. Si BDV/Pabilo está presentando fallas, desactiva "Verificar y quemar en Pabilo".',
+          {
+            reason: 'pabilo_missing_amount',
+            reference: refSet.primaryCleanRef,
+            paidBs,
+          },
+          422
+        );
+      }
+      if (reported < minAccepted) {
+        throw new AppError(
+          'payment_rejected',
+          `El monto reportado por Pabilo (${reported.toFixed(2)} Bs) no cubre el monto pagado indicado (${paidBs.toFixed(2)} Bs). Revisa el monto o desactiva "Verificar y quemar en Pabilo" solo si corresponde.`,
+          {
+            reason: 'pabilo_amount_mismatch',
+            reference: refSet.primaryCleanRef,
+            expectedBs: paidBs,
+            reportedBs: reported,
+          },
+          422
+        );
+      }
+    }
+
+    pabiloVerification = {
+      attempted: true,
+      verified: true,
+      pabiloPaymentId: pabiloMeta.pabiloPaymentId,
+      bankReferenceId: pabiloMeta.bankReferenceId,
+    };
+    pabiloRawResponse = pabiloResult.raw ?? { source: 'pabilo_admin_manual' };
+    pabiloBankRefClean = pabiloMeta.bankReferenceClean;
+    pabiloExtraLockIds = pabiloMeta.lockIds;
+  }
+
+  const effectiveAlternateRefs = [
+    ...new Set([
+      ...refSet.alternateCleanRefs,
+      ...(pabiloBankRefClean && pabiloBankRefClean !== refSet.primaryCleanRef
+        ? [pabiloBankRefClean]
+        : []),
+    ]),
+  ];
+
+  // Expandir writeIdMeta con los candados devueltos por Pabilo.
+  for (const extraLockId of pabiloExtraLockIds) {
+    if (refSet.writeIdMeta.has(extraLockId)) continue;
+    const isPabiloId = extraLockId.startsWith('pabilo_id_');
+    const cleanRefForLock = isPabiloId
+      ? refSet.primaryCleanRef
+      : extraLockId.startsWith('bank_ref_')
+        ? extraLockId.slice('bank_ref_'.length)
+        : extraLockId;
+    const rawRefForLock = isPabiloId
+      ? refSet.primaryRawRef
+      : pabiloVerification.bankReferenceId || cleanRefForLock;
+    refSet.writeIdMeta.set(extraLockId, {
+      cleanRef: cleanRefForLock,
+      rawReference: rawRefForLock,
+      isAlternate: !isPabiloId && cleanRefForLock !== refSet.primaryCleanRef,
+    });
+  }
 
   const ts = (deps?.nowFn ?? now)();
   const orderCode = (deps?.generateCodeFn ?? generateOrderCode)();
@@ -1840,11 +2073,19 @@ export async function manualCreateOrder(
       partials: [],
       paidBs,
       verifiedAt: ts,
-      verifiedBy: 'admin_manual',
+      verifiedBy: pabiloVerification.verified ? 'pabilo_admin_manual' : 'admin_manual',
+      ...(pabiloVerification.verified
+        ? {
+            pabiloVerified: true,
+            pabiloPaymentId: pabiloVerification.pabiloPaymentId,
+            bankReferenceId: pabiloVerification.bankReferenceId,
+          }
+        : {}),
       bankAccountId: ledgerMode === 'none' ? null : bankAccount.accountKey,
-      attempts: 0,
-      providerResponse:
-        ledgerMode === 'none'
+      attempts: pabiloVerification.attempted ? 1 : 0,
+      providerResponse: pabiloVerification.verified
+        ? pabiloRawResponse
+        : ledgerMode === 'none'
           ? { source: orderSource, ledgerMode: 'none', paymentLabel }
           : null,
       bankSnapshot:
@@ -1855,8 +2096,8 @@ export async function manualCreateOrder(
             : bankSnapshot,
       ...(overpaymentBs > 0 ? { overpaymentBs } : {}),
       ...(pendingRefundBs !== null ? { pendingRefundBs } : {}),
-      ...(refSet.alternateCleanRefs.length > 0
-        ? { alternateReferences: refSet.alternateCleanRefs }
+      ...(effectiveAlternateRefs.length > 0
+        ? { alternateReferences: effectiveAlternateRefs }
         : {}),
     },
     dispatch: {
@@ -1876,14 +2117,21 @@ export async function manualCreateOrder(
     expiresAt: ts,
   };
 
-  const lockSource = explicitSource ?? CONTINGENCY_SOURCE;
+  const lockSource = pabiloVerification.verified
+    ? 'pabilo_admin_manual'
+    : explicitSource ?? CONTINGENCY_SOURCE;
   const allLockIdsToRead = [
-    ...new Set([...refSet.lookupIds, ...discoveredPriorLockIds]),
+    ...new Set([
+      ...refSet.lookupIds,
+      ...pabiloExtraLockIds,
+      ...discoveredPriorLockIds,
+    ]),
   ];
   const relinkLockIds: string[] = [];
   const writtenLockIds: string[] = [];
 
-  await database.runTransaction(async (tx) => {
+  try {
+    await database.runTransaction(async (tx) => {
     let txPreviousOrderId: string | null = null;
     if (existingLedgerRef) {
       const ledgerSnap = await tx.get(existingLedgerRef);
@@ -1961,7 +2209,7 @@ export async function manualCreateOrder(
     // Crear candados faltantes para referencia principal y todas las alternas.
     for (const [lockId, meta] of refSet.writeIdMeta.entries()) {
       if (relinkSet.has(lockId)) continue;
-      const isCanonical = lockId.startsWith('bank_ref_');
+      const isCanonical = lockId.startsWith('bank_ref_') || lockId.startsWith('pabilo_id_');
       tx.create(pRefs.doc(lockId), {
         orderId: orderRef.id,
         orderCode,
@@ -1970,6 +2218,12 @@ export async function manualCreateOrder(
         rawReference: meta.rawReference,
         ...(meta.isAlternate
           ? { primaryReference: refSet.primaryCleanRef, isAlternate: true }
+          : {}),
+        ...(pabiloVerification.verified
+          ? {
+              pabiloPaymentId: pabiloVerification.pabiloPaymentId,
+              bankReferenceId: pabiloVerification.bankReferenceId,
+            }
           : {}),
         source: lockSource,
         kind: isCanonical ? 'pabilo_canonical' : lockSource,
@@ -1995,7 +2249,41 @@ export async function manualCreateOrder(
     }
 
     tx.set(orderRef, orderData);
-  });
+    });
+  } catch (err) {
+    if (pabiloVerification.verified) {
+      const warnSuffix =
+        ` ATENCIÓN: La referencia ya quedó quemada en Pabilo ` +
+        `(pabiloPaymentId: ${pabiloVerification.pabiloPaymentId ?? 'N/A'}, ` +
+        `bankReferenceId: ${pabiloVerification.bankReferenceId ?? 'N/A'}). ` +
+        `Reintenta desactivando "Verificar y quemar en Pabilo" o vinculando el ingreso.`;
+      if (err instanceof AppError) {
+        throw new AppError(
+          err.code,
+          `${err.message}${warnSuffix}`,
+          {
+            ...(err.details ?? {}),
+            pabiloAlreadyBurned: true,
+            pabiloPaymentId: pabiloVerification.pabiloPaymentId,
+            bankReferenceId: pabiloVerification.bankReferenceId,
+          },
+          err.status
+        );
+      }
+      throw new AppError(
+        'internal',
+        `Error al guardar la orden en Firestore.${warnSuffix}`,
+        {
+          pabiloAlreadyBurned: true,
+          pabiloPaymentId: pabiloVerification.pabiloPaymentId,
+          bankReferenceId: pabiloVerification.bankReferenceId,
+          originalError: err instanceof Error ? err.message : String(err),
+        },
+        500
+      );
+    }
+    throw err;
+  }
 
   const createdOrder: Order = { id: orderRef.id, ...orderData };
 
@@ -2062,8 +2350,10 @@ export async function manualCreateOrder(
           ledgerMode,
           linkedLedgerId: bankLedgerLinked ? existingLedgerId : null,
           reference: refSet.primaryCleanRef || null,
-          alternateReferences: refSet.alternateCleanRefs,
+          alternateReferences: effectiveAlternateRefs,
+          lockedReferences: writtenLockIds,
           relinkedLockIds: relinkLockIds,
+          pabiloVerification,
           amountBs: paidBs,
           saleAmountBs,
           paidBs,
@@ -2075,7 +2365,7 @@ export async function manualCreateOrder(
           bankAccountId: ledgerMode === 'none' ? null : bankAccount.accountKey,
           initialStatus: resolvedInitialStatus,
           dispatchMode: effectiveDispatchMode,
-          verifiedBy: 'admin_manual',
+          verifiedBy: pabiloVerification.verified ? 'pabilo_admin_manual' : 'admin_manual',
         },
       })
     ).catch(() => {}),
@@ -2151,9 +2441,11 @@ export async function manualCreateOrder(
     source: orderSource,
     ledgerMode,
     reference: refSet.primaryCleanRef,
-    alternateReferences: refSet.alternateCleanRefs,
+    alternateReferences: effectiveAlternateRefs,
     lockIds: writtenLockIds,
+    lockedReferences: writtenLockIds,
     relinkedLockIds: relinkLockIds,
+    pabiloVerification,
     amountBs: paidBs,
     saleAmountBs,
     paidBs,

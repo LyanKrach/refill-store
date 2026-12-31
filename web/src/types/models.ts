@@ -462,6 +462,9 @@ export interface OrderPayment {
 
   verifiedAt: TimestampLike;
   verifiedBy?: string | null;
+  pabiloVerified?: boolean;
+  pabiloPaymentId?: string | null;
+  bankReferenceId?: string | null;
   bankAccountId?: string | null;
   overpaymentBs?: number | null;
   pendingRefundBs?: number | null;

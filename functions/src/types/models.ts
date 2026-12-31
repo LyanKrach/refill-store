@@ -670,8 +670,14 @@ export interface OrderPayment {
   /** Suma de `partials`, en bolívares. Denormalizado para no recalcularlo. */
   paidBs: number;
   verifiedAt: TimestampLike | null;
-  /** Origen de verificación (`pabilo`, `admin_manual`, `wallet`, etc.). */
+  /** Origen de verificación (`pabilo`, `pabilo_admin_manual`, `admin_manual`, `wallet`, etc.). */
   verifiedBy?: string | null;
+  /** Indica si la referencia fue validada/quemada directamente en Pabilo. */
+  pabiloVerified?: boolean;
+  /** ID interno del movimiento reportado por Pabilo. */
+  pabiloPaymentId?: string | null;
+  /** Referencia bancaria completa reportada por Pabilo. */
+  bankReferenceId?: string | null;
   /** Identificador de cuenta en `bankLedger` (`accountKey`) donde ingresó el pago. */
   bankAccountId?: string | null;
   attempts: number;

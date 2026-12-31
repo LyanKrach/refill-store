@@ -17,6 +17,7 @@ import {
   Search,
   Send,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   UserCheck,
   Wallet,
@@ -148,6 +149,7 @@ export function ManualOrderModal({ open, onClose, onCreated }: ManualOrderModalP
 
   const [reference, setReference] = useState('');
   const [alternateRefsInput, setAlternateRefsInput] = useState('');
+  const [verifyWithPabilo, setVerifyWithPabilo] = useState(true);
   const [deliveryChoice, setDeliveryChoice] = useState<DeliveryChoice>('completed');
   const [note, setNote] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -317,6 +319,7 @@ export function ManualOrderModal({ open, onClose, onCreated }: ManualOrderModalP
     setMarkOverpaymentAsPendingRefund(false);
     setReference('');
     setAlternateRefsInput('');
+    setVerifyWithPabilo(true);
     setDeliveryChoice('completed');
     setNote('');
     setErrorMsg(null);
@@ -472,6 +475,7 @@ export function ManualOrderModal({ open, onClose, onCreated }: ManualOrderModalP
         reference: cleanedRef || null,
         alternateReferences,
         bankAccountId: ledgerMode === 'none' ? null : bankAccountId || null,
+        verifyWithPabilo: ledgerMode === 'create_new' && verifyWithPabilo,
         initialStatus,
         dispatchMode,
         note: note.trim() || null,
@@ -573,11 +577,13 @@ export function ManualOrderModal({ open, onClose, onCreated }: ManualOrderModalP
                 }
                 loading={createMutation.isPending}
               >
-                {deliveryChoice === 'completed'
-                  ? 'Guardar como completada'
-                  : deliveryChoice === 'awaiting_manual'
-                    ? 'Guardar pendiente manual'
-                    : 'Crear y despachar ahora'}
+                {createMutation.isPending && ledgerMode === 'create_new' && verifyWithPabilo
+                  ? 'Verificando en Pabilo...'
+                  : deliveryChoice === 'completed'
+                    ? 'Guardar como completada'
+                    : deliveryChoice === 'awaiting_manual'
+                      ? 'Guardar pendiente manual'
+                      : 'Crear y despachar ahora'}
               </Button>
             </div>
           </div>
@@ -638,6 +644,25 @@ export function ManualOrderModal({ open, onClose, onCreated }: ManualOrderModalP
                   ? ` (+${createdResult.alternateReferences.length} alternas)`
                   : ''}
               </p>
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                {createdResult.pabiloVerification?.verified ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
+                    <ShieldCheck className="h-3 w-3 shrink-0" aria-hidden />
+                    Verificado y quemado en Pabilo
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-base-500 bg-base-800 px-2 py-0.5 text-[11px] font-semibold text-slate-300">
+                    Sin Pabilo (manual)
+                  </span>
+                )}
+                {createdResult.pabiloVerification?.bankReferenceId &&
+                  createdResult.pabiloVerification.bankReferenceId.replace(/^0+(?=\d)/, '') !==
+                    createdResult.reference && (
+                    <span className="font-mono text-[11px] text-emerald-200 break-words">
+                      BDV: {createdResult.pabiloVerification.bankReferenceId}
+                    </span>
+                  )}
+              </div>
             </div>
           </div>
 
@@ -1000,6 +1025,60 @@ export function ManualOrderModal({ open, onClose, onCreated }: ManualOrderModalP
                 </p>
               </button>
             </div>
+
+            {ledgerMode === 'create_new' && (
+              <div
+                className={cn(
+                  'rounded-xl border p-3 transition',
+                  verifyWithPabilo
+                    ? 'border-emerald-500/50 bg-emerald-500/10'
+                    : 'border-base-600 bg-base-900/60'
+                )}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 space-y-1">
+                    <p className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                      <ShieldCheck
+                        className={cn(
+                          'h-4 w-4 shrink-0',
+                          verifyWithPabilo ? 'text-emerald-400' : 'text-slate-400'
+                        )}
+                        aria-hidden
+                      />
+                      <span className="min-w-0 break-words">Verificar y quemar en Pabilo</span>
+                    </p>
+                    <p className="break-words text-[11px] text-slate-300">
+                      {verifyWithPabilo
+                        ? 'Valida el pago en BDV con Pabilo, lo quema y bloquea automáticamente la referencia completa del banco.'
+                        : 'Registro directo sin Pabilo (usar solo si ya se verificó/quemó manualmente o si BDV está caído).'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={verifyWithPabilo}
+                    aria-label="Verificar y quemar en Pabilo"
+                    onClick={() => {
+                      setVerifyWithPabilo((prev) => !prev);
+                      if (errorMsg) setErrorMsg(null);
+                    }}
+                    className={cn(
+                      'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition',
+                      verifyWithPabilo
+                        ? 'border-emerald-400 bg-emerald-500'
+                        : 'border-base-500 bg-base-700'
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        'inline-block h-4 w-4 transform rounded-full bg-white shadow transition',
+                        verifyWithPabilo ? 'translate-x-6' : 'translate-x-1'
+                      )}
+                    />
+                  </button>
+                </div>
+              </div>
+            )}
 
             {ledgerMode === 'link_existing' && (
               <div className="space-y-2 rounded-xl border border-sky-500/30 bg-sky-500/5 p-3">

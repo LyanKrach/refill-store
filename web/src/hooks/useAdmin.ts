@@ -1660,9 +1660,17 @@ export interface ManualCreateOrderInput {
   reference?: string | null;
   alternateReferences?: string[];
   bankAccountId?: string | null;
+  verifyWithPabilo?: boolean;
   initialStatus?: ManualInitialStatus | null;
   dispatchMode?: ManualDispatchMode;
   note?: string | null;
+}
+
+export interface ManualPabiloVerificationResult {
+  attempted: boolean;
+  verified: boolean;
+  pabiloPaymentId: string | null;
+  bankReferenceId: string | null;
 }
 
 export interface ManualCreateOrderResponse {
@@ -1673,7 +1681,9 @@ export interface ManualCreateOrderResponse {
   reference: string;
   alternateReferences: string[];
   lockIds: string[];
+  lockedReferences: string[];
   relinkedLockIds: string[];
+  pabiloVerification: ManualPabiloVerificationResult;
   amountBs: number;
   saleAmountBs: number;
   paidBs: number;

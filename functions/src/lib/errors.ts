@@ -36,11 +36,16 @@ export class AppError extends Error {
   readonly status: number;
   readonly details?: Record<string, unknown>;
 
-  constructor(code: AppErrorCode, message: string, details?: Record<string, unknown>) {
+  constructor(
+    code: AppErrorCode,
+    message: string,
+    details?: Record<string, unknown>,
+    statusOverride?: number
+  ) {
     super(message);
     this.name = 'AppError';
     this.code = code;
-    this.status = STATUS_BY_CODE[code];
+    this.status = statusOverride ?? STATUS_BY_CODE[code];
     this.details = details;
   }
 }

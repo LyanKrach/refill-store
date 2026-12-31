@@ -1251,3 +1251,276 @@ test('manualCreateOrder ledgerMode none omite Caja Bs y guarda trazabilidad en p
   assert.equal(walletRes.order.payment.method, 'wallet');
   assert.equal(walletRes.order.payment.reference, null);
 });
+
+test('manualCreateOrder verifyWithPabilo true exitoso quema pabilo_id_*, bank_ref_<bankReferenceId> y guarda metadatos Pabilo', async () => {
+  seedBaseFixtures();
+  const verifyCalls = [];
+  const { deps, calls } = makeDeps({
+    listGamesFn: async () => [],
+    verifyPaymentFn: async (input) => {
+      verifyCalls.push(input);
+      return {
+        isNew: true,
+        found: true,
+        reportedAmount: 1500,
+        amountVerifiedByProvider: true,
+        reportedDate: '2026-12-31',
+        message: 'Pago verificado correctamente.',
+        httpStatus: 200,
+        raw: {
+          data: {
+            is_new: true,
+            user_bank_payment: {
+              id: 998877,
+              bank_reference_id: '0012345678901',
+              amount: 1500,
+            },
+          },
+        },
+      };
+    },
+  });
+
+  const res = await bankContingency.manualCreateOrder(
+    ADMIN_ACTOR,
+    {
+      itemMode: 'custom',
+      customGameName: 'TikTok',
+      customProductName: '1000 Monedas',
+      saleAmountBs: 1500,
+      paidBs: 1500,
+      costUsd: 10,
+      source: 'whatsapp',
+      ledgerMode: 'create_new',
+      reference: '5678901',
+      verifyWithPabilo: true,
+      initialStatus: 'completed',
+    },
+    deps
+  );
+
+  assert.equal(verifyCalls.length, 1);
+  assert.equal(verifyCalls[0].bankReference, '5678901');
+  assert.equal(verifyCalls[0].amount, 1500);
+  assert.equal(verifyCalls[0].account, 'bdv');
+
+  assert.equal(res.pabiloVerification.attempted, true);
+  assert.equal(res.pabiloVerification.verified, true);
+  assert.equal(res.pabiloVerification.pabiloPaymentId, '998877');
+  assert.equal(res.pabiloVerification.bankReferenceId, '0012345678901');
+
+  assert.equal(res.order.payment.verifiedBy, 'pabilo_admin_manual');
+  assert.equal(res.order.payment.pabiloVerified, true);
+  assert.equal(res.order.payment.pabiloPaymentId, '998877');
+  assert.equal(res.order.payment.bankReferenceId, '0012345678901');
+  assert.equal(calls.inflows.length, 1);
+  assert.equal(calls.inflows[0].amountBs, 1500);
+
+  for (const lockId of [
+    '5678901',
+    'bank_ref_5678901',
+    'pabilo_id_998877',
+    'bank_ref_12345678901',
+    '12345678901',
+  ]) {
+    const lockDoc = store.get(`paymentRefs/${lockId}`);
+    assert.ok(lockDoc, `Debe existir el candado ${lockId}`);
+    assert.equal(lockDoc.orderId, res.order.id);
+    assert.ok(res.lockedReferences.includes(lockId));
+  }
+});
+
+test('manualCreateOrder verifyWithPabilo true con is_new false rechaza 409 y no crea orden ni bankLedger', async () => {
+  seedBaseFixtures();
+  const { deps, calls } = makeDeps({
+    listGamesFn: async () => [],
+    verifyPaymentFn: async () => ({
+      isNew: false,
+      found: true,
+      reportedAmount: 1500,
+      amountVerifiedByProvider: true,
+      reportedDate: null,
+      message: 'Ya usada',
+      httpStatus: 200,
+      raw: { data: { is_new: false, id: 443322, bank_reference_id: '0099887766' } },
+    }),
+  });
+
+  await assert.rejects(
+    () =>
+      bankContingency.manualCreateOrder(
+        ADMIN_ACTOR,
+        {
+          itemMode: 'custom',
+          customGameName: 'TikTok',
+          customProductName: '1000 Monedas',
+          saleAmountBs: 1500,
+          costUsd: 10,
+          ledgerMode: 'create_new',
+          reference: '99887766',
+          verifyWithPabilo: true,
+          initialStatus: 'completed',
+        },
+        deps
+      ),
+    (err) => err.status === 409 && /consumida/i.test(err.message)
+  );
+
+  assert.equal([...store.keys()].filter((k) => k.startsWith('orders/')).length, 0);
+  assert.equal(calls.inflows.length, 0);
+  assert.equal([...store.keys()].filter((k) => k.startsWith('paymentRefs/')).length, 0);
+});
+
+test('manualCreateOrder verifyWithPabilo true con pago no encontrado rechaza 422 sin escribir en Firestore', async () => {
+  seedBaseFixtures();
+  const { deps, calls } = makeDeps({
+    listGamesFn: async () => [],
+    verifyPaymentFn: async () => ({
+      isNew: false,
+      found: false,
+      reportedAmount: null,
+      amountVerifiedByProvider: false,
+      reportedDate: null,
+      message: 'Pago no encontrado.',
+      httpStatus: 404,
+      raw: null,
+    }),
+  });
+
+  await assert.rejects(
+    () =>
+      bankContingency.manualCreateOrder(
+        ADMIN_ACTOR,
+        {
+          itemMode: 'custom',
+          customGameName: 'TikTok',
+          customProductName: '1000 Monedas',
+          saleAmountBs: 1500,
+          costUsd: 10,
+          ledgerMode: 'create_new',
+          reference: '11223399',
+          verifyWithPabilo: true,
+          initialStatus: 'completed',
+        },
+        deps
+      ),
+    (err) => err.status === 422 && /no encontrado/i.test(err.message)
+  );
+
+  assert.equal([...store.keys()].filter((k) => k.startsWith('orders/')).length, 0);
+  assert.equal(calls.inflows.length, 0);
+  assert.equal([...store.keys()].filter((k) => k.startsWith('paymentRefs/')).length, 0);
+});
+
+test('manualCreateOrder verifyWithPabilo true aborta 409 por conflicto previo en paymentRefs SIN llamar a Pabilo', async () => {
+  seedBaseFixtures();
+  store.set('paymentRefs/88776655', {
+    orderId: 'ord_existente',
+    orderCode: 'RF-DUP999',
+    reference: '88776655',
+  });
+  let pabiloCalled = 0;
+  const { deps, calls } = makeDeps({
+    listGamesFn: async () => [],
+    verifyPaymentFn: async () => {
+      pabiloCalled += 1;
+      throw new Error('No debe llamarse a Pabilo');
+    },
+  });
+
+  await assert.rejects(
+    () =>
+      bankContingency.manualCreateOrder(
+        ADMIN_ACTOR,
+        {
+          itemMode: 'custom',
+          customGameName: 'TikTok',
+          customProductName: '1000 Monedas',
+          saleAmountBs: 1500,
+          costUsd: 10,
+          ledgerMode: 'create_new',
+          reference: '0088776655',
+          verifyWithPabilo: true,
+          initialStatus: 'completed',
+        },
+        deps
+      ),
+    (err) => err.status === 409
+  );
+
+  assert.equal(pabiloCalled, 0, 'Debe abortar antes de llamar a Pabilo');
+  assert.equal(calls.inflows.length, 0);
+});
+
+test('manualCreateOrder verifyWithPabilo false/omitido no llama a Pabilo y rechaza 400 si se combina con link_existing o none', async () => {
+  seedBaseFixtures();
+  let pabiloCalled = 0;
+  const { deps, calls } = makeDeps({
+    listGamesFn: async () => [],
+    verifyPaymentFn: async () => {
+      pabiloCalled += 1;
+      throw new Error('No debe llamarse a Pabilo');
+    },
+  });
+
+  const manualRes = await bankContingency.manualCreateOrder(
+    ADMIN_ACTOR,
+    {
+      itemMode: 'custom',
+      customGameName: 'TikTok',
+      customProductName: '500 Monedas',
+      saleAmountBs: 700,
+      costUsd: 4.5,
+      ledgerMode: 'create_new',
+      reference: '44551122',
+      initialStatus: 'completed',
+    },
+    deps
+  );
+
+  assert.equal(pabiloCalled, 0);
+  assert.equal(manualRes.pabiloVerification.attempted, false);
+  assert.equal(manualRes.pabiloVerification.verified, false);
+  assert.equal(manualRes.order.payment.verifiedBy, 'admin_manual');
+  assert.equal(calls.inflows.length, 1);
+
+  await assert.rejects(
+    () =>
+      bankContingency.manualCreateOrder(
+        ADMIN_ACTOR,
+        {
+          itemMode: 'custom',
+          customGameName: 'TikTok',
+          customProductName: '500 Monedas',
+          saleAmountBs: 700,
+          costUsd: 4.5,
+          ledgerMode: 'none',
+          verifyWithPabilo: true,
+          initialStatus: 'completed',
+        },
+        deps
+      ),
+    (err) => err.status === 400
+  );
+
+  await assert.rejects(
+    () =>
+      bankContingency.manualCreateOrder(
+        ADMIN_ACTOR,
+        {
+          itemMode: 'custom',
+          customGameName: 'TikTok',
+          customProductName: '500 Monedas',
+          saleAmountBs: 700,
+          costUsd: 4.5,
+          ledgerMode: 'link_existing',
+          existingLedgerId: 'inflow_fake',
+          verifyWithPabilo: true,
+          initialStatus: 'completed',
+        },
+        deps
+      ),
+    (err) => err.status === 400
+  );
+  assert.equal(pabiloCalled, 0);
+});

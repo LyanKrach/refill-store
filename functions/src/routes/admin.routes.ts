@@ -4134,6 +4134,7 @@ const manualCreateOrderSchema = z.object({
   reference: z.string().trim().max(60).optional().nullable(),
   alternateReferences: z.array(z.string().trim().max(60)).max(10).optional().default([]),
   bankAccountId: z.string().trim().max(120).optional().nullable(),
+  verifyWithPabilo: z.boolean().optional().default(false),
   initialStatus: z.enum(['completed', 'awaiting_manual']).optional().nullable(),
   dispatchMode: z
     .enum(['auto_dispatch', 'mark_completed_only'])
@@ -4252,6 +4253,7 @@ adminRouter.post(
       reference: body.reference ?? null,
       alternateReferences: body.alternateReferences,
       bankAccountId: body.bankAccountId ?? null,
+      verifyWithPabilo: body.verifyWithPabilo,
       initialStatus: body.initialStatus ?? null,
       dispatchMode: body.dispatchMode,
       note: body.note ?? null,
@@ -4263,7 +4265,7 @@ adminRouter.post(
       actorEmail: actor.email,
       targetType: 'order',
       targetId: result.order.id,
-      summary: `Orden manual ${result.order.code} creada (${result.itemMode}, origen ${result.source}, caja ${result.ledgerMode}, estado ${result.initialStatus}${result.reference ? `, ref ${result.reference}` : ''}, venta ${result.saleAmountBs.toFixed(2)} Bs, pagado ${result.paidBs.toFixed(2)} Bs${result.overpaymentBs > 0 ? `, sobrante ${result.overpaymentBs.toFixed(2)} Bs` : ''}).`,
+      summary: `Orden manual ${result.order.code} creada (${result.itemMode}, origen ${result.source}, caja ${result.ledgerMode}, estado ${result.initialStatus}${result.pabiloVerification.verified ? ', Pabilo OK' : ''}${result.reference ? `, ref ${result.reference}` : ''}, venta ${result.saleAmountBs.toFixed(2)} Bs, pagado ${result.paidBs.toFixed(2)} Bs${result.overpaymentBs > 0 ? `, sobrante ${result.overpaymentBs.toFixed(2)} Bs` : ''}).`,
       data: {
         code: result.order.code,
         itemMode: result.itemMode,
@@ -4272,7 +4274,9 @@ adminRouter.post(
         linkedLedgerId: result.linkedLedgerId,
         reference: result.reference || null,
         alternateReferences: result.alternateReferences,
+        lockedReferences: result.lockedReferences,
         relinkedLockIds: result.relinkedLockIds,
+        pabiloVerification: result.pabiloVerification,
         amountBs: result.amountBs,
         saleAmountBs: result.saleAmountBs,
         paidBs: result.paidBs,
