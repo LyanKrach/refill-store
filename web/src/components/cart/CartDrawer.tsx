@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowRight, Minus, Plus, ShoppingCart, Trash2, X, Info } from 'lucide-react';
 import { useCart, type CartItem } from '@/providers/CartProvider';
+import { groupCartItemsByAccount } from '@/lib/cartLogic';
 import { useConfig } from '@/providers/ConfigProvider';
 import { useBodyScrollLock } from '@/hooks/useBodyScrollLock';
 import { Button } from '@/components/ui/Button';
@@ -36,23 +37,7 @@ export function CartDrawer() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isDrawerOpen, closeDrawer]);
 
-  const grouped = useMemo(() => {
-    const map = new Map<string, { gameId: string; gameName: string; gameImage: string; items: CartItem[] }>();
-    for (const item of items) {
-      const existing = map.get(item.gameId);
-      if (existing) {
-        existing.items.push(item);
-      } else {
-        map.set(item.gameId, {
-          gameId: item.gameId,
-          gameName: item.gameName,
-          gameImage: item.gameImage,
-          items: [item],
-        });
-      }
-    }
-    return [...map.values()];
-  }, [items]);
+  const grouped = useMemo(() => groupCartItemsByAccount<CartItem>(items), [items]);
 
   const handleGoToCheckout = () => {
     closeDrawer();
@@ -92,7 +77,7 @@ export function CartDrawer() {
                   <ShoppingCart className="h-4.5 w-4.5" aria-hidden />
                 </span>
                 <div>
-                  <h2 className="text-base font-bold text-white">Tu carrito</h2>
+                  <h2 className="text-[1rem] font-bold text-white">Tu carrito</h2>
                   <p className="text-xs text-slate-400">
                     {totalUnits} {totalUnits === 1 ? 'unidad' : 'unidades'}
                   </p>
@@ -134,27 +119,46 @@ export function CartDrawer() {
 
                   {grouped.map((group) => (
                     <section
-                      key={group.gameId}
+                      key={group.accountKey}
                       className="overflow-hidden rounded-2xl border border-base-600 bg-base-800/70"
                     >
-                      <div className="flex items-center gap-2.5 border-b border-base-600/80 px-3.5 py-2.5">
-                        {group.gameImage && (
-                          <img
-                            src={group.gameImage}
-                            alt=""
-                            className="h-6 w-6 rounded-md object-cover"
-                          />
-                        )}
-                        <h3 className="truncate text-xs font-bold uppercase tracking-wide text-slate-200">
-                          {group.gameName}
-                        </h3>
+                      <div className="flex items-center justify-between gap-2 border-b border-base-600/80 px-3.5 py-2.5">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          {group.gameImage && (
+                            <img
+                              src={group.gameImage}
+                              alt=""
+                              className="h-6 w-6 shrink-0 rounded-md object-cover"
+                            />
+                          )}
+                          <div className="min-w-0">
+                            <h3 className="truncate text-xs font-bold uppercase tracking-wide text-slate-200">
+                              {group.gameName}
+                            </h3>
+                            {(group.account.playerId || group.account.deliveryEmail) && (
+                              <p className="truncate text-[11px] text-slate-400">
+                                {group.account.playerId ? (
+                                  <>
+                                    {group.account.playerNickname
+                                      ? `${group.account.playerNickname} · `
+                                      : ''}
+                                    ID {group.account.playerId}
+                                    {group.account.serverId ? ` (${group.account.serverId})` : ''}
+                                  </>
+                                ) : (
+                                  group.account.deliveryEmail
+                                )}
+                              </p>
+                            )}
+                          </div>
+                        </div>
                       </div>
 
                       <ul className="divide-y divide-base-600/60">
                         {group.items.map((item) => {
                           const isUnique = item.maxQuantity === 1;
                           return (
-                            <li key={item.productId} className="p-3.5">
+                            <li key={item.lineId} className="p-3.5">
                               <div className="flex items-start justify-between gap-3">
                                 <div className="min-w-0 flex-1">
                                   <div className="flex flex-wrap items-center gap-1.5">
@@ -190,7 +194,7 @@ export function CartDrawer() {
                                 <div className="flex items-center gap-1 rounded-xl border border-base-600 bg-base-900 p-0.5">
                                   <button
                                     type="button"
-                                    onClick={() => updateQuantity(item.productId, item.quantity - 1)}
+                                    onClick={() => updateQuantity(item.lineId, item.quantity - 1)}
                                     disabled={item.quantity <= 1}
                                     className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-300 transition hover:bg-base-700 disabled:opacity-30"
                                     aria-label={`Quitar una unidad de ${item.productName}`}
@@ -202,7 +206,7 @@ export function CartDrawer() {
                                   </span>
                                   <button
                                     type="button"
-                                    onClick={() => updateQuantity(item.productId, item.quantity + 1)}
+                                    onClick={() => updateQuantity(item.lineId, item.quantity + 1)}
                                     disabled={item.quantity >= item.maxQuantity}
                                     title={isUnique ? 'Máx. 1 unidad por orden' : undefined}
                                     className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-300 transition hover:bg-base-700 disabled:opacity-30"
@@ -214,7 +218,7 @@ export function CartDrawer() {
 
                                 <button
                                   type="button"
-                                  onClick={() => removeItem(item.productId)}
+                                  onClick={() => removeItem(item.lineId)}
                                   className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-slate-400 transition hover:bg-red-500/10 hover:text-red-300"
                                   aria-label={`Eliminar ${item.productName}`}
                                 >

@@ -1,6 +1,8 @@
 /**
- * Estado global del Carrito Global:
+ * Estado global del Carrito Global multicuenta:
+ * - Identidad de línea: `(gameId, productId, normalizedPlayerId, normalizedServerId)`.
  * - Persiste en `localStorage` (`refill_global_cart_v1`) con TTL estricto de 24 h.
+ * - Migra carritos legados (sin `playerId` por ítem) desde `accountsByGame`.
  * - Sincroniza en la nube (`/api/cart`) para usuarios autenticados entre PC y móvil.
  * - Al cerrar sesión limpia los datos pertenecientes a ese usuario.
  */
@@ -16,62 +18,45 @@ import {
 } from 'react';
 import { api } from '@/lib/api';
 import { useAuth } from '@/providers/AuthProvider';
+import {
+  CART_MAX_LINES,
+  CART_MAX_LINE_QTY,
+  addCartLine,
+  createEmptyAccountData,
+  deriveLegacyAccountsByGame,
+  hydrateLegacyCartItems,
+  mergeCartLinesForSync,
+  removeCartLine,
+  updateCartAccountGroup,
+  updateCartLineQty,
+  type CartGameAccountData,
+  type CartItemData,
+} from '@/lib/cartLogic';
 import type { ManualFlow } from '@/types/models';
 import type { EnrichedFreeFireProfile } from '@/components/PlayerProfileCard';
 
 export const CART_STORAGE_KEY = 'refill_global_cart_v1';
 export const CART_TTL_MS = 24 * 60 * 60 * 1000;
-export const MAX_CART_LINES = 15;
-export const MAX_CART_LINE_QTY = 10;
+export const MAX_CART_LINES = CART_MAX_LINES;
+export const MAX_CART_LINE_QTY = CART_MAX_LINE_QTY;
 
 const SYNC_DEBOUNCE_MS = 600;
 const PULL_COOLDOWN_MS = 15_000;
 const EXPIRY_CHECK_INTERVAL_MS = 60_000;
 
-export interface CartItem {
-  gameId: string;
-  gameName: string;
-  gameSlug: string;
-  gameImage: string;
-  productId: string;
-  productName: string;
-  unitPriceUsd: number;
-  quantity: number;
-  maxQuantity: number;
-  fulfillmentType: 'auto' | 'manual';
-  manualFlow?: ManualFlow | null;
-  providerFamily?: 'topup' | 'gift_card' | 'game_key' | 'streaming' | 'ia';
-  requiresDeliveryEmail?: boolean;
-  requiresPlayerData?: boolean;
+export interface CartGameAccount extends CartGameAccountData {
+  verifiedProfile: EnrichedFreeFireProfile | null;
 }
 
-export interface CartGameAccount {
-  playerId: string;
-  serverId: string;
-  playerNickname: string;
-  playerFields: Record<string, string>;
-  verified: boolean;
-  verifiedRegion: string | null;
-  verifiedProfile: EnrichedFreeFireProfile | null;
-  deliveryEmail: string;
-  targetEmail: string;
-  contactPhone: string;
-  manualData: Record<string, string>;
+export interface CartItem extends CartItemData {
+  manualFlow?: ManualFlow | null;
+  verifiedProfile?: EnrichedFreeFireProfile | null;
 }
 
 export function createEmptyGameAccount(): CartGameAccount {
   return {
-    playerId: '',
-    serverId: '',
-    playerNickname: '',
-    playerFields: {},
-    verified: false,
-    verifiedRegion: null,
+    ...createEmptyAccountData(),
     verifiedProfile: null,
-    deliveryEmail: '',
-    targetEmail: '',
-    contactPhone: '',
-    manualData: {},
   };
 }
 
@@ -89,7 +74,7 @@ interface PersistedCart extends CartState {
 }
 
 interface RemoteCartPayload {
-  items: CartItem[];
+  items: Array<Omit<CartItem, 'lineId'> & { lineId?: string }>;
   accountsByGame: Record<string, Partial<CartGameAccount>>;
   createdAt: number;
   updatedAt: number;
@@ -102,8 +87,14 @@ interface RemoteCartResponse {
 }
 
 export type AddCartItemResult =
-  | { ok: true; merged: boolean; quantity: number }
+  | { ok: true; merged: boolean; quantity: number; lineId: string }
   | { ok: false; reason: 'max_lines' | 'max_one' | 'max_quantity' };
+
+export interface UpdateAccountGroupResult {
+  nextAccountKey: string;
+  merged: boolean;
+  clampedProducts: string[];
+}
 
 interface CartContextValue {
   items: CartItem[];
@@ -118,12 +109,15 @@ interface CartContextValue {
   openDrawer: () => void;
   closeDrawer: () => void;
   addItem: (
-    item: Omit<CartItem, 'quantity'> & { quantity?: number },
+    item: Omit<CartItem, 'quantity' | 'lineId'> & { quantity?: number; lineId?: string },
     accountPatch?: Partial<CartGameAccount>
   ) => AddCartItemResult;
-  updateQuantity: (productId: string, quantity: number) => void;
-  removeItem: (productId: string) => void;
-  setGameAccount: (gameId: string, patch: Partial<CartGameAccount>) => void;
+  updateQuantity: (lineId: string, quantity: number) => void;
+  removeItem: (lineId: string) => void;
+  updateAccountGroup: (
+    accountKey: string,
+    patch: Partial<CartGameAccount>
+  ) => UpdateAccountGroupResult;
   clearCart: () => void;
 }
 
@@ -140,15 +134,11 @@ function emptyCartState(): CartState {
   };
 }
 
-function clamp(n: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, Math.trunc(n)));
-}
-
 function isExpired(expiresAt: number | null, nowMs = Date.now()): boolean {
   return expiresAt !== null && Number.isFinite(expiresAt) && nowMs >= expiresAt;
 }
 
-function isValidCartItem(value: unknown): value is CartItem {
+function isValidRawCartItem(value: unknown): value is Omit<CartItem, 'lineId'> & { lineId?: string } {
   if (!value || typeof value !== 'object') return false;
   const v = value as Partial<CartItem>;
   return (
@@ -172,9 +162,21 @@ function isValidCartItem(value: unknown): value is CartItem {
   );
 }
 
-function sanitizeAccount(raw: unknown): CartGameAccount {
-  const empty = createEmptyGameAccount();
-  if (!raw || typeof raw !== 'object') return empty;
+function sanitizeProfile(rawProfile: unknown): EnrichedFreeFireProfile | null {
+  if (
+    rawProfile &&
+    typeof rawProfile === 'object' &&
+    !Array.isArray(rawProfile) &&
+    typeof (rawProfile as Record<string, unknown>).uid === 'string' &&
+    typeof (rawProfile as Record<string, unknown>).nickname === 'string'
+  ) {
+    return rawProfile as EnrichedFreeFireProfile;
+  }
+  return null;
+}
+
+function sanitizeAccountPartial(raw: unknown): Partial<CartGameAccount> {
+  if (!raw || typeof raw !== 'object') return {};
   const obj = raw as Record<string, unknown>;
   const safeRecord = (input: unknown): Record<string, string> => {
     if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
@@ -184,15 +186,6 @@ function sanitizeAccount(raw: unknown): CartGameAccount {
     }
     return out;
   };
-  const rawProfile = obj.verifiedProfile;
-  const safeProfile =
-    rawProfile &&
-    typeof rawProfile === 'object' &&
-    !Array.isArray(rawProfile) &&
-    typeof (rawProfile as Record<string, unknown>).uid === 'string' &&
-    typeof (rawProfile as Record<string, unknown>).nickname === 'string'
-      ? (rawProfile as EnrichedFreeFireProfile)
-      : null;
   return {
     playerId: typeof obj.playerId === 'string' ? obj.playerId : '',
     serverId: typeof obj.serverId === 'string' ? obj.serverId : '',
@@ -200,7 +193,7 @@ function sanitizeAccount(raw: unknown): CartGameAccount {
     playerFields: safeRecord(obj.playerFields),
     verified: obj.verified === true,
     verifiedRegion: typeof obj.verifiedRegion === 'string' ? obj.verifiedRegion : null,
-    verifiedProfile: safeProfile,
+    verifiedProfile: sanitizeProfile(obj.verifiedProfile),
     deliveryEmail: typeof obj.deliveryEmail === 'string' ? obj.deliveryEmail : '',
     targetEmail: typeof obj.targetEmail === 'string' ? obj.targetEmail : '',
     contactPhone: typeof obj.contactPhone === 'string' ? obj.contactPhone : '',
@@ -208,33 +201,31 @@ function sanitizeAccount(raw: unknown): CartGameAccount {
   };
 }
 
-function sanitizeItems(rawItems: unknown[]): CartItem[] {
-  return rawItems
-    .filter(isValidCartItem)
-    .slice(0, MAX_CART_LINES)
-    .map((item) => {
-      const maxQ = clamp(item.maxQuantity, 1, MAX_CART_LINE_QTY);
-      return {
-        ...item,
-        gameImage: typeof item.gameImage === 'string' ? item.gameImage : '',
-        maxQuantity: maxQ,
-        quantity: clamp(item.quantity, 1, maxQ),
-      };
-    });
-}
-
-function sanitizeAccountsMap(
-  rawMap: unknown,
-  items: CartItem[]
-): Record<string, CartGameAccount> {
-  const activeGames = new Set(items.map((item) => item.gameId));
-  const out: Record<string, CartGameAccount> = {};
+function sanitizeLegacyAccountsMap(rawMap: unknown): Record<string, Partial<CartGameAccount>> {
+  const out: Record<string, Partial<CartGameAccount>> = {};
   if (rawMap && typeof rawMap === 'object') {
     for (const [gid, acc] of Object.entries(rawMap as Record<string, unknown>)) {
-      if (activeGames.has(gid)) out[gid] = sanitizeAccount(acc);
+      out[gid] = sanitizeAccountPartial(acc);
     }
   }
   return out;
+}
+
+function sanitizeAndMigrateItems(
+  rawItems: unknown[],
+  rawAccountsByGame?: unknown
+): { items: CartItem[]; accountsByGame: Record<string, CartGameAccount> } {
+  const validRaw = rawItems.filter(isValidRawCartItem).map((item) => ({
+    ...item,
+    verifiedProfile: sanitizeProfile(item.verifiedProfile),
+  }));
+  const legacyAccounts = sanitizeLegacyAccountsMap(rawAccountsByGame);
+  const items = hydrateLegacyCartItems<CartItem>(validRaw, legacyAccounts).map((item) => ({
+    ...item,
+    verifiedProfile: sanitizeProfile(item.verifiedProfile),
+  }));
+  const accountsByGame = deriveLegacyAccountsByGame(items) as Record<string, CartGameAccount>;
+  return { items, accountsByGame };
 }
 
 function clearLocalStorageCart() {
@@ -254,7 +245,10 @@ function loadInitialCart(): CartState {
       clearLocalStorageCart();
       return emptyCartState();
     }
-    const items = sanitizeItems(parsed.items);
+    const { items, accountsByGame } = sanitizeAndMigrateItems(
+      parsed.items,
+      parsed.accountsByGame
+    );
     if (items.length === 0) {
       clearLocalStorageCart();
       return emptyCartState();
@@ -279,7 +273,7 @@ function loadInitialCart(): CartState {
     const ownerUid = typeof parsed.ownerUid === 'string' && parsed.ownerUid ? parsed.ownerUid : null;
     return {
       items,
-      accountsByGame: sanitizeAccountsMap(parsed.accountsByGame, items),
+      accountsByGame,
       createdAt,
       updatedAt,
       expiresAt,
@@ -289,103 +283,6 @@ function loadInitialCart(): CartState {
     clearLocalStorageCart();
     return emptyCartState();
   }
-}
-
-function mergeCartItems(localItems: CartItem[], remoteItems: CartItem[]): CartItem[] {
-  const map = new Map<string, CartItem>();
-  for (const item of remoteItems) {
-    map.set(item.productId, item);
-  }
-  for (const item of localItems) {
-    const existing = map.get(item.productId);
-    if (existing) {
-      const maxQ = clamp(Math.min(existing.maxQuantity, item.maxQuantity), 1, MAX_CART_LINE_QTY);
-      map.set(item.productId, {
-        ...existing,
-        unitPriceUsd: item.unitPriceUsd,
-        maxQuantity: maxQ,
-        quantity: clamp(existing.quantity + item.quantity, 1, maxQ),
-      });
-    } else if (map.size < MAX_CART_LINES) {
-      map.set(item.productId, item);
-    }
-  }
-  return [...map.values()].slice(0, MAX_CART_LINES);
-}
-
-function mergeAccountsForSync(
-  older: Record<string, CartGameAccount>,
-  newer: Record<string, CartGameAccount>,
-  items: CartItem[]
-): Record<string, CartGameAccount> {
-  const activeGames = new Set(items.map((i) => i.gameId));
-  const out: Record<string, CartGameAccount> = {};
-  for (const gid of activeGames) {
-    const a = older[gid];
-    const b = newer[gid];
-    if (!a && !b) continue;
-    if (!a) {
-      out[gid] = b;
-      continue;
-    }
-    if (!b) {
-      out[gid] = a;
-      continue;
-    }
-    const useNewerAccount = Boolean(b.playerId.trim() || b.deliveryEmail.trim() || b.contactPhone.trim());
-    out[gid] = useNewerAccount
-      ? {
-          ...a,
-          ...b,
-          playerId: b.playerId || a.playerId,
-          serverId: b.serverId || a.serverId,
-          playerNickname: b.playerId ? b.playerNickname : a.playerNickname,
-          verified: b.playerId ? b.verified : a.verified,
-          verifiedRegion: b.playerId ? b.verifiedRegion : a.verifiedRegion,
-          verifiedProfile: b.playerId ? b.verifiedProfile : a.verifiedProfile,
-          deliveryEmail: b.deliveryEmail || a.deliveryEmail,
-          targetEmail: b.targetEmail || a.targetEmail,
-          contactPhone: b.contactPhone || a.contactPhone,
-          playerFields: { ...a.playerFields, ...b.playerFields },
-          manualData: { ...a.manualData, ...b.manualData },
-        }
-      : a;
-  }
-  return out;
-}
-
-function mergeAccount(
-  prev: CartGameAccount | undefined,
-  patch: Partial<CartGameAccount> | undefined
-): CartGameAccount {
-  const base = prev ?? createEmptyGameAccount();
-  if (!patch) return base;
-  const playerIdChanged =
-    patch.playerId !== undefined && patch.playerId !== base.playerId;
-  const serverIdChanged =
-    patch.serverId !== undefined && patch.serverId !== base.serverId;
-  const shouldClearVerification =
-    (playerIdChanged || serverIdChanged) &&
-    patch.verified !== true &&
-    patch.verifiedProfile === undefined;
-  return {
-    ...base,
-    ...patch,
-    ...(shouldClearVerification
-      ? {
-          verified: false,
-          verifiedRegion: null,
-          verifiedProfile: null,
-          playerNickname: '',
-        }
-      : {}),
-    playerFields: patch.playerFields
-      ? { ...base.playerFields, ...patch.playerFields }
-      : base.playerFields,
-    manualData: patch.manualData
-      ? { ...base.manualData, ...patch.manualData }
-      : base.manualData,
-  };
 }
 
 export function CartProvider({ children }: { children: ReactNode }) {
@@ -426,8 +323,6 @@ export function CartProvider({ children }: { children: ReactNode }) {
         if (!res?.cart) return;
         setState((prev) => {
           if (prev.ownerUid !== uid || prev.items.length === 0) return prev;
-          // Sincroniza timestamps autoritativos del servidor (ventana fija 24h)
-          // sin pisar ediciones locales más recientes.
           const serverCreated = res.cart!.createdAt;
           const serverExpires = res.cart!.expiresAt;
           if (prev.createdAt === serverCreated && prev.expiresAt === serverExpires) {
@@ -517,16 +412,13 @@ export function CartProvider({ children }: { children: ReactNode }) {
           remote && Array.isArray(remote.items) && remote.items.length > 0 && !isExpired(remote.expiresAt)
         );
 
-        // Si el usuario tiene una escritura local en cola, no la pisamos con un GET viejo.
         if (pendingPushRef.current && localValid) return;
 
         if (!remoteValid) {
           if (localValid && local.ownerUid === uid) {
-            // Se vació/pagó en otro dispositivo o venció en la nube.
             clearLocalStorageCart();
             setState(emptyCartState());
           } else if (localValid && !local.ownerUid) {
-            // Carrito de invitado previo al login: subirlo a la nube.
             const owned: CartState = { ...local, ownerUid: uid };
             setState(owned);
             persistToCloud(owned, uid);
@@ -537,8 +429,10 @@ export function CartProvider({ children }: { children: ReactNode }) {
           return;
         }
 
-        const remoteItems = sanitizeItems(remote!.items);
-        const remoteAccounts = sanitizeAccountsMap(remote!.accountsByGame, remoteItems);
+        const { items: remoteItems, accountsByGame: remoteAccounts } = sanitizeAndMigrateItems(
+          remote!.items,
+          remote!.accountsByGame
+        );
         const remoteState: CartState = {
           items: remoteItems,
           accountsByGame: remoteAccounts,
@@ -554,12 +448,12 @@ export function CartProvider({ children }: { children: ReactNode }) {
         }
 
         if (!local.ownerUid) {
-          // Mezcla carrito de invitado local + carrito existente en la nube.
-          const mergedItems = mergeCartItems(local.items, remoteItems);
           const localIsNewer = (local.updatedAt ?? 0) >= remote!.updatedAt;
-          const mergedAccounts = localIsNewer
-            ? mergeAccountsForSync(remoteAccounts, local.accountsByGame, mergedItems)
-            : mergeAccountsForSync(local.accountsByGame, remoteAccounts, mergedItems);
+          const mergedItems = mergeCartLinesForSync(local.items, remoteItems, localIsNewer);
+          const mergedAccounts = deriveLegacyAccountsByGame(mergedItems) as Record<
+            string,
+            CartGameAccount
+          >;
           const createdAt = Math.min(local.createdAt ?? Date.now(), remote!.createdAt);
           const expiresAt = Math.min(
             local.expiresAt ?? Date.now() + CART_TTL_MS,
@@ -578,7 +472,6 @@ export function CartProvider({ children }: { children: ReactNode }) {
           return;
         }
 
-        // Mismo ownerUid: gana el estado con `updatedAt` más reciente.
         if (remoteState.updatedAt! >= (local.updatedAt ?? 0)) {
           setState(remoteState);
         } else {
@@ -597,7 +490,6 @@ export function CartProvider({ children }: { children: ReactNode }) {
     prevUidRef.current = currentUid;
 
     if (prevUid && !currentUid) {
-      // Logout: limpia carrito perteneciente al usuario anterior.
       cancelPendingPush();
       lastPullAtRef.current = 0;
       if (stateRef.current.ownerUid === prevUid) {
@@ -611,7 +503,6 @@ export function CartProvider({ children }: { children: ReactNode }) {
       cancelPendingPush();
       void pullRemoteCart(currentUid, true);
     } else if (currentUid && lastPullAtRef.current === 0) {
-      // Montaje inicial con sesión ya activa.
       void pullRemoteCart(currentUid, true);
     }
   }, [currentUid, cancelPendingPush, pullRemoteCart]);
@@ -640,188 +531,128 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   const addItem = useCallback(
     (
-      incoming: Omit<CartItem, 'quantity'> & { quantity?: number },
+      incoming: Omit<CartItem, 'quantity' | 'lineId'> & { quantity?: number; lineId?: string },
       accountPatch?: Partial<CartGameAccount>
     ): AddCartItemResult => {
-      const maxQuantity = clamp(incoming.maxQuantity, 1, MAX_CART_LINE_QTY);
-      const requestedQty = clamp(incoming.quantity ?? 1, 1, maxQuantity);
-      let result: AddCartItemResult = { ok: true, merged: false, quantity: requestedQty };
-      let nextToSync: CartState | null = null;
+      const nowMs = Date.now();
+      const basePrev =
+        stateRef.current.items.length > 0 && isExpired(stateRef.current.expiresAt, nowMs)
+          ? emptyCartState()
+          : stateRef.current;
 
-      setState((prev) => {
-        const nowMs = Date.now();
-        const basePrev =
-          prev.items.length > 0 && isExpired(prev.expiresAt, nowMs) ? emptyCartState() : prev;
-        const wasEmpty = basePrev.items.length === 0;
-        const existingIndex = basePrev.items.findIndex((i) => i.productId === incoming.productId);
-        const nextAccounts = {
-          ...basePrev.accountsByGame,
-          [incoming.gameId]: mergeAccount(basePrev.accountsByGame[incoming.gameId], accountPatch),
-        };
-        const createdAt = wasEmpty ? nowMs : (basePrev.createdAt ?? nowMs);
-        const expiresAt = wasEmpty ? nowMs + CART_TTL_MS : (basePrev.expiresAt ?? createdAt + CART_TTL_MS);
+      const outcome = addCartLine<CartItem>(basePrev.items, incoming, accountPatch);
+      if (!outcome.ok) {
+        return { ok: false, reason: outcome.reason };
+      }
 
-        if (existingIndex >= 0) {
-          const existing = basePrev.items[existingIndex];
-          if (maxQuantity === 1) {
-            result = { ok: false, reason: 'max_one' };
-            const updated: CartState = {
-              ...basePrev,
-              accountsByGame: nextAccounts,
-              updatedAt: nowMs,
-              ownerUid: currentUid ?? basePrev.ownerUid,
-            };
-            nextToSync = updated;
-            return updated;
-          }
-          if (existing.quantity >= maxQuantity) {
-            result = { ok: false, reason: 'max_quantity' };
-            const updated: CartState = {
-              ...basePrev,
-              accountsByGame: nextAccounts,
-              updatedAt: nowMs,
-              ownerUid: currentUid ?? basePrev.ownerUid,
-            };
-            nextToSync = updated;
-            return updated;
-          }
-          const nextQty = Math.min(maxQuantity, existing.quantity + requestedQty);
-          const nextItems = basePrev.items.map((item, idx) =>
-            idx === existingIndex
-              ? {
-                  ...item,
-                  unitPriceUsd: incoming.unitPriceUsd,
-                  maxQuantity,
-                  quantity: nextQty,
-                }
-              : item
-          );
-          result = { ok: true, merged: true, quantity: nextQty };
-          const updated: CartState = {
-            items: nextItems,
-            accountsByGame: nextAccounts,
-            createdAt,
-            updatedAt: nowMs,
-            expiresAt,
-            ownerUid: currentUid ?? basePrev.ownerUid,
-          };
-          nextToSync = updated;
-          return updated;
-        }
-
-        if (basePrev.items.length >= MAX_CART_LINES) {
-          result = { ok: false, reason: 'max_lines' };
-          return basePrev;
-        }
-
-        const nextItem: CartItem = {
-          ...incoming,
-          maxQuantity,
-          quantity: requestedQty,
-        };
-        result = { ok: true, merged: false, quantity: requestedQty };
-        const updated: CartState = {
-          items: [...basePrev.items, nextItem],
-          accountsByGame: nextAccounts,
-          createdAt,
-          updatedAt: nowMs,
-          expiresAt,
-          ownerUid: currentUid ?? basePrev.ownerUid,
-        };
-        nextToSync = updated;
-        return updated;
-      });
-
-      if (nextToSync && currentUid) scheduleCloudPush(nextToSync);
-      return result;
+      const wasEmpty = basePrev.items.length === 0;
+      const createdAt = wasEmpty ? nowMs : (basePrev.createdAt ?? nowMs);
+      const expiresAt = wasEmpty
+        ? nowMs + CART_TTL_MS
+        : (basePrev.expiresAt ?? createdAt + CART_TTL_MS);
+      const nextState: CartState = {
+        items: outcome.items,
+        accountsByGame: deriveLegacyAccountsByGame(outcome.items) as Record<string, CartGameAccount>,
+        createdAt,
+        updatedAt: nowMs,
+        expiresAt,
+        ownerUid: currentUid ?? basePrev.ownerUid,
+      };
+      stateRef.current = nextState;
+      setState(nextState);
+      if (currentUid) scheduleCloudPush(nextState);
+      return {
+        ok: true,
+        merged: outcome.merged,
+        quantity: outcome.quantity,
+        lineId: outcome.lineId,
+      };
     },
     [currentUid, scheduleCloudPush]
   );
 
   const updateQuantity = useCallback(
-    (productId: string, quantity: number) => {
-      let nextToSync: CartState | null = null;
-      setState((prev) => {
-        if (prev.items.length === 0) return prev;
-        const nowMs = Date.now();
-        if (isExpired(prev.expiresAt, nowMs)) return emptyCartState();
-        const nextItems = prev.items.map((item) =>
-          item.productId === productId
-            ? { ...item, quantity: clamp(quantity, 1, item.maxQuantity) }
-            : item
-        );
-        const updated: CartState = {
-          ...prev,
-          items: nextItems,
-          updatedAt: nowMs,
-          ownerUid: currentUid ?? prev.ownerUid,
-        };
-        nextToSync = updated;
-        return updated;
-      });
-      if (nextToSync && currentUid) scheduleCloudPush(nextToSync);
+    (lineId: string, quantity: number) => {
+      const current = stateRef.current;
+      if (current.items.length === 0) return;
+      const nowMs = Date.now();
+      if (isExpired(current.expiresAt, nowMs)) {
+        setState(emptyCartState());
+        return;
+      }
+      const nextItems = updateCartLineQty(current.items, lineId, quantity);
+      const nextState: CartState = {
+        ...current,
+        items: nextItems,
+        accountsByGame: deriveLegacyAccountsByGame(nextItems) as Record<string, CartGameAccount>,
+        updatedAt: nowMs,
+        ownerUid: currentUid ?? current.ownerUid,
+      };
+      stateRef.current = nextState;
+      setState(nextState);
+      if (currentUid) scheduleCloudPush(nextState);
     },
     [currentUid, scheduleCloudPush]
   );
 
   const removeItem = useCallback(
-    (productId: string) => {
-      let nextToSync: CartState | null = null;
-      let becameEmpty = false;
-      setState((prev) => {
-        const target = prev.items.find((item) => item.productId === productId);
-        const nextItems = prev.items.filter((item) => item.productId !== productId);
-        if (nextItems.length === 0) {
-          becameEmpty = true;
-          return emptyCartState();
-        }
-        const nowMs = Date.now();
-        let nextAccounts = prev.accountsByGame;
-        if (target && !nextItems.some((item) => item.gameId === target.gameId)) {
-          nextAccounts = { ...prev.accountsByGame };
-          delete nextAccounts[target.gameId];
-        }
-        const updated: CartState = {
-          ...prev,
-          items: nextItems,
-          accountsByGame: nextAccounts,
-          updatedAt: nowMs,
-          ownerUid: currentUid ?? prev.ownerUid,
-        };
-        nextToSync = updated;
-        return updated;
-      });
-      if (becameEmpty) {
+    (lineId: string) => {
+      const current = stateRef.current;
+      const nextItems = removeCartLine(current.items, lineId);
+      if (nextItems.length === 0) {
         cancelPendingPush();
         clearLocalStorageCart();
+        const empty = emptyCartState();
+        stateRef.current = empty;
+        setState(empty);
         if (currentUid) void api.delete('/cart').catch(() => undefined);
-      } else if (nextToSync && currentUid) {
-        scheduleCloudPush(nextToSync);
+        return;
       }
+      const nowMs = Date.now();
+      const nextState: CartState = {
+        ...current,
+        items: nextItems,
+        accountsByGame: deriveLegacyAccountsByGame(nextItems) as Record<string, CartGameAccount>,
+        updatedAt: nowMs,
+        ownerUid: currentUid ?? current.ownerUid,
+      };
+      stateRef.current = nextState;
+      setState(nextState);
+      if (currentUid) scheduleCloudPush(nextState);
     },
     [currentUid, cancelPendingPush, scheduleCloudPush]
   );
 
-  const setGameAccount = useCallback(
-    (gameId: string, patch: Partial<CartGameAccount>) => {
-      let nextToSync: CartState | null = null;
-      setState((prev) => {
-        if (prev.items.length === 0) return prev;
-        const nowMs = Date.now();
-        if (isExpired(prev.expiresAt, nowMs)) return emptyCartState();
-        const updated: CartState = {
-          ...prev,
-          accountsByGame: {
-            ...prev.accountsByGame,
-            [gameId]: mergeAccount(prev.accountsByGame[gameId], patch),
-          },
-          updatedAt: nowMs,
-          ownerUid: currentUid ?? prev.ownerUid,
-        };
-        nextToSync = updated;
-        return updated;
-      });
-      if (nextToSync && currentUid) scheduleCloudPush(nextToSync);
+  const updateAccountGroup = useCallback(
+    (accountKey: string, patch: Partial<CartGameAccount>): UpdateAccountGroupResult => {
+      const current = stateRef.current;
+      if (current.items.length === 0) {
+        return { nextAccountKey: accountKey, merged: false, clampedProducts: [] };
+      }
+      const nowMs = Date.now();
+      if (isExpired(current.expiresAt, nowMs)) {
+        setState(emptyCartState());
+        return { nextAccountKey: accountKey, merged: false, clampedProducts: [] };
+      }
+      const outcome = updateCartAccountGroup<CartItem>(current.items, accountKey, patch);
+      const nextState: CartState = {
+        ...current,
+        items: outcome.items,
+        accountsByGame: deriveLegacyAccountsByGame(outcome.items) as Record<
+          string,
+          CartGameAccount
+        >,
+        updatedAt: nowMs,
+        ownerUid: currentUid ?? current.ownerUid,
+      };
+      stateRef.current = nextState;
+      setState(nextState);
+      if (currentUid) scheduleCloudPush(nextState);
+      return {
+        nextAccountKey: outcome.nextAccountKey,
+        merged: outcome.merged,
+        clampedProducts: outcome.clampedProducts,
+      };
     },
     [currentUid, scheduleCloudPush]
   );
@@ -829,7 +660,9 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const clearCart = useCallback(() => {
     cancelPendingPush();
     clearLocalStorageCart();
-    setState(emptyCartState());
+    const empty = emptyCartState();
+    stateRef.current = empty;
+    setState(empty);
     if (currentUid) {
       void api.delete('/cart').catch(() => undefined);
     }
@@ -857,7 +690,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       addItem,
       updateQuantity,
       removeItem,
-      setGameAccount,
+      updateAccountGroup,
       clearCart,
     };
   }, [
@@ -868,7 +701,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     addItem,
     updateQuantity,
     removeItem,
-    setGameAccount,
+    updateAccountGroup,
     clearCart,
   ]);
 

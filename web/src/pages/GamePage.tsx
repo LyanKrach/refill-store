@@ -50,6 +50,14 @@ import {
   normalizeRobloxUsername,
 } from '@/features/catalog/PlayerFields';
 import { resolvePlayerValidationCategory } from '@/features/catalog/validation';
+import {
+  buildPlayerValidationKey,
+  isNumericPlayerIdField,
+  isNumericPlayerIdGame,
+  normalizePlayerFieldValues,
+  normalizePlayerIdInput,
+  playerFieldValuesMatch,
+} from '@/lib/playerId';
 import { stepIndex, useRechargeTour } from '@/features/tour/useRechargeTour';
 import { AnimatedBackground } from '@/components/common/Decor';
 import { Input } from '@/components/ui/Field';
@@ -486,6 +494,7 @@ export function GamePage() {
   const isRobloxOver500 = isRobloxUser && selectedRobuxTotal > 500;
   const roblox2FaMissingConfirm = isRobloxUser && requiresPlayerData && !roblox2FaConfirmed;
   const primaryField = fields[0];
+  const isNumericGame = useMemo(() => isNumericPlayerIdGame(game), [game]);
   const validationCategory = useMemo(() => resolvePlayerValidationCategory(game), [game]);
   // Los juegos de Central One dicen por sí mismos si el proveedor valida el ID
   // (`validatesPlayerId` sale de su cobertura en cada sincronización); el resto
@@ -498,7 +507,10 @@ export function GamePage() {
   const playerIdVerified = Boolean(
     requiresPlayerValidation &&
       playerValidation &&
-      fields.every((field) => (playerValues[field.key] ?? '').trim() === (playerValidation.values[field.key] ?? ''))
+      playerFieldValuesMatch(fields, playerValues, playerValidation.values, {
+        isRobloxUser,
+        isNumericGame,
+      })
   );
 
   const gameSavedIds = (savedIds.data?.playerIds ?? []).filter(
@@ -767,7 +779,7 @@ export function GamePage() {
   }, [selected?.id, notifyTour]);
 
   const validationKey = (values: Record<string, string>) =>
-    fields.map((field) => `${field.key}:${(values[field.key] ?? '').trim()}`).join('|');
+    buildPlayerValidationKey(fields, values, { isRobloxUser, isNumericGame });
 
   // Auto-verificación: sólo con un ID completo, 700 ms después de la última
   // tecla. Cada cambio cancela el temporizador y la petición en curso; el
@@ -870,7 +882,11 @@ export function GamePage() {
       toast.error('Este producto de entrega instantánea se compra directo con "Continuar".');
       return;
     }
-    const cleaned = requiresPlayerData ? cleanValues(fields, playerValues) : {};
+    const normalizedValues = normalizePlayerFieldValues(playerValues, fields, {
+      isRobloxUser,
+      isNumericGame,
+    });
+    const cleaned = requiresPlayerData ? cleanValues(fields, normalizedValues) : {};
     const primaryKey =
       fields.find((f) => f.providerField === 'player_id')?.key ?? fields[0]?.key ?? 'playerId';
     const secondaryKey = fields.find((f) => f.providerField === 'player_id2')?.key ?? null;
@@ -1026,6 +1042,17 @@ export function GamePage() {
       return;
     }
 
+    const normalizedValues = normalizePlayerFieldValues(playerValues, fields, {
+      isRobloxUser,
+      isNumericGame,
+    });
+    const valuesChanged = fields.some(
+      (f) => (normalizedValues[f.key] ?? '') !== (playerValues[f.key] ?? '')
+    );
+    if (valuesChanged) {
+      setPlayerValues(normalizedValues);
+    }
+
     // Manual o automática: cancela cualquier debounce o petición anterior.
     if (verifyTimerRef.current !== null) {
       window.clearTimeout(verifyTimerRef.current);
@@ -1040,9 +1067,9 @@ export function GamePage() {
     if (!auto) setPlayerValidation(null);
     try {
       const payload = {
-        playerId: primaryField ? (playerValues[primaryField.key] ?? '').trim() : '',
-        zoneId: fields[1] ? (playerValues[fields[1].key] ?? '').trim() : undefined,
-        fields: cleanValues(fields, playerValues),
+        playerId: primaryField ? (normalizedValues[primaryField.key] ?? '').trim() : '',
+        zoneId: fields[1] ? (normalizedValues[fields[1].key] ?? '').trim() : undefined,
+        fields: cleanValues(fields, normalizedValues),
         // Central One valida contra un producto concreto: el paquete elegido es
         // el más fiel; sin él, el backend usa el primero activo del juego.
         productId: selected?.id,
@@ -1061,17 +1088,16 @@ export function GamePage() {
       if (controller.signal.aborted) return;
 
       if (!result.valid) {
-        lastVerifiedKeyRef.current = validationKey(playerValues);
+        lastVerifiedKeyRef.current = validationKey(normalizedValues);
         toast.error(
           result.message ||
             `No pudimos confirmar este ID de ${validationName}. Por favor revisa los datos antes de continuar.`
         );
         return;
       }
-      const values = { ...playerValues };
-      const verifiedKey = validationKey(values);
+      const verifiedKey = validationKey(normalizedValues);
       setPlayerValidation({
-        values,
+        values: normalizedValues,
         playerName: result.playerName,
         region: result.region,
         profile: result.profile ?? null,
@@ -1317,17 +1343,21 @@ export function GamePage() {
                       lastVerifiedKeyRef.current = '';
                       clearPendingProfileRetry();
                     }
-                    if (playerValidation) {
-                      const hasChanged = fields.some(
-                        (field) => (next[field.key] ?? '').trim() !== (playerValidation.values[field.key] ?? '')
-                      );
-                      if (hasChanged) setPlayerValidation(null);
+                    if (
+                      playerValidation &&
+                      !playerFieldValuesMatch(fields, next, playerValidation.values, {
+                        isRobloxUser,
+                        isNumericGame,
+                      })
+                    ) {
+                      setPlayerValidation(null);
                     }
                   }}
                   showErrors={touched}
                   onBlur={() => setTouched(true)}
                   idPrefix="compra"
                   isRobloxUser={isRobloxUser}
+                  isNumericGame={isNumericGame}
                 />
 
                 {requiresPlayerValidation && (
@@ -1389,12 +1419,23 @@ export function GamePage() {
                           type="button"
                           onClick={() => {
                             // Un acceso guardado trae el ID y sus campos extra.
-                            const nextValues = {
-                              ...(saved.playerFields ?? {}),
-                              [primaryField.key]: isRobloxUser
-                                ? normalizeRobloxUsername(saved.playerId)
-                                : saved.playerId,
-                            };
+                            const primaryNumeric = isNumericPlayerIdField(primaryField, {
+                              isRobloxUser,
+                              isNumericGame,
+                            });
+                            const normalizedSavedId = isRobloxUser
+                              ? normalizeRobloxUsername(saved.playerId).trim()
+                              : normalizePlayerIdInput(saved.playerId, {
+                                  numericOnly: primaryNumeric,
+                                });
+                            const nextValues = normalizePlayerFieldValues(
+                              {
+                                ...(saved.playerFields ?? {}),
+                                [primaryField.key]: normalizedSavedId,
+                              },
+                              fields,
+                              { isRobloxUser, isNumericGame }
+                            );
                             setPlayerValues(nextValues);
                             if (validationKey(nextValues) !== lastVerifiedKeyRef.current) {
                               setPlayerValidation(null);
@@ -1405,7 +1446,18 @@ export function GamePage() {
                           }}
                           className={cn(
                             'rounded-full border px-2.5 py-1 text-xs font-medium transition',
-                            playerValues[primaryField.key] === saved.playerId
+                            normalizePlayerIdInput(playerValues[primaryField.key], {
+                              numericOnly: isNumericPlayerIdField(primaryField, {
+                                isRobloxUser,
+                                isNumericGame,
+                              }),
+                            }) ===
+                              normalizePlayerIdInput(saved.playerId, {
+                                numericOnly: isNumericPlayerIdField(primaryField, {
+                                  isRobloxUser,
+                                  isNumericGame,
+                                }),
+                              })
                               ? 'border-neon-red bg-neon-red/15 text-white'
                               : 'border-base-600 bg-base-900 text-slate-400 hover:text-white'
                           )}

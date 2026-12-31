@@ -418,3 +418,140 @@ test('6) cleanupExpiredCarts purga solo carritos vencidos y preserva los vigente
   assert.equal(store.has('userCarts/expired-1'), false);
   assert.equal(store.has('userCarts/active-1'), true);
 });
+
+test('7) createCartOrder soporta múltiples IDs distintos del mismo juego y mismo producto sin mezclar destinatarios', async () => {
+  store.clear();
+  catalog.invalidateCatalogCache();
+  store.set('games/free-fire', {
+    name: 'Free Fire LATAM',
+    apiGameId: 'free-fire',
+    provider: 'centralone',
+    providerFamily: 'topup',
+    active: true,
+    playerFields: [{ key: 'playerId', label: 'Player ID', providerField: 'player_id', required: true, pattern: '^\\d{5,15}$' }],
+  });
+  store.set('products/ff-110', {
+    gameId: 'free-fire',
+    sku: 'FF-110',
+    name: '110 Diamantes',
+    fulfillment: 'auto',
+    manualFlow: 'notify',
+    kind: 'package',
+    amount: 110,
+    bonus: 11,
+    costUsd: 0.7,
+    priceUsd: 1.0,
+    provider: 'centralone',
+    targetFields: ['player_id'],
+    calls: [{ packageId: 'c1-ff-110', quantity: 1, provider: 'centralone', targetFields: ['player_id'] }],
+    active: true,
+    stock: 20,
+  });
+
+  const order = await ordersService.createCartOrder(
+    { uid: 'user-a', email: 'a@gmail.com', emailVerified: true, displayName: 'User A', photoURL: null, role: 'user', isAdmin: false, isStaff: false, authTime: 100 },
+    { uid: 'user-a', email: 'a@gmail.com', displayName: 'User A', photoURL: null, role: 'user', tier: 'none', banned: false, walletBalanceUsd: 0, emailVerified: true },
+    {
+      items: [
+        {
+          gameId: 'free-fire',
+          productId: 'ff-110',
+          quantity: 1,
+          playerId: '12390722218 ',
+          playerNickname: '9ŁÙçKy',
+          playerFields: { playerId: '12390722218 ' },
+        },
+        {
+          gameId: 'free-fire',
+          productId: 'ff-110',
+          quantity: 2,
+          playerId: '13645024082',
+          playerNickname: 'InsanoYletal',
+          playerFields: { playerId: '13645024082' },
+        },
+      ],
+      useWallet: false,
+      ip: '127.0.0.1',
+      userAgent: 'test',
+    }
+  );
+
+  assert.equal(order.isCartOrder, true);
+  assert.equal(order.items.length, 2);
+  assert.equal(order.items[0].playerId, '12390722218');
+  assert.equal(order.items[0].playerNickname, '9ŁÙçKy');
+  assert.equal(order.items[0].quantity, 1);
+  assert.equal(order.items[0].subtotalUsd, 1.0);
+  assert.equal(order.items[1].playerId, '13645024082');
+  assert.equal(order.items[1].playerNickname, 'InsanoYletal');
+  assert.equal(order.items[1].quantity, 2);
+  assert.equal(order.items[1].subtotalUsd, 2.0);
+  assert.equal(order.pricing.quantity, 3);
+  assert.equal(order.pricing.subtotalUsd, 3.0);
+  assert.equal(order.pricing.totalUsd, 3.0);
+
+  // Calls preservan cada destinatario exacto (1 para ID A, 2 para ID B)
+  assert.equal(order.dispatch.calls.length, 3);
+  assert.deepEqual(
+    order.dispatch.calls.map((c) => c.playerId),
+    ['12390722218', '13645024082', '13645024082']
+  );
+
+  // Resumen raíz nunca usa comas ni expone únicamente la primera cuenta
+  assert.equal(order.playerId, '12390722218 | 13645024082');
+  assert.equal(order.playerNickname, null);
+  assert.deepEqual(order.playerFields, {});
+});
+
+test('8) PUT/GET /api/cart persiste metadata multicuenta por ítem en sync', async () => {
+  store.clear();
+  const app = createApp();
+  const payload = sampleCart({
+    items: [
+      {
+        lineId: 'free-fire::ff-110::12390722218::',
+        gameId: 'free-fire',
+        gameName: 'Free Fire LATAM',
+        gameSlug: 'free-fire',
+        gameImage: 'https://example.com/ff.png',
+        productId: 'ff-110',
+        productName: '110 Diamantes',
+        unitPriceUsd: 1.0,
+        quantity: 1,
+        maxQuantity: 10,
+        fulfillmentType: 'auto',
+        playerId: '12390722218',
+        serverId: '',
+        playerNickname: '9ŁÙçKy',
+        verified: true,
+      },
+      {
+        lineId: 'free-fire::ff-110::13645024082::',
+        gameId: 'free-fire',
+        gameName: 'Free Fire LATAM',
+        gameSlug: 'free-fire',
+        gameImage: 'https://example.com/ff.png',
+        productId: 'ff-110',
+        productName: '110 Diamantes',
+        unitPriceUsd: 1.0,
+        quantity: 2,
+        maxQuantity: 10,
+        fulfillmentType: 'auto',
+        playerId: '13645024082',
+        serverId: '',
+        playerNickname: 'InsanoYletal',
+        verified: true,
+      },
+    ],
+  });
+
+  const putRes = await callApi(app, { method: 'PUT', path: '/api/cart', token: 'token-a', body: payload });
+  assert.equal(putRes.status, 200);
+  const getRes = await callApi(app, { method: 'GET', path: '/api/cart', token: 'token-a' });
+  assert.equal(getRes.status, 200);
+  assert.equal(getRes.body.data.cart.items.length, 2);
+  assert.equal(getRes.body.data.cart.items[0].playerId, '12390722218');
+  assert.equal(getRes.body.data.cart.items[0].playerNickname, '9ŁÙçKy');
+  assert.equal(getRes.body.data.cart.items[1].playerId, '13645024082');
+  assert.equal(getRes.body.data.cart.items[1].quantity, 2);
+});

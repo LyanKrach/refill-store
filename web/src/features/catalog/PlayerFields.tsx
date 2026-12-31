@@ -16,6 +16,7 @@ import { Button } from '@/components/ui/Button';
 import { Input, Select } from '@/components/ui/Field';
 import { Modal } from '@/components/ui/Modal';
 import { onlyDigits } from '@/lib/utils';
+import { isNumericPlayerIdField, normalizePlayerIdInput } from '@/lib/playerId';
 import { DEFAULT_PLAYER_FIELD, type Game, type PlayerField } from '@/types/models';
 import { resolvePlayerValidationCategory } from './validation';
 
@@ -292,6 +293,8 @@ interface PlayerFieldsProps {
   idPrefix?: string;
   /** Activa ayudas específicas de Roblox por usuario (botón `?` de 2FA). */
   isRobloxUser?: boolean;
+  /** Indica si el juego usa IDs numéricos sin espacios válidos (Free Fire, PUBG, MLBB, etc.). */
+  isNumericGame?: boolean;
 }
 
 export function PlayerFields({
@@ -302,6 +305,7 @@ export function PlayerFields({
   onBlur,
   idPrefix = 'campo',
   isRobloxUser = false,
+  isNumericGame = false,
 }: PlayerFieldsProps) {
   const [twoFaHelpOpen, setTwoFaHelpOpen] = useState(false);
 
@@ -358,7 +362,12 @@ export function PlayerFields({
           }
 
           const robloxUsername = isRobloxUsernameField(field, isRobloxUser);
-          const trimmed = (robloxUsername ? normalizeRobloxUsername(value) : value).trim();
+          const isNumericField = isNumericPlayerIdField(field, { isRobloxUser, isNumericGame });
+          const trimmed = (
+            robloxUsername
+              ? normalizeRobloxUsername(value)
+              : normalizePlayerIdInput(value, { numericOnly: isNumericField })
+          ).trim();
           const valid = trimmed.length > 0 && patterns[field.key].test(trimmed);
           const invalid = trimmed.length > 0 && !valid;
 
@@ -368,7 +377,7 @@ export function PlayerFields({
               id={`${idPrefix}-${field.key}`}
               label={fields.length > 1 ? field.label : undefined}
               type={field.type === 'password' ? 'password' : 'text'}
-              inputMode={field.type === 'number' ? 'numeric' : field.type === 'email' ? 'email' : 'text'}
+              inputMode={field.type === 'number' || isNumericField ? 'numeric' : field.type === 'email' ? 'email' : 'text'}
               autoComplete={field.type === 'password' ? 'new-password' : 'off'}
               placeholder={robloxUsername ? ROBLOX_USERNAME_PLACEHOLDER : field.placeholder || field.label}
               value={value}
@@ -379,11 +388,40 @@ export function PlayerFields({
                 const rawNext =
                   field.type === 'number'
                     ? onlyDigits(event.target.value)
-                    : event.target.value;
+                    : isNumericField
+                      ? event.target.value.replace(/\s+/g, '')
+                      : event.target.value;
                 const next = (robloxUsername ? normalizeRobloxUsername(rawNext) : rawNext).slice(0, 120);
                 onChange({ ...values, [field.key]: next });
               }}
-              onBlur={onBlur}
+              onPaste={(event) => {
+                if (field.type === 'password') return;
+                const pasted = event.clipboardData.getData('text');
+                if (!pasted) return;
+                event.preventDefault();
+                const input = event.currentTarget;
+                const start = input.selectionStart ?? value.length;
+                const end = input.selectionEnd ?? value.length;
+                const combined = `${value.slice(0, start)}${pasted}${value.slice(end)}`;
+                const normalizedRaw =
+                  field.type === 'number'
+                    ? onlyDigits(combined)
+                    : robloxUsername
+                      ? normalizeRobloxUsername(combined).trim()
+                      : normalizePlayerIdInput(combined, { numericOnly: isNumericField });
+                onChange({ ...values, [field.key]: normalizedRaw.slice(0, 120) });
+              }}
+              onBlur={() => {
+                if (field.type !== 'password') {
+                  const normalized = robloxUsername
+                    ? normalizeRobloxUsername(value).trim()
+                    : normalizePlayerIdInput(value, { numericOnly: isNumericField });
+                  if (normalized !== value) {
+                    onChange({ ...values, [field.key]: normalized });
+                  }
+                }
+                onBlur?.();
+              }}
               onFocus={(event) => {
                 if (typeof window !== 'undefined' && window.innerWidth < 768) {
                   const target = event.currentTarget;

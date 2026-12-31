@@ -1165,10 +1165,20 @@ function summarizeCartItemsForRoot(items: OrderCartItem[]): {
   provider: string;
   providerFamily: 'topup' | 'gift_card' | 'game_key' | 'streaming' | 'ia';
   fulfillment: 'auto' | 'manual';
+  sameAccount: boolean;
 } {
   const uniqueGameIds = [...new Set(items.map((i) => i.gameId))];
   const uniqueGameNames = [...new Set(items.map((i) => i.gameName))];
   const sameGame = uniqueGameIds.length === 1;
+  const uniqueAccountKeys = new Set(
+    items
+      .filter((i) => Boolean(i.playerId || i.deliveryEmail))
+      .map(
+        (i) =>
+          `${i.gameId}::${(i.playerId || '').trim()}::${(i.serverId || '').trim()}::${(i.deliveryEmail || '').trim().toLowerCase()}`
+      )
+  );
+  const sameAccount = sameGame && uniqueAccountKeys.size <= 1;
   const firstWithPlayer = items.find((i) => i.playerId) ?? items[0];
 
   const labelItem = (item: OrderCartItem) =>
@@ -1192,9 +1202,11 @@ function summarizeCartItemsForRoot(items: OrderCartItem[]): {
       items
         .filter((i) => Boolean(i.playerId || i.deliveryEmail))
         .map((i) => {
-          const val = i.playerId || i.deliveryEmail || '';
-          const key = `${i.gameId}::${val}`;
-          return [key, sameGame ? val : `${i.gameName}: ${val}`];
+          const val = (i.playerId || i.deliveryEmail || '').trim();
+          const srv = (i.serverId || '').trim();
+          const target = srv ? `${val} (${srv})` : val;
+          const key = `${i.gameId}::${val}::${srv}`;
+          return [key, sameGame ? target : `${i.gameName}: ${target}`];
         })
     ).values()
   );
@@ -1219,13 +1231,16 @@ function summarizeCartItemsForRoot(items: OrderCartItem[]): {
     productSku: items.length === 1 ? (items[0].productSku ?? '') : 'CART',
     productAmount: items.length === 1 ? (items[0].productAmount ?? null) : null,
     productBonus: items.length === 1 ? (items[0].productBonus ?? null) : null,
-    playerId: sameGame ? (firstWithPlayer?.playerId ?? '') : playerLabels.join(' | ').slice(0, 120),
-    playerId2: sameGame ? (firstWithPlayer?.serverId ?? null) : null,
-    playerNickname: sameGame ? (firstWithPlayer?.playerNickname ?? null) : null,
+    playerId: sameAccount
+      ? (firstWithPlayer?.playerId ?? '')
+      : playerLabels.join(' | ').slice(0, 120),
+    playerId2: sameAccount ? (firstWithPlayer?.serverId ?? null) : null,
+    playerNickname: sameAccount ? (firstWithPlayer?.playerNickname ?? null) : null,
     providerGameId: sameGame ? (items[0].providerGameId ?? null) : null,
     provider,
     providerFamily,
     fulfillment,
+    sameAccount,
   };
 }
 
@@ -1380,7 +1395,6 @@ export async function createCartOrder(
 
   const baseItems: OrderCartItem[] = [];
   const plannedCalls: DispatchCallResult[] = [];
-  const accountByGame = new Map<string, { playerId: string; serverId: string }>();
   const nicknameCache = new Map<string, string | null>();
   const rootContactPhone = input.contactPhone?.trim() || null;
   const rootDeliveryEmail = (input.deliveryEmail ?? input.targetEmail ?? '').trim();
@@ -1439,7 +1453,10 @@ export async function createCartOrder(
     const secondaryFieldKey =
       gameFields.find((f) => f.providerField === 'player_id2')?.key ?? null;
     const itemEmailInput = (rawItem.deliveryEmail ?? rawItem.targetEmail ?? rootDeliveryEmail).trim();
-    const mergedFields: Record<string, string> = { ...(rawItem.playerFields ?? {}) };
+    const mergedFields: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rawItem.playerFields ?? {})) {
+      mergedFields[k] = typeof v === 'string' ? v.trim() : v;
+    }
     if (rawItem.playerId && !mergedFields[primaryFieldKey]) {
       mergedFields[primaryFieldKey] = rawItem.playerId.trim();
     }
@@ -1482,23 +1499,8 @@ export async function createCartOrder(
       );
     }
 
-    // Regla estricta: todos los ítems del mismo juego que requieren cuenta/ID deben compartir playerId y serverId.
-    const requiresAccountId = !productSkipsPlayerData && !productRequiresDeliveryEmail && Boolean(playerData.playerId);
-    if (requiresAccountId) {
-      const normPlayer = playerData.playerId.trim();
-      const normServer = (playerData.playerId2 ?? '').trim();
-      const existingAccount = accountByGame.get(game.id);
-      if (existingAccount) {
-        if (existingAccount.playerId !== normPlayer || existingAccount.serverId !== normServer) {
-          throw invalidArgument(
-            `Todos los productos de «${game.name}» en el carrito deben compartir el mismo Player ID y Server/Zone ID.`
-          );
-        }
-      } else {
-        accountByGame.set(game.id, { playerId: normPlayer, serverId: normServer });
-      }
-    }
-
+    // Carrito multicuenta: cada línea preserva su propio `playerId` / `serverId`
+    // aunque comparta `gameId` y `productId` con otra línea de la misma orden.
     let playerNickname = rawItem.playerNickname?.trim() || null;
     if (!playerNickname && playerData.playerId) {
       const cacheKey = centralOne.buildCacheKey(game.id, playerData.playerId, playerData.playerId2);
@@ -1781,8 +1783,7 @@ export async function createCartOrder(
       playerId: rootSummary.playerId,
       playerId2: rootSummary.playerId2,
       playerNickname: rootSummary.playerNickname,
-      playerFields:
-        rootSummary.gameId !== 'multi' ? (pricingData.items[0].playerFields ?? {}) : {},
+      playerFields: rootSummary.sameAccount ? (pricingData.items[0].playerFields ?? {}) : {},
       pricing: {
         unitUsd: pricingData.subtotalUsd,
         quantity: totalUnits,

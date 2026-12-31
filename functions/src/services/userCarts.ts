@@ -66,6 +66,7 @@ const verifiedProfileSchema = z
   .optional();
 
 export const syncedCartItemSchema = z.object({
+  lineId: z.string().min(1).max(320).optional(),
   gameId: z.string().min(1).max(80),
   gameName: z.string().min(1).max(120),
   gameSlug: z.string().min(1).max(120),
@@ -80,6 +81,17 @@ export const syncedCartItemSchema = z.object({
   providerFamily: z.enum(['topup', 'gift_card', 'game_key', 'streaming', 'ia']).optional(),
   requiresDeliveryEmail: z.boolean().optional(),
   requiresPlayerData: z.boolean().optional(),
+  playerId: z.string().max(120).optional(),
+  serverId: z.string().max(120).optional(),
+  playerNickname: z.string().max(100).optional(),
+  playerFields: stringRecordSchema(12, 40, 120).optional(),
+  verified: z.boolean().optional(),
+  verifiedRegion: z.string().max(80).nullable().optional(),
+  verifiedProfile: verifiedProfileSchema,
+  deliveryEmail: z.string().max(120).optional(),
+  targetEmail: z.string().max(120).optional(),
+  contactPhone: z.string().max(40).optional(),
+  manualData: stringRecordSchema(10, 40, 300).optional(),
 });
 
 export const syncedCartAccountSchema = z.object({

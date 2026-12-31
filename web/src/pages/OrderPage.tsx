@@ -321,11 +321,13 @@ export function OrderPage() {
                         {st.label}
                       </span>
                     </div>
-                    <p className="mt-0.5 text-xs text-slate-400">
+                    <p className="mt-0.5 break-words text-xs text-slate-400">
                       {item.gameName}
                       {item.fulfillmentType === 'manual' ? ' · Entrega manual' : ' · Automático'}
                       {item.playerId
-                        ? ` · ID ${item.playerId}${item.serverId ? ` (${item.serverId})` : ''}`
+                        ? ` · ID ${item.playerId}${item.serverId ? ` (${item.serverId})` : ''}${
+                            item.playerNickname ? ` · ${item.playerNickname}` : ''
+                          }`
                         : item.deliveryEmail
                           ? ` · ${item.deliveryEmail}`
                           : ''}
@@ -356,25 +358,65 @@ export function OrderPage() {
         <div className="card">
           <h2 className="mb-3 text-sm font-semibold text-white">Detalle de la compra</h2>
           <dl className="space-y-2 text-sm">
-            {/* Se listan todos los campos que pidió el juego, con su etiqueta
-                real: para Mobile Legends son dos, y con uno solo no se
-                entendería qué número es cuál. */}
-            {(labels.length > 0
-              ? labels
-              : [{ key: 'playerId', label: 'ID de jugador', sensitive: false }]
-            ).map((field) => {
-              const value = order.playerFields?.[field.key] ?? (field.key === 'playerId' ? order.playerId : '');
-              if (!value) return null;
+            {/* Se listan las cuentas destino: en carritos multicuenta se muestra
+                cada cuenta única con su ID, servidor y apodo verificado. */}
+            {order.isCartOrder &&
+            Array.isArray(order.items) &&
+            new Set(
+              order.items
+                .filter((i) => Boolean(i.playerId || i.deliveryEmail))
+                .map(
+                  (i) =>
+                    `${i.gameId}::${(i.playerId || '').trim()}::${(i.serverId || '').trim()}::${(i.deliveryEmail || '').trim().toLowerCase()}`
+                )
+            ).size > 1 ? (
+              <div className="space-y-1.5">
+                <dt className="text-slate-400">Cuentas destino</dt>
+                <dd className="space-y-1">
+                  {Array.from(
+                    new Map(
+                      order.items
+                        .filter((i) => Boolean(i.playerId || i.deliveryEmail))
+                        .map((i) => {
+                          const key = `${i.gameId}::${(i.playerId || '').trim()}::${(i.serverId || '').trim()}::${(i.deliveryEmail || '').trim().toLowerCase()}`;
+                          return [key, i];
+                        })
+                    ).values()
+                  ).map((acc) => (
+                    <p
+                      key={`${acc.gameId}-${acc.playerId}-${acc.serverId ?? ''}-${acc.deliveryEmail ?? ''}`}
+                      className="break-words text-xs tabular text-white"
+                    >
+                      {acc.gameName}:{' '}
+                      {acc.playerId
+                        ? `ID ${acc.playerId}${acc.serverId ? ` (${acc.serverId})` : ''}${
+                            acc.playerNickname ? ` · ${acc.playerNickname}` : ''
+                          }`
+                        : acc.deliveryEmail}
+                    </p>
+                  ))}
+                </dd>
+              </div>
+            ) : (
+              (labels.length > 0
+                ? labels
+                : [{ key: 'playerId', label: 'ID de jugador', sensitive: false }]
+              ).map((field) => {
+                const value =
+                  order.playerFields?.[field.key] ??
+                  (field.key === 'playerId' ? order.playerId : '');
+                if (!value) return null;
 
-              return (
-                <div key={field.key} className="flex justify-between gap-3">
-                  <dt className="text-slate-400">{field.label}</dt>
-                  <dd className="tabular text-white">
-                    {field.sensitive ? '••••••' : value}
-                  </dd>
-                </div>
-              );
-            })}
+                return (
+                  <div key={field.key} className="flex justify-between gap-3">
+                    <dt className="text-slate-400">{field.label}</dt>
+                    <dd className="tabular text-white">
+                      {field.sensitive ? '••••••' : value}
+                    </dd>
+                  </div>
+                );
+              })
+            )}
             <div className="flex justify-between gap-3">
               <dt className="text-slate-400">Cantidad</dt>
               <dd className="text-white">{order.pricing.quantity}</dd>

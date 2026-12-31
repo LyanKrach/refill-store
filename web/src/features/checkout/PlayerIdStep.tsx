@@ -24,6 +24,12 @@ import {
   fieldsAreValid,
   gameFields,
 } from '@/features/catalog/PlayerFields';
+import {
+  isNumericPlayerIdField,
+  isNumericPlayerIdGame,
+  normalizePlayerFieldValues,
+  normalizePlayerIdInput,
+} from '@/lib/playerId';
 import { useSavedPlayerIds, useDeletePlayerId } from '@/hooks/useAccount';
 import { usePricePreview } from '@/hooks/useOrders';
 import { WalletMixControl } from '@/features/checkout/WalletMixControl';
@@ -144,8 +150,15 @@ export function PlayerIdStep({
 
   const isValid = !requiresPlayerData || fieldsAreValid(fields, values);
 
-  const playerId = primaryField ? (values[primaryField.key] ?? '').trim() : '';
-  const serverId = secondaryField ? (values[secondaryField.key] ?? '').trim() : '';
+  const isNumericGame = useMemo(() => isNumericPlayerIdGame(game), [game]);
+  const primaryNumeric = isNumericPlayerIdField(primaryField, { isNumericGame });
+  const secondaryNumeric = isNumericPlayerIdField(secondaryField, { isNumericGame });
+  const playerId = primaryField
+    ? normalizePlayerIdInput(values[primaryField.key], { numericOnly: primaryNumeric })
+    : '';
+  const serverId = secondaryField
+    ? normalizePlayerIdInput(values[secondaryField.key], { numericOnly: secondaryNumeric })
+    : '';
   const currentKey = `${playerId}|${serverId}`;
   const isVerifiedForCurrentInput = validation.validatedKey === currentKey;
   const currentStatus = isVerifiedForCurrentInput ? validation.status : 'idle';
@@ -168,6 +181,11 @@ export function PlayerIdStep({
   const verifyAccount = async (): Promise<{ ok: boolean; playerName: string | null }> => {
     if (!isSupportedVerificationGame(game.id, game.name) || !requiresPlayerData) {
       return { ok: true, playerName: null };
+    }
+
+    const normalizedValues = normalizePlayerFieldValues(values, fields, { isNumericGame });
+    if (fields.some((f) => (normalizedValues[f.key] ?? '') !== (values[f.key] ?? ''))) {
+      onValuesChange(normalizedValues);
     }
 
     if (!playerId) {
@@ -386,6 +404,7 @@ export function PlayerIdStep({
             showErrors={touched}
             onBlur={handleFieldsBlur}
             idPrefix="checkout"
+            isNumericGame={isNumericGame}
           />
         ) : (
           <p className="text-sm text-slate-400">
@@ -511,7 +530,12 @@ export function PlayerIdStep({
                   key={saved.id}
                   className={cn(
                     'group inline-flex items-center gap-1 rounded-full border px-1 py-1 pl-3 text-xs transition',
-                    values[primaryField.key] === saved.playerId
+                    normalizePlayerIdInput(values[primaryField.key], {
+                      numericOnly: primaryNumeric,
+                    }) ===
+                      normalizePlayerIdInput(saved.playerId, {
+                        numericOnly: primaryNumeric,
+                      })
                       ? 'border-neon-red bg-neon-red/15 text-white'
                       : 'border-base-600 bg-base-900 text-slate-300 hover:border-base-500'
                   )}
@@ -519,10 +543,16 @@ export function PlayerIdStep({
                   <button
                     type="button"
                     onClick={() =>
-                      onValuesChange({
-                        ...(saved.playerFields ?? {}),
-                        [primaryField.key]: saved.playerId,
-                      })
+                      onValuesChange(
+                        normalizePlayerFieldValues(
+                          {
+                            ...(saved.playerFields ?? {}),
+                            [primaryField.key]: saved.playerId,
+                          },
+                          fields,
+                          { isNumericGame }
+                        )
+                      )
                     }
                     className="font-medium"
                   >

@@ -671,7 +671,7 @@ test('1) Retrocompatibilidad: payload single-item legacy crea y despacha sin cam
 // ---------------------------------------------------------------------------
 // 2. Carrito mismo juego + anti-cantidad única + anti multi-ID
 // ---------------------------------------------------------------------------
-test('2) Carrito mismo juego: Blood Strike Pase x1 + Bolsa x2 genera 3 llamadas y costo exacto; rechaza duplicados/multi-ID', async () => {
+test('2) Carrito mismo juego: Blood Strike Pase x1 + Bolsa x2 genera 3 llamadas y costo exacto; soporta multi-ID/multi-serverId y rechaza cantidad única duplicada', async () => {
   seedCatalog();
   const order = await ordersService.createCartOrder(baseUser, makeProfile(100), {
     items: [
@@ -729,33 +729,41 @@ test('2) Carrito mismo juego: Blood Strike Pase x1 + Bolsa x2 genera 3 llamadas 
     (err) => err.status === 400
   );
 
-  // Dos playerId distintos para Blood Strike -> HTTP 400
-  await assert.rejects(
-    () =>
-      ordersService.createCartOrder(baseUser, makeProfile(100), {
-        items: [
-          { gameId: 'blood-strike', productId: 'bs-pase', quantity: 1, playerId: '999888777' },
-          { gameId: 'blood-strike', productId: 'bs-bolsa', quantity: 1, playerId: '111222333' },
-        ],
-        ip: '127.0.0.1',
-        userAgent: 'test',
-      }),
-    (err) => err.status === 400
+  // Dos playerId distintos para Blood Strike -> permitido en carrito multicuenta con llamadas separadas
+  const multiBsOrder = await ordersService.createCartOrder(baseUser, makeProfile(100), {
+    items: [
+      { gameId: 'blood-strike', productId: 'bs-pase', quantity: 1, playerId: '999888777' },
+      { gameId: 'blood-strike', productId: 'bs-bolsa', quantity: 1, playerId: '111222333' },
+    ],
+    ip: '127.0.0.1',
+    userAgent: 'test',
+  });
+  assert.equal(multiBsOrder.items.length, 2);
+  assert.equal(multiBsOrder.items[0].playerId, '999888777');
+  assert.equal(multiBsOrder.items[1].playerId, '111222333');
+  assert.deepEqual(
+    multiBsOrder.dispatch.calls.map((c) => c.playerId),
+    ['999888777', '111222333']
   );
+  assert.equal(multiBsOrder.playerId, '999888777 | 111222333');
+  assert.deepEqual(multiBsOrder.playerFields, {});
 
-  // Dos serverId distintos para Mobile Legends -> HTTP 400
-  await assert.rejects(
-    () =>
-      ordersService.createCartOrder(baseUser, makeProfile(100), {
-        items: [
-          { gameId: 'mobile-legends', productId: 'ml-86', quantity: 1, playerId: '55566677', serverId: '1234' },
-          { gameId: 'mobile-legends', productId: 'ml-172', quantity: 1, playerId: '55566677', serverId: '5678' },
-        ],
-        ip: '127.0.0.1',
-        userAgent: 'test',
-      }),
-    (err) => err.status === 400
+  // Dos serverId distintos para Mobile Legends -> permitido en carrito multicuenta con serverId preservado por llamada
+  const multiMlOrder = await ordersService.createCartOrder(baseUser, makeProfile(100), {
+    items: [
+      { gameId: 'mobile-legends', productId: 'ml-86', quantity: 1, playerId: '55566677', serverId: '1234' },
+      { gameId: 'mobile-legends', productId: 'ml-172', quantity: 1, playerId: '55566677', serverId: '5678' },
+    ],
+    ip: '127.0.0.1',
+    userAgent: 'test',
+  });
+  assert.equal(multiMlOrder.items.length, 2);
+  assert.deepEqual(
+    multiMlOrder.dispatch.calls.map((c) => `${c.playerId}:${c.serverId}`),
+    ['55566677:1234', '55566677:5678']
   );
+  assert.equal(multiMlOrder.playerId, '55566677 (1234) | 55566677 (5678)');
+  assert.deepEqual(multiMlOrder.playerFields, {});
 });
 
 // ---------------------------------------------------------------------------

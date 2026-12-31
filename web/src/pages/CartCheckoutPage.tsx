@@ -1,9 +1,9 @@
 /**
  * Checkout del Carrito Global (`/carrito`).
- * - 1 sola cuenta (`playerId`/`serverId`) por juego, con `VerifiedPlayerCard` compartida.
+ * - Agrupación multicuenta real por `(gameId, normalizedPlayerId, normalizedServerId)`.
  * - Diseño ultra compacto en móvil (`< lg`) con barra fija inferior y acordeón de extras.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   BadgeCheck,
@@ -24,10 +24,15 @@ import { api, ApiError } from '@/lib/api';
 import { useAuth } from '@/providers/AuthProvider';
 import {
   useCart,
-  createEmptyGameAccount,
   type CartGameAccount,
   type CartItem,
+  type UpdateAccountGroupResult,
 } from '@/providers/CartProvider';
+import {
+  buildCartAccountKey,
+  groupCartItemsByAccount,
+  type CartAccountGroup,
+} from '@/lib/cartLogic';
 import { useConfig } from '@/providers/ConfigProvider';
 import { useGameCatalog } from '@/hooks/useCatalog';
 import { useWallet } from '@/hooks/useAccount';
@@ -46,7 +51,16 @@ import {
   cleanValues,
   fieldsAreValid,
   gameFields,
+  isRobloxUserGame,
+  normalizeRobloxUsername,
 } from '@/features/catalog/PlayerFields';
+import {
+  isNumericPlayerIdField,
+  isNumericPlayerIdGame,
+  normalizePlayerFieldValues,
+  normalizePlayerIdInput,
+} from '@/lib/playerId';
+import { onlyDigits } from '@/lib/utils';
 import { VerifiedPlayerCard } from '@/features/catalog/VerifiedPlayerCard';
 import { resolvePlayerValidationCategory } from '@/features/catalog/validation';
 import { CurrencyIcon } from '@/components/common/CurrencyIcon';
@@ -73,40 +87,57 @@ import type { CreateOrderResponse, PricePreview } from '@/types/models';
 const PHONE_PATTERN = /^[\d+\s()-]{7,20}$/;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
-interface GameGroup {
-  gameId: string;
-  gameName: string;
-  gameSlug: string;
-  gameImage: string;
-  items: CartItem[];
-}
-
 function isGatewayTimeout(error: unknown): boolean {
   return error instanceof ApiError && [502, 503, 504].includes(error.status);
 }
 
 interface CartGameCardProps {
-  group: GameGroup;
-  account: CartGameAccount;
-  onUpdateAccount: (patch: Partial<CartGameAccount>) => void;
-  onUpdateQty: (productId: string, qty: number) => void;
-  onRemove: (productId: string) => void;
+  group: CartAccountGroup<CartItem>;
+  accountIndex: number;
+  gameAccountCount: number;
+  onUpdateAccount: (accountKey: string, patch: Partial<CartGameAccount>) => UpdateAccountGroupResult;
+  onDraftChange: (accountKey: string, draft: CartGameAccount | null) => void;
+  onUpdateQty: (lineId: string, qty: number) => void;
+  onRemove: (lineId: string) => void;
   toBs: (usd: number) => number;
-  onValidityChange: (gameId: string, valid: boolean, reason: string | null) => void;
+  onValidityChange: (accountKey: string, valid: boolean, reason: string | null) => void;
+}
+
+function buildInitialFieldValues(
+  account: CartGameAccount,
+  primaryFieldKey: string,
+  secondaryFieldKey: string | null
+): Record<string, string> {
+  const base: Record<string, string> = { ...(account.playerFields ?? {}) };
+  if (account.playerId && !base[primaryFieldKey]) {
+    base[primaryFieldKey] = account.playerId;
+  }
+  if (account.serverId && secondaryFieldKey && !base[secondaryFieldKey]) {
+    base[secondaryFieldKey] = account.serverId;
+  }
+  return base;
 }
 
 function CartGameCard({
   group,
-  account,
+  accountIndex,
+  gameAccountCount,
   onUpdateAccount,
+  onDraftChange,
   onUpdateQty,
   onRemove,
   toBs,
   onValidityChange,
 }: CartGameCardProps) {
+  const account = group.account as CartGameAccount;
   const catalogQuery = useGameCatalog(group.gameSlug);
   const game = catalogQuery.data?.game ?? null;
   const fields = useMemo(() => gameFields(game), [game]);
+  const isRobloxUser = useMemo(() => isRobloxUserGame(game), [game]);
+  const isNumericGame = useMemo(
+    () => isNumericPlayerIdGame(game ?? { id: group.gameId, name: group.gameName }),
+    [game, group.gameId, group.gameName]
+  );
   const [verifying, setVerifying] = useState(false);
   const [editIdOpen, setEditIdOpen] = useState(false);
 
@@ -138,17 +169,21 @@ function CartGameCard({
   const primaryFieldKey =
     fields.find((f) => f.providerField === 'player_id')?.key ?? fields[0]?.key ?? 'playerId';
   const secondaryFieldKey = fields.find((f) => f.providerField === 'player_id2')?.key ?? null;
+  const primaryField = fields[0];
+  const primaryNumeric = isNumericPlayerIdField(primaryField, { isRobloxUser, isNumericGame });
 
-  const syncedValues = useMemo(() => {
-    const base: Record<string, string> = { ...(account.playerFields ?? {}) };
-    if (account.playerId && !base[primaryFieldKey]) {
-      base[primaryFieldKey] = account.playerId;
+  const [draftValues, setDraftValues] = useState<Record<string, string>>(() =>
+    buildInitialFieldValues(account, primaryFieldKey, secondaryFieldKey)
+  );
+  const [draftDirty, setDraftDirty] = useState(false);
+
+  // Sincroniza el borrador sólo cuando cambia la identidad de cuenta o se cierra la edición.
+  useEffect(() => {
+    if (!editIdOpen && !draftDirty) {
+      setDraftValues(buildInitialFieldValues(account, primaryFieldKey, secondaryFieldKey));
+      onDraftChange(group.accountKey, null);
     }
-    if (account.serverId && secondaryFieldKey && !base[secondaryFieldKey]) {
-      base[secondaryFieldKey] = account.serverId;
-    }
-    return base;
-  }, [account.playerFields, account.playerId, account.serverId, primaryFieldKey, secondaryFieldKey]);
+  }, [group.accountKey, account, primaryFieldKey, secondaryFieldKey, editIdOpen, draftDirty, onDraftChange]);
 
   const validationCategory = useMemo(() => resolvePlayerValidationCategory(game), [game]);
   const supportsVerification =
@@ -157,16 +192,36 @@ function CartGameCard({
       : Boolean(validationCategory);
 
   const isSingleFieldForm = fields.length <= 1;
-  const showVerifiedSummary = Boolean(needsAccountId && account.verified && account.playerId.trim());
+  const normalizedAccountPlayerId = normalizePlayerIdInput(account.playerId, {
+    numericOnly: primaryNumeric,
+  });
+  const showVerifiedSummary = Boolean(
+    needsAccountId && account.verified && normalizedAccountPlayerId
+  );
   const showAccountInputs = needsAccountId && (!showVerifiedSummary || editIdOpen);
+
+  const normalizedDraftValues = useMemo(
+    () => normalizePlayerFieldValues(draftValues, fields, { isRobloxUser, isNumericGame }),
+    [draftValues, fields, isRobloxUser, isNumericGame]
+  );
+  const effectivePlayerId = draftDirty
+    ? (normalizedDraftValues[primaryFieldKey] ?? '').trim()
+    : normalizedAccountPlayerId;
+  const effectiveServerId = draftDirty
+    ? secondaryFieldKey
+      ? (normalizedDraftValues[secondaryFieldKey] ?? '').trim()
+      : ''
+    : normalizePlayerIdInput(account.serverId, {
+        numericOnly: isNumericPlayerIdField(fields[1], { isRobloxUser, isNumericGame }),
+      });
 
   const accountValid = useMemo(() => {
     if (needsAccountId) {
       if (game && fields.length > 0) {
-        if (!fieldsAreValid(fields, syncedValues)) {
+        if (!fieldsAreValid(fields, normalizedDraftValues)) {
           return { ok: false, reason: `Completa los datos de cuenta para ${group.gameName}.` };
         }
-      } else if (!account.playerId.trim()) {
+      } else if (!effectivePlayerId) {
         return { ok: false, reason: `Ingresa tu ID para ${group.gameName}.` };
       }
     }
@@ -187,9 +242,10 @@ function CartGameCard({
     needsAccountId,
     game,
     fields,
-    syncedValues,
+    normalizedDraftValues,
+    effectivePlayerId,
     group.gameName,
-    account,
+    account.contactPhone,
     anyRequiresEmail,
     optionalEmailInvalid,
     trimmedEmail,
@@ -197,27 +253,84 @@ function CartGameCard({
   ]);
 
   useEffect(() => {
-    onValidityChange(group.gameId, accountValid.ok, accountValid.reason);
-  }, [group.gameId, accountValid.ok, accountValid.reason, onValidityChange]);
+    onValidityChange(group.accountKey, accountValid.ok, accountValid.reason);
+  }, [group.accountKey, accountValid.ok, accountValid.reason, onValidityChange]);
 
-  const handlePlayerFieldsChange = (nextValues: Record<string, string>) => {
-    const nextPrimary = (nextValues[primaryFieldKey] ?? '').trim();
-    const nextSecondary = secondaryFieldKey ? (nextValues[secondaryFieldKey] ?? '').trim() : '';
-    onUpdateAccount({
-      playerFields: nextValues,
+  const reportDraft = (nextValues: Record<string, string>) => {
+    const normalized = normalizePlayerFieldValues(nextValues, fields, {
+      isRobloxUser,
+      isNumericGame,
+    });
+    const nextPrimary = normalized[primaryFieldKey] ?? '';
+    const nextSecondary = secondaryFieldKey ? (normalized[secondaryFieldKey] ?? '') : '';
+    const sameAsCurrent =
+      nextPrimary === normalizedAccountPlayerId &&
+      nextSecondary === normalizePlayerIdInput(account.serverId);
+    onDraftChange(group.accountKey, {
+      ...account,
+      playerFields: normalized,
       playerId: nextPrimary,
       serverId: nextSecondary,
-      verified: false,
-      verifiedRegion: null,
-      verifiedProfile: null,
-      playerNickname: '',
+      ...(sameAsCurrent
+        ? {}
+        : {
+            verified: false,
+            verifiedRegion: null,
+            verifiedProfile: null,
+            playerNickname: '',
+          }),
     });
+  };
+
+  const handleDraftFieldsChange = (nextValues: Record<string, string>) => {
+    setDraftValues(nextValues);
+    setDraftDirty(true);
+    reportDraft(nextValues);
+  };
+
+  const commitDraftAccount = (overrideValues?: Record<string, string>) => {
+    const source = overrideValues ?? draftValues;
+    const normalized = normalizePlayerFieldValues(source, fields, {
+      isRobloxUser,
+      isNumericGame,
+    });
+    setDraftValues(normalized);
+    const nextPrimary = normalized[primaryFieldKey] ?? '';
+    const nextSecondary = secondaryFieldKey ? (normalized[secondaryFieldKey] ?? '') : '';
+    const sameAsCurrent =
+      nextPrimary === normalizedAccountPlayerId &&
+      nextSecondary === normalizePlayerIdInput(account.serverId);
+    setDraftDirty(false);
+    onDraftChange(group.accountKey, null);
+    if (sameAsCurrent && !overrideValues) return;
+    const outcome = onUpdateAccount(group.accountKey, {
+      playerFields: normalized,
+      playerId: nextPrimary,
+      serverId: nextSecondary,
+      ...(sameAsCurrent
+        ? {}
+        : {
+            verified: false,
+            verifiedRegion: null,
+            verifiedProfile: null,
+            playerNickname: '',
+          }),
+    });
+    if (outcome.merged) {
+      setEditIdOpen(false);
+      toast.success('Se fusionaron los productos con la cuenta existente.');
+    }
   };
 
   const handleVerifyPlayer = async () => {
     if (!game) return;
-    const pid = (syncedValues[primaryFieldKey] ?? '').trim();
-    const zid = secondaryFieldKey ? (syncedValues[secondaryFieldKey] ?? '').trim() : undefined;
+    const normalized = normalizePlayerFieldValues(draftValues, fields, {
+      isRobloxUser,
+      isNumericGame,
+    });
+    setDraftValues(normalized);
+    const pid = (normalized[primaryFieldKey] ?? '').trim();
+    const zid = secondaryFieldKey ? (normalized[secondaryFieldKey] ?? '').trim() : undefined;
     if (!pid) {
       toast.error(`Ingresa tu ID de ${game.name} antes de verificar.`);
       return;
@@ -234,31 +347,38 @@ function CartGameCard({
       }>(`/games/${encodeURIComponent(game.id)}/validate-player`, {
         playerId: pid,
         zoneId: zid || undefined,
-        fields: cleanValues(fields, syncedValues),
+        fields: cleanValues(fields, normalized),
         productId: group.items[0]?.productId,
       });
       if (!result.valid) {
-        onUpdateAccount({
-          verified: false,
-          verifiedRegion: null,
-          verifiedProfile: null,
-          playerNickname: '',
-        });
         toast.error(result.message || `No pudimos confirmar este ID de ${game.name}.`);
         return;
       }
-      onUpdateAccount({
+      setDraftDirty(false);
+      onDraftChange(group.accountKey, null);
+      const outcome = onUpdateAccount(group.accountKey, {
+        playerFields: normalized,
+        playerId: pid,
+        serverId: zid ?? '',
         verified: true,
         playerNickname: result.playerName ?? '',
         verifiedRegion: result.region ?? null,
         verifiedProfile: result.profile ?? null,
       });
       setEditIdOpen(false);
-      toast.success(
-        result.playerName
-          ? `Cuenta verificada: ${result.playerName}`
-          : `Cuenta de ${game.name} verificada.`
-      );
+      if (outcome.merged) {
+        toast.success(
+          result.playerName
+            ? `Cuenta verificada (${result.playerName}). Se fusionó con tu bloque existente.`
+            : 'Cuenta verificada y fusionada con tu bloque existente.'
+        );
+      } else {
+        toast.success(
+          result.playerName
+            ? `Cuenta verificada: ${result.playerName}`
+            : `Cuenta de ${game.name} verificada.`
+        );
+      }
     } catch (error) {
       toast.error(errorMessage(error));
     } finally {
@@ -266,7 +386,9 @@ function CartGameCard({
     }
   };
 
-  const primaryField = fields[0];
+  const singleInputValue = primaryField
+    ? (draftValues[primaryField.key] ?? '')
+    : (draftValues.playerId ?? '');
 
   return (
     <section className="card space-y-2.5 p-3 sm:space-y-4 sm:p-4 lg:p-5">
@@ -281,18 +403,18 @@ function CartGameCard({
           )}
           <div className="min-w-0">
             {/* Usar text-[1rem] explícito para no colisionar con colors.base (#07070c) en modo oscuro. */}
-            <h2 className="truncate text-sm font-bold text-white lg:text-[1rem] lg:leading-6">
-              {group.gameName}
-            </h2>
-            <p
-              className={cn(
-                'text-[11px] text-slate-400 lg:text-xs',
-                group.items.length <= 1 && 'hidden lg:block'
+            <div className="flex flex-wrap items-center gap-1.5">
+              <h2 className="truncate text-sm font-bold text-white lg:text-[1rem] lg:leading-6">
+                {group.gameName}
+              </h2>
+              {gameAccountCount > 1 && (
+                <span className="shrink-0 rounded-full border border-neon-red/30 bg-neon-red/10 px-2 py-0.5 text-[10px] font-semibold text-neon-crimson">
+                  Cuenta {accountIndex} de {gameAccountCount}
+                </span>
               )}
-            >
-              {group.items.length} {group.items.length === 1 ? 'producto' : 'productos'} ·{' '}
-              <span className="lg:hidden">1 cuenta</span>
-              <span className="hidden lg:inline">1 cuenta compartida</span>
+            </div>
+            <p className="text-[11px] text-slate-400 lg:text-xs">
+              {group.items.length} {group.items.length === 1 ? 'producto' : 'productos'} · 1 cuenta
             </p>
           </div>
         </div>
@@ -304,10 +426,10 @@ function CartGameCard({
         </Link>
       </div>
 
-      {/* Cuenta compartida del juego */}
+      {/* Cuenta destino de este bloque */}
       {showVerifiedSummary && (
         <VerifiedPlayerCard
-          uid={account.playerId}
+          uid={normalizedAccountPlayerId}
           serverId={account.serverId || null}
           nickname={account.playerNickname}
           region={account.verifiedRegion}
@@ -315,7 +437,15 @@ function CartGameCard({
           compact
           singleLineWhenNoProfile={!account.verifiedProfile}
           changeOpen={editIdOpen}
-          onToggleChange={() => setEditIdOpen((prev) => !prev)}
+          onToggleChange={() => {
+            const nextOpen = !editIdOpen;
+            setEditIdOpen(nextOpen);
+            if (nextOpen) {
+              setDraftValues(buildInitialFieldValues(account, primaryFieldKey, secondaryFieldKey));
+            }
+            setDraftDirty(false);
+            onDraftChange(group.accountKey, null);
+          }}
           changeLabel="Cambiar ID"
         />
       )}
@@ -331,13 +461,36 @@ function CartGameCard({
             <>
               <PlayerFields
                 fields={fields}
-                values={syncedValues}
-                onChange={handlePlayerFieldsChange}
-                showErrors={Boolean(account.playerId.trim() || account.serverId.trim())}
-                idPrefix={`cart-${group.gameId}`}
+                values={draftValues}
+                onChange={handleDraftFieldsChange}
+                onBlur={() => {
+                  if (!supportsVerification) commitDraftAccount();
+                }}
+                showErrors={Boolean(effectivePlayerId || effectiveServerId)}
+                idPrefix={`cart-${group.gameId}-${accountIndex}`}
+                isRobloxUser={isRobloxUser}
+                isNumericGame={isNumericGame}
               />
-              {supportsVerification && (
-                <div className="flex justify-end">
+              <div className="flex justify-end gap-2">
+                {showVerifiedSummary && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-10"
+                    onClick={() => {
+                      setEditIdOpen(false);
+                      setDraftDirty(false);
+                      setDraftValues(
+                        buildInitialFieldValues(account, primaryFieldKey, secondaryFieldKey)
+                      );
+                      onDraftChange(group.accountKey, null);
+                    }}
+                  >
+                    Cancelar
+                  </Button>
+                )}
+                {supportsVerification ? (
                   <Button
                     type="button"
                     size="sm"
@@ -349,8 +502,20 @@ function CartGameCard({
                   >
                     Verificar
                   </Button>
-                </div>
-              )}
+                ) : (
+                  draftDirty && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-10"
+                      onClick={() => commitDraftAccount()}
+                    >
+                      Guardar ID
+                    </Button>
+                  )
+                )}
+              </div>
             </>
           ) : (
             <div className="flex items-end gap-2">
@@ -358,29 +523,57 @@ function CartGameCard({
                 <Input
                   label={primaryField?.label || `ID de ${group.gameName}`}
                   placeholder={primaryField?.placeholder || 'Ej: 123456789'}
-                  inputMode={primaryField?.type === 'number' ? 'numeric' : undefined}
-                  value={
-                    primaryField
-                      ? (syncedValues[primaryField.key] ?? account.playerId)
-                      : account.playerId
-                  }
+                  inputMode={primaryField?.type === 'number' || primaryNumeric ? 'numeric' : undefined}
+                  value={singleInputValue}
                   onChange={(e) => {
-                    const val = e.target.value;
-                    if (primaryField) {
-                      handlePlayerFieldsChange({ ...syncedValues, [primaryField.key]: val });
-                    } else {
-                      onUpdateAccount({
-                        playerId: val,
-                        verified: false,
-                        verifiedRegion: null,
-                        verifiedProfile: null,
-                        playerNickname: '',
-                      });
+                    const key = primaryField?.key ?? 'playerId';
+                    const rawNext =
+                      primaryField?.type === 'number'
+                        ? onlyDigits(e.target.value)
+                        : primaryNumeric
+                          ? e.target.value.replace(/\s+/g, '')
+                          : e.target.value;
+                    const val = (
+                      isRobloxUser ? normalizeRobloxUsername(rawNext) : rawNext
+                    ).slice(0, 120);
+                    handleDraftFieldsChange({ ...draftValues, [key]: val });
+                  }}
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData.getData('text');
+                    if (!pasted) return;
+                    e.preventDefault();
+                    const key = primaryField?.key ?? 'playerId';
+                    const input = e.currentTarget;
+                    const start = input.selectionStart ?? singleInputValue.length;
+                    const end = input.selectionEnd ?? singleInputValue.length;
+                    const combined = `${singleInputValue.slice(0, start)}${pasted}${singleInputValue.slice(end)}`;
+                    const normalized =
+                      primaryField?.type === 'number'
+                        ? onlyDigits(combined)
+                        : isRobloxUser
+                          ? normalizeRobloxUsername(combined).trim()
+                          : normalizePlayerIdInput(combined, { numericOnly: primaryNumeric });
+                    handleDraftFieldsChange({ ...draftValues, [key]: normalized.slice(0, 120) });
+                  }}
+                  onBlur={() => {
+                    const key = primaryField?.key ?? 'playerId';
+                    const normalized = isRobloxUser
+                      ? normalizeRobloxUsername(singleInputValue).trim()
+                      : normalizePlayerIdInput(singleInputValue, { numericOnly: primaryNumeric });
+                    const nextValues =
+                      normalized !== singleInputValue
+                        ? { ...draftValues, [key]: normalized }
+                        : draftValues;
+                    if (normalized !== singleInputValue) {
+                      setDraftValues(nextValues);
+                    }
+                    if (!supportsVerification) {
+                      commitDraftAccount(nextValues);
                     }
                   }}
                 />
               </div>
-              {supportsVerification && (
+              {supportsVerification ? (
                 <Button
                   type="button"
                   size="sm"
@@ -392,6 +585,18 @@ function CartGameCard({
                 >
                   Verificar
                 </Button>
+              ) : (
+                draftDirty && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-11 shrink-0 px-3.5"
+                    onClick={() => commitDraftAccount()}
+                  >
+                    Guardar
+                  </Button>
+                )
               )}
             </div>
           )}
@@ -414,7 +619,7 @@ function CartGameCard({
               : undefined
           }
           value={account.deliveryEmail}
-          onChange={(e) => onUpdateAccount({ deliveryEmail: e.target.value })}
+          onChange={(e) => onUpdateAccount(group.accountKey, { deliveryEmail: e.target.value })}
         />
       )}
 
@@ -424,7 +629,7 @@ function CartGameCard({
           type="tel"
           placeholder="0412-1234567"
           value={account.contactPhone}
-          onChange={(e) => onUpdateAccount({ contactPhone: e.target.value })}
+          onChange={(e) => onUpdateAccount(group.accountKey, { contactPhone: e.target.value })}
         />
       )}
 
@@ -434,21 +639,21 @@ function CartGameCard({
           placeholder="Ej: perfil deseado o indicación para el asesor"
           value={account.manualData.nota ?? ''}
           onChange={(e) =>
-            onUpdateAccount({
+            onUpdateAccount(group.accountKey, {
               manualData: { ...account.manualData, nota: e.target.value },
             })
           }
         />
       )}
 
-      {/* Paquetes del juego (móvil: máx. 2 líneas sin borde anidado; escritorio: tarjeta limpia espaciosa) */}
+      {/* Paquetes de esta cuenta (móvil: máx. 2 líneas sin borde anidado; escritorio: tarjeta limpia espaciosa) */}
       <ul className="divide-y divide-white/5 border-t border-white/5 lg:divide-base-600/70 lg:rounded-xl lg:border lg:border-base-600 lg:bg-base-900/40">
         {group.items.map((item) => {
           const isUnique = item.maxQuantity === 1;
           const lineUsd = item.unitPriceUsd * item.quantity;
           return (
             <li
-              key={item.productId}
+              key={item.lineId}
               className="space-y-1.5 pt-2.5 first:pt-2.5 sm:pt-3 lg:flex lg:flex-wrap lg:items-center lg:justify-between lg:gap-3 lg:space-y-0 lg:p-3.5 lg:first:pt-3.5"
             >
               {/* Línea 1 (móvil) / columna izquierda (escritorio): Nombre + badges */}
@@ -513,7 +718,7 @@ function CartGameCard({
                   <div className="flex items-center gap-0.5 rounded-xl border border-base-600 bg-base-900 p-0.5 lg:gap-1 lg:bg-base-800">
                     <button
                       type="button"
-                      onClick={() => onUpdateQty(item.productId, item.quantity - 1)}
+                      onClick={() => onUpdateQty(item.lineId, item.quantity - 1)}
                       disabled={item.quantity <= 1}
                       className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-base-700 disabled:opacity-30 lg:h-7 lg:w-7"
                       aria-label={`Quitar una unidad de ${item.productName}`}
@@ -525,7 +730,7 @@ function CartGameCard({
                     </span>
                     <button
                       type="button"
-                      onClick={() => onUpdateQty(item.productId, item.quantity + 1)}
+                      onClick={() => onUpdateQty(item.lineId, item.quantity + 1)}
                       disabled={item.quantity >= item.maxQuantity}
                       title={isUnique ? 'Máx. 1 unidad por orden' : undefined}
                       className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-base-700 disabled:opacity-30 lg:h-7 lg:w-7"
@@ -541,7 +746,7 @@ function CartGameCard({
 
                   <button
                     type="button"
-                    onClick={() => onRemove(item.productId)}
+                    onClick={() => onRemove(item.lineId)}
                     className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 transition hover:bg-red-500/10 hover:text-red-300 lg:h-8 lg:w-8"
                     aria-label={`Eliminar ${item.productName}`}
                   >
@@ -589,9 +794,10 @@ export function CartCheckoutPage() {
   const [customerNote, setCustomerNote] = useState('');
   const [extrasOpen, setExtrasOpen] = useState(() => Boolean(readCreatorCode()));
   const [preview, setPreview] = useState<PricePreview | null>(null);
-  const [gameValidity, setGameValidity] = useState<
+  const [accountValidity, setAccountValidity] = useState<
     Record<string, { ok: boolean; reason: string | null }>
   >({});
+  const draftsRef = useRef<Record<string, CartGameAccount>>({});
 
   const activeOrderId = orderData?.order.id ?? resumeOrderId;
   const verifyPayment = useVerifyPayment(activeOrderId);
@@ -613,31 +819,56 @@ export function CartCheckoutPage() {
     }
   }, [resumeOrderId, resumeQuery.data, orderData, navigate]);
 
-  const groups = useMemo<GameGroup[]>(() => {
-    const map = new Map<string, GameGroup>();
-    for (const item of cart.items) {
-      const existing = map.get(item.gameId);
-      if (existing) {
-        existing.items.push(item);
-      } else {
-        map.set(item.gameId, {
-          gameId: item.gameId,
-          gameName: item.gameName,
-          gameSlug: item.gameSlug,
-          gameImage: item.gameImage,
-          items: [item],
-        });
-      }
-    }
-    return [...map.values()];
-  }, [cart.items]);
+  const groups = useMemo<Array<CartAccountGroup<CartItem>>>(
+    () => groupCartItemsByAccount<CartItem>(cart.items),
+    [cart.items]
+  );
 
-  const handleValidityChange = useMemo(
-    () => (gameId: string, ok: boolean, reason: string | null) => {
-      setGameValidity((prev) => {
-        if (prev[gameId]?.ok === ok && prev[gameId]?.reason === reason) return prev;
-        return { ...prev, [gameId]: { ok, reason } };
+  const gameMeta = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const g of groups) {
+      counts.set(g.gameId, (counts.get(g.gameId) ?? 0) + 1);
+    }
+    return {
+      uniqueGames: counts.size,
+      counts,
+    };
+  }, [groups]);
+
+  // Limpia entradas obsoletas al eliminar o fusionar bloques de cuenta.
+  useEffect(() => {
+    const activeKeys = new Set(groups.map((g) => g.accountKey));
+    for (const key of Object.keys(draftsRef.current)) {
+      if (!activeKeys.has(key)) delete draftsRef.current[key];
+    }
+    setAccountValidity((prev) => {
+      let changed = false;
+      const next: Record<string, { ok: boolean; reason: string | null }> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (activeKeys.has(k)) next[k] = v;
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [groups]);
+
+  const handleValidityChange = useCallback(
+    (accountKey: string, ok: boolean, reason: string | null) => {
+      setAccountValidity((prev) => {
+        if (prev[accountKey]?.ok === ok && prev[accountKey]?.reason === reason) return prev;
+        return { ...prev, [accountKey]: { ok, reason } };
       });
+    },
+    []
+  );
+
+  const handleDraftChange = useCallback(
+    (accountKey: string, draft: CartGameAccount | null) => {
+      if (!draft) {
+        delete draftsRef.current[accountKey];
+      } else {
+        draftsRef.current[accountKey] = draft;
+      }
     },
     []
   );
@@ -651,12 +882,20 @@ export function CartCheckoutPage() {
     const timer = window.setTimeout(() => {
       cartPreview.mutate(
         {
-          items: cart.items.map((item) => ({
-            productId: item.productId,
-            gameId: item.gameId,
-            quantity: item.quantity,
-            playerId: cart.accountsByGame[item.gameId]?.playerId?.trim() || null,
-          })),
+          items: cart.items.map((item) => {
+            const accKey = buildCartAccountKey(item);
+            const effPlayerId = (
+              draftsRef.current[accKey]?.playerId ??
+              item.playerId ??
+              ''
+            ).trim();
+            return {
+              productId: item.productId,
+              gameId: item.gameId,
+              quantity: item.quantity,
+              playerId: effPlayerId || null,
+            };
+          }),
           couponCode: appliedCoupon.trim() || null,
           creatorCode: creatorCode.trim() || null,
           useWallet: useWalletChecked,
@@ -683,22 +922,22 @@ export function CartCheckoutPage() {
 
   const invalidGameEntry = useMemo(() => {
     for (const group of groups) {
-      const entry = gameValidity[group.gameId];
+      const entry = accountValidity[group.accountKey];
       if (!entry || !entry.ok) {
         return entry?.reason ?? `Completa los datos requeridos para ${group.gameName}.`;
       }
     }
     return null;
-  }, [groups, gameValidity]);
+  }, [groups, accountValidity]);
 
   const eligibleCouponGameLabel = useMemo(() => {
     if (!preview?.couponCode || !preview.eligibleCouponGameIds?.length) return null;
-    if (preview.eligibleCouponGameIds.length >= groups.length) return null;
+    if (preview.eligibleCouponGameIds.length >= gameMeta.uniqueGames) return null;
     const nameMap = new Map(groups.map((g) => [g.gameId, g.gameName]));
-    return preview.eligibleCouponGameIds
+    return [...new Set(preview.eligibleCouponGameIds)]
       .map((gid) => nameMap.get(gid) ?? gid)
       .join(', ');
-  }, [preview, groups]);
+  }, [preview, groups, gameMeta.uniqueGames]);
 
   const handleSubmitOrder = () => {
     if (!user) {
@@ -710,21 +949,45 @@ export function CartCheckoutPage() {
       return;
     }
 
-    const firstAccountWithPhone = groups
-      .map((g) => cart.accountsByGame[g.gameId]?.contactPhone?.trim() || '')
+    const resolveEffectiveAccount = (item: CartItem): CartGameAccount => {
+      const accKey = buildCartAccountKey(item);
+      const draft = draftsRef.current[accKey];
+      if (draft) return draft;
+      return {
+        playerId: item.playerId ?? '',
+        serverId: item.serverId ?? '',
+        playerNickname: item.playerNickname ?? '',
+        playerFields: item.playerFields ?? {},
+        verified: item.verified === true,
+        verifiedRegion: item.verifiedRegion ?? null,
+        verifiedProfile: item.verifiedProfile ?? null,
+        deliveryEmail: item.deliveryEmail ?? '',
+        targetEmail: item.targetEmail ?? '',
+        contactPhone: item.contactPhone ?? '',
+        manualData: item.manualData ?? {},
+      };
+    };
+
+    const firstAccountWithPhone = cart.items
+      .map((item) => resolveEffectiveAccount(item).contactPhone?.trim() || '')
       .find(Boolean);
-    const firstAccountWithEmail = groups
-      .map((g) => cart.accountsByGame[g.gameId]?.deliveryEmail?.trim() || '')
+    const firstAccountWithEmail = cart.items
+      .map((item) => resolveEffectiveAccount(item).deliveryEmail?.trim() || '')
       .find(Boolean);
 
     createCartOrder.mutate(
       {
         items: cart.items.map((item) => {
-          const acc = cart.accountsByGame[item.gameId] ?? createEmptyGameAccount();
+          const acc = resolveEffectiveAccount(item);
           const cleanedEntries = Object.entries(acc.manualData ?? {}).filter(
             ([, v]) => v.trim().length > 0
           );
           const manualData = cleanedEntries.length > 0 ? Object.fromEntries(cleanedEntries) : null;
+          const playerId = acc.playerId.trim();
+          const serverId = acc.serverId.trim();
+          const playerNickname = acc.playerNickname.trim();
+          const deliveryEmail = acc.deliveryEmail.trim();
+          const contactPhone = acc.contactPhone.trim();
           return {
             gameId: item.gameId,
             productId: item.productId,
@@ -732,16 +995,16 @@ export function CartCheckoutPage() {
             ...(Object.keys(acc.playerFields ?? {}).length > 0
               ? { playerFields: acc.playerFields }
               : {}),
-            ...(acc.playerId.trim() ? { playerId: acc.playerId.trim() } : {}),
-            ...(acc.serverId.trim() ? { serverId: acc.serverId.trim() } : {}),
-            ...(acc.playerNickname.trim() ? { playerNickname: acc.playerNickname.trim() } : {}),
+            ...(playerId ? { playerId } : {}),
+            ...(serverId ? { serverId } : {}),
+            ...(playerNickname ? { playerNickname } : {}),
             ...((item.requiresDeliveryEmail ||
               item.providerFamily === 'gift_card' ||
               item.providerFamily === 'game_key') &&
-            acc.deliveryEmail.trim()
-              ? { deliveryEmail: acc.deliveryEmail.trim() }
+            deliveryEmail
+              ? { deliveryEmail }
               : {}),
-            ...(acc.contactPhone.trim() ? { contactPhone: acc.contactPhone.trim() } : {}),
+            ...(contactPhone ? { contactPhone } : {}),
             ...(manualData ? { manualData } : {}),
           };
         }),
@@ -970,7 +1233,12 @@ export function CartCheckoutPage() {
               <span className="hidden lg:inline">
                 {cart.totalUnits === 1 ? 'unidad' : 'unidades'}
               </span>{' '}
-              · {groups.length} {groups.length === 1 ? 'juego' : 'juegos'}
+              · {groups.length} {groups.length === 1 ? 'cuenta' : 'cuentas'}
+              {gameMeta.uniqueGames > 1
+                ? ` · ${gameMeta.uniqueGames} juegos`
+                : groups.length > 1
+                  ? ' · 1 juego'
+                  : ''}
             </p>
           </div>
         </div>
@@ -998,18 +1266,28 @@ export function CartCheckoutPage() {
 
       <div className="grid gap-3 sm:gap-5 lg:grid-cols-[1fr_360px] lg:items-start">
         <div className="space-y-2.5 sm:space-y-4">
-          {groups.map((group) => (
-            <CartGameCard
-              key={group.gameId}
-              group={group}
-              account={cart.accountsByGame[group.gameId] ?? createEmptyGameAccount()}
-              onUpdateAccount={(patch) => cart.setGameAccount(group.gameId, patch)}
-              onUpdateQty={cart.updateQuantity}
-              onRemove={cart.removeItem}
-              toBs={toBs}
-              onValidityChange={handleValidityChange}
-            />
-          ))}
+          {(() => {
+            const seenByGame = new Map<string, number>();
+            return groups.map((group) => {
+              const nextIndex = (seenByGame.get(group.gameId) ?? 0) + 1;
+              seenByGame.set(group.gameId, nextIndex);
+              const gameAccountCount = gameMeta.counts.get(group.gameId) ?? 1;
+              return (
+                <CartGameCard
+                  key={group.accountKey}
+                  group={group}
+                  accountIndex={nextIndex}
+                  gameAccountCount={gameAccountCount}
+                  onUpdateAccount={cart.updateAccountGroup}
+                  onDraftChange={handleDraftChange}
+                  onUpdateQty={cart.updateQuantity}
+                  onRemove={cart.removeItem}
+                  toBs={toBs}
+                  onValidityChange={handleValidityChange}
+                />
+              );
+            });
+          })()}
         </div>
 
         {/* Resumen y pago */}
