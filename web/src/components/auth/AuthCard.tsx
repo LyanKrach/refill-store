@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { Eye, EyeOff, Gamepad2, History, Lock, Mail, Phone, ShieldCheck, User, Zap } from 'lucide-react';
+import { Eye, EyeOff, Fingerprint, Gamepad2, History, Lock, Mail, Phone, ShieldCheck, User, Zap } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAuth, authErrorMessage } from '@/providers/AuthProvider';
+import { isPasskeyCancellation, passkeyErrorMessage, supportsPasskeys } from '@/lib/passkeys';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Field';
 import { BrandLockup } from '@/components/common/Brand';
@@ -55,9 +56,11 @@ export function AuthCard({ onSuccess, isModal = false }: AuthCardProps) {
     signInWithGoogle,
     signInWithEmail,
     signInWithPhone,
+    signInWithPasskey,
     registerWithEmail,
     resetPassword,
   } = useAuth();
+  const webAuthnSupported = supportsPasskeys();
 
   const [mode, setMode] = useState<Mode>('login');
   const [identifier, setIdentifier] = useState('');
@@ -67,6 +70,7 @@ export function AuthCard({ onSuccess, isModal = false }: AuthCardProps) {
   const [name, setName] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
   const [pendingNotice, setPendingNotice] = useState<string | null>(null);
   const [termsAccepted, setTermsAccepted] = useState(false);
 
@@ -189,6 +193,24 @@ export function AuthCard({ onSuccess, isModal = false }: AuthCardProps) {
     }
   };
 
+  const handlePasskeyLogin = async () => {
+    if (passkeyBusy || signingIn) return;
+    setPasskeyBusy(true);
+    try {
+      const emailHint = identifier.trim().includes('@') ? identifier.trim() : undefined;
+      await signInWithPasskey(emailHint);
+      toast.success('¡Bienvenido de vuelta!');
+      onSuccess?.();
+    } catch (error) {
+      if (isPasskeyCancellation(error)) {
+        return;
+      }
+      toast.error(passkeyErrorMessage(error, 'No se pudo iniciar sesión con llave de acceso.'));
+    } finally {
+      setPasskeyBusy(false);
+    }
+  };
+
   return (
     <div className={cn(!isModal && 'neon-card p-6')} data-selected={!isModal ? 'true' : undefined}>
       <div className="text-center">
@@ -211,7 +233,8 @@ export function AuthCard({ onSuccess, isModal = false }: AuthCardProps) {
         size={isModal ? 'md' : 'lg'}
         fullWidth
         variant="secondary"
-        loading={signingIn && busy === false}
+        loading={signingIn && !busy && !passkeyBusy}
+        disabled={passkeyBusy}
         onClick={() => {
           void signInWithGoogle()
             .then(() => onSuccess?.())
@@ -221,6 +244,21 @@ export function AuthCard({ onSuccess, isModal = false }: AuthCardProps) {
       >
         Continuar con Google
       </Button>
+
+      {mode === 'login' && webAuthnSupported && (
+        <Button
+          className="mt-2.5"
+          size={isModal ? 'md' : 'lg'}
+          fullWidth
+          variant="outline"
+          loading={passkeyBusy}
+          disabled={busy}
+          onClick={() => void handlePasskeyLogin()}
+          leftIcon={<Fingerprint className="h-5 w-5 text-neon-red" aria-hidden />}
+        >
+          Iniciar sesión con llave de acceso / huella
+        </Button>
+      )}
 
       <div className={cn('flex items-center gap-3', isModal ? 'my-3' : 'my-5')}>
         <span className="h-px flex-1 bg-base-600" />

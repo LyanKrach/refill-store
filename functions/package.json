@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@google/genai": "^3.3.0",
+    "@simplewebauthn/server": "^14.2.1",
     "cors": "^2.8.5",
     "express": "^4.21.2",
     "firebase-admin": "^13.0.2",

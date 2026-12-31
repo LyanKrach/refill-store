@@ -56,6 +56,7 @@ export const QUERY_KEYS = {
   catalog: ['catalog'] as const,
   game: (slug: string) => ['game', slug] as const,
   me: ['me'] as const,
+  passkeys: ['passkeys'] as const,
   orders: (filters?: string) => ['orders', filters ?? 'all'] as const,
   order: (id: string) => ['order', id] as const,
   playerIds: ['player-ids'] as const,

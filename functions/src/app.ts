@@ -19,6 +19,7 @@ import { meRouter } from './routes/me.routes';
 import { adminRouter } from './routes/admin.routes';
 import { webhooksRouter } from './routes/webhooks.routes';
 import { authRouter } from './routes/auth.routes';
+import { passkeysRouter } from './routes/passkeys.routes';
 import { notificationsRouter } from './routes/notifications.routes';
 
 export function createApp() {
@@ -126,6 +127,7 @@ export function createApp() {
   };
 
   mount('/', publicRouter);
+  mount('/auth/passkeys', passkeysRouter);
   mount('/auth', authRouter);
   mount('/orders', whatsappSyncRouter);
   mount('/orders', ordersRouter);

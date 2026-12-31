@@ -34,6 +34,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { auth, db, googleProvider } from '@/lib/firebase';
 import { api } from '@/lib/api';
+import { authenticateWithPasskey } from '@/lib/passkeys';
 import { normalizePhone } from '@/lib/phone';
 import { QUERY_KEYS } from '@/lib/constants';
 import type { MeResponse } from '@/types/models';
@@ -54,6 +55,7 @@ interface AuthContextValue {
   signInWithGoogle: () => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
   signInWithPhone: (phone: string, password: string) => Promise<void>;
+  signInWithPasskey: (email?: string) => Promise<void>;
   registerWithEmail: (
     email: string,
     password: string,
@@ -220,6 +222,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const signInWithPasskey = useCallback(async (email?: string) => {
+    setSigningIn(true);
+    try {
+      const customToken = await authenticateWithPasskey(email);
+      await signInWithCustomToken(auth, customToken);
+    } finally {
+      setSigningIn(false);
+    }
+  }, []);
+
   const registerWithEmail = useCallback(
     async (
       email: string,
@@ -319,6 +331,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signInWithGoogle,
       signInWithEmail,
       signInWithPhone,
+      signInWithPasskey,
       registerWithEmail,
       resetPassword,
       signOut,
@@ -337,6 +350,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signInWithGoogle,
       signInWithEmail,
       signInWithPhone,
+      signInWithPasskey,
       registerWithEmail,
       resetPassword,
       signOut,

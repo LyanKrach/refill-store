@@ -113,4 +113,7 @@ export const ACTIONS = {
   REGISTRATION_REJECTED: 'registration.rejected',
   PUSH_USER_SENT: 'push.user.sent',
   PUSH_BROADCAST_SENT: 'push.broadcast.sent',
+  PASSKEY_REGISTERED: 'passkey.registered',
+  PASSKEY_DELETED: 'passkey.deleted',
+  PASSKEY_LOGIN: 'passkey.login',
 } as const;

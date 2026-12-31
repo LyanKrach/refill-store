@@ -35,6 +35,7 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Input, Switch } from '@/components/ui/Field';
 import { Modal } from '@/components/ui/Modal';
+import { PasskeysCard } from '@/components/auth/PasskeysCard';
 import { WhatsAppPhoneLinkModal } from '@/components/phone/WhatsAppPhoneLinkModal';
 import { FullPageLoader, OrderStatusBadge } from '@/components/ui/Feedback';
 import { QUERY_KEYS, ROUTES } from '@/lib/constants';
@@ -759,6 +760,8 @@ export function AccountPage() {
             </Button>
           </div>
         )}
+
+        <PasskeysCard />
       </Card>
 
       <Modal

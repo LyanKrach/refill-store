@@ -81,6 +81,10 @@ export const COLLECTIONS = {
   reviews: 'reviews',
   /** Sugerencias privadas por orden (doc id = orderId). */
   orderFeedback: 'order_feedback',
+  /** Llaves de acceso WebAuthn/Passkeys (doc id = credentialId base64url). */
+  userPasskeys: 'userPasskeys',
+  /** Challenges efímeros de un solo uso para registro/login WebAuthn (TTL 5 min). */
+  passkeyChallenges: 'passkeyChallenges',
 } as const;
 
 export const CONFIG_DOC_ID = 'app';
@@ -116,6 +120,8 @@ export const userCarts = () => db.collection(COLLECTIONS.userCarts);
 export const providers = () => db.collection(COLLECTIONS.providers);
 export const reviews = () => db.collection(COLLECTIONS.reviews);
 export const orderFeedback = () => db.collection(COLLECTIONS.orderFeedback);
+export const userPasskeys = () => db.collection(COLLECTIONS.userPasskeys);
+export const passkeyChallenges = () => db.collection(COLLECTIONS.passkeyChallenges);
 export const configDoc = () => db.collection(COLLECTIONS.config).doc(CONFIG_DOC_ID);
 /** Configuración privada de la tienda (alertas, adminNumber, márgenes, email). */
 export const privateAppConfigDoc = () => db.collection('privateConfig').doc('app');

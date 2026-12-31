@@ -276,6 +276,81 @@ export function parseAllowedOrigins(): string[] {
 
 export const REGION = 'us-central1';
 
+export const DEFAULT_PASSKEY_RP_ID = 'recargasrefillstore.com';
+export const DEFAULT_PASSKEY_RP_NAME = 'Refill Store';
+
+const DEFAULT_PASSKEY_WEB_ORIGINS = [
+  'https://recargasrefillstore.com',
+  'https://refill-e254f.web.app',
+];
+
+const LOCAL_DEV_PASSKEY_ORIGINS = [
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  'http://localhost:4173',
+  'http://localhost:5080',
+];
+
+/**
+ * Orígenes Android permitidos (`android:apk-key-hash:<base64url(sha256)>`).
+ * Configurables por env `PASSKEY_ANDROID_APK_KEY_HASHES` (separados por coma)
+ * o directamente en `PASSKEY_EXPECTED_ORIGINS`.
+ */
+const DEFAULT_ANDROID_APK_KEY_HASHES: string[] = [];
+
+/** RP ID para WebAuthn/Passkeys (configurable por env para `localhost` en dev). */
+export function passkeyRpId(): string {
+  return fromEnv('PASSKEY_RP_ID', DEFAULT_PASSKEY_RP_ID);
+}
+
+/** Nombre visible del Relying Party en prompts biométricos. */
+export function passkeyRpName(): string {
+  return fromEnv('PASSKEY_RP_NAME', DEFAULT_PASSKEY_RP_NAME);
+}
+
+/** Convierte una entrada de hash APK en origen `android:apk-key-hash:<base64url>`. */
+export function normalizeAndroidOrigin(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('android:apk-key-hash:')) {
+    return trimmed.length > 'android:apk-key-hash:'.length ? trimmed : null;
+  }
+  if (/^[A-Za-z0-9_-]{43,44}$/.test(trimmed)) {
+    return `android:apk-key-hash:${trimmed}`;
+  }
+  return null;
+}
+
+/**
+ * Orígenes esperados para `verifyRegistrationResponse` / `verifyAuthenticationResponse`.
+ * Incluye siempre los orígenes web de producción, los orígenes Android configurados
+ * y `localhost` únicamente cuando se ejecuta en emulador o con `PASSKEY_RP_ID=localhost`.
+ */
+export function passkeyExpectedOrigins(): string[] {
+  const origins = new Set<string>(DEFAULT_PASSKEY_WEB_ORIGINS);
+
+  const extraRaw = process.env.PASSKEY_EXPECTED_ORIGINS ?? '';
+  for (const item of extraRaw.split(',')) {
+    const clean = item.trim();
+    if (clean) origins.add(clean);
+  }
+
+  const apkHashesRaw = process.env.PASSKEY_ANDROID_APK_KEY_HASHES ?? '';
+  for (const item of [...DEFAULT_ANDROID_APK_KEY_HASHES, ...apkHashesRaw.split(',')]) {
+    const androidOrigin = normalizeAndroidOrigin(item);
+    if (androidOrigin) origins.add(androidOrigin);
+  }
+
+  const rpId = passkeyRpId();
+  if (isEmulator() || rpId === 'localhost' || rpId === '127.0.0.1') {
+    for (const devOrigin of LOCAL_DEV_PASSKEY_ORIGINS) {
+      origins.add(devOrigin);
+    }
+  }
+
+  return Array.from(origins);
+}
+
 /** `true` cuando corremos dentro del emulador de Functions. */
 export function isEmulator(): boolean {
   return process.env.FUNCTIONS_EMULATOR === 'true';
