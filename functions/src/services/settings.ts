@@ -14,7 +14,13 @@ import {
   DEFAULT_CENTRAL_ONE_MAINTENANCE_STATE,
   isEffectiveMaintenanceActive,
 } from '../lib/maintenance';
-import { invalidatePublicCatalogCache } from '../lib/publicCatalogCache';
+import {
+  invalidatePublicCatalogCache,
+  msUntilNextDailyRateCutoff,
+  registerCacheInvalidationListener,
+} from '../lib/publicCatalogCache';
+
+export { registerCacheInvalidationListener as registerConfigInvalidationListener };
 
 export { DEFAULT_CENTRAL_ONE_MAINTENANCE_STATE, isEffectiveMaintenanceActive };
 
@@ -135,9 +141,9 @@ export const DEFAULT_CONFIG: AppConfig = {
   updatedBy: null,
 };
 
-const CACHE_TTL_MS = 15_000;
-
 let cached: { value: AppConfig; expiresAt: number } | null = null;
+let configInFlight: Promise<AppConfig> | null = null;
+let configGeneration = 0;
 
 /** Mezcla profunda de los valores guardados sobre los valores por defecto. */
 function mergeConfig(stored: Record<string, unknown> | undefined): AppConfig {
@@ -164,7 +170,9 @@ function mergeConfig(stored: Record<string, unknown> | undefined): AppConfig {
 }
 
 export function invalidateConfigCache(): void {
+  configGeneration += 1;
   cached = null;
+  configInFlight = null;
   invalidatePublicCatalogCache();
 }
 
@@ -240,17 +248,36 @@ export async function getConfig(options: { fresh?: boolean } = {}): Promise<AppC
     return cached.value;
   }
 
-  const [snap, privSnap] = await Promise.all([
-    configDoc().get(),
-    getPrivateAppDoc().get().catch(() => null),
-  ]);
-  const combined = mergeStoredSources(
-    snap.data() as Record<string, unknown> | undefined,
-    privSnap?.exists ? (privSnap.data() as Record<string, unknown>) : undefined
-  );
-  const value = mergeConfig(combined);
-  cached = { value, expiresAt: Date.now() + CACHE_TTL_MS };
-  return value;
+  if (!options.fresh && configInFlight) {
+    return configInFlight;
+  }
+
+  const startGen = configGeneration;
+  let promise: Promise<AppConfig> | null = null;
+  promise = (async () => {
+    try {
+      const [snap, privSnap] = await Promise.all([
+        configDoc().get(),
+        getPrivateAppDoc().get().catch(() => null),
+      ]);
+      const combined = mergeStoredSources(
+        snap.data() as Record<string, unknown> | undefined,
+        privSnap?.exists ? (privSnap.data() as Record<string, unknown>) : undefined
+      );
+      const value = mergeConfig(combined);
+      if (configGeneration === startGen || options.fresh) {
+        cached = { value, expiresAt: Date.now() + msUntilNextDailyRateCutoff() };
+      }
+      return value;
+    } finally {
+      if (configInFlight === promise) configInFlight = null;
+    }
+  })();
+
+  if (!options.fresh) {
+    configInFlight = promise;
+  }
+  return promise;
 }
 
 /** Crea los documentos de configuración si aún no existen (separando campos sensibles). */

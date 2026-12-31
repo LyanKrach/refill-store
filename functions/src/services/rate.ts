@@ -13,8 +13,84 @@ import { fetchJson } from '../lib/fetchJson';
 import { log } from '../lib/logger';
 import { round } from '../lib/money';
 import { getConfig, updateConfig } from './settings';
+import {
+  getCaracasDayKey,
+  msUntilNextDailyRateCutoff,
+  registerCacheInvalidationListener,
+} from '../lib/publicCatalogCache';
 import * as pabilo from './pabilo';
 import * as adminAlerts from './adminAlerts';
+
+export interface CachedExchangeRate {
+  rate: number;
+  source: string;
+  updatedAt: unknown;
+}
+
+let cachedRate: { value: CachedExchangeRate; expiresAt: number } | null = null;
+let rateInFlight: Promise<CachedExchangeRate> | null = null;
+let rateGeneration = 0;
+
+export function invalidateRateCache(): void {
+  rateGeneration += 1;
+  cachedRate = null;
+  rateInFlight = null;
+}
+
+registerCacheInvalidationListener(invalidateRateCache);
+
+/**
+ * Devuelve la tasa vigente desde caché en memoria (TTL alineado al corte diario
+ * `09:00 VET`, con deduplicación `inFlight`). Se invalida al instante cuando
+ * cambia la configuración o el admin edita la tasa manualmente.
+ */
+export async function getExchangeRate(options: { fresh?: boolean } = {}): Promise<CachedExchangeRate> {
+  if (!options.fresh && cachedRate && cachedRate.expiresAt > Date.now()) {
+    return cachedRate.value;
+  }
+  if (!options.fresh && rateInFlight) {
+    return rateInFlight;
+  }
+
+  const startGen = rateGeneration;
+  let promise: Promise<CachedExchangeRate> | null = null;
+  promise = (async () => {
+    try {
+      const config = await getConfig({ fresh: options.fresh });
+      const value: CachedExchangeRate = {
+        rate: config.rate.value,
+        source: config.rate.source,
+        updatedAt: config.rate.updatedAt ?? null,
+      };
+      if (rateGeneration === startGen || options.fresh) {
+        cachedRate = { value, expiresAt: Date.now() + msUntilNextDailyRateCutoff() };
+      }
+      return value;
+    } finally {
+      if (rateInFlight === promise) rateInFlight = null;
+    }
+  })();
+
+  if (!options.fresh) {
+    rateInFlight = promise;
+  }
+  return promise;
+}
+
+function isTimestampTodayCaracas(value: unknown, nowMs = Date.now()): boolean {
+  if (!value) return false;
+  let millis: number | null = null;
+  if (typeof (value as { toMillis?: () => number }).toMillis === 'function') {
+    millis = (value as { toMillis: () => number }).toMillis();
+  } else if (typeof value === 'number' && Number.isFinite(value)) {
+    millis = value;
+  } else if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) millis = parsed;
+  }
+  if (millis === null) return false;
+  return getCaracasDayKey(millis) === getCaracasDayKey(nowMs);
+}
 
 interface RateSourcePayload {
   monitors?: Record<string, { price?: number }>;
@@ -87,7 +163,7 @@ export interface RateUpdateResult {
   reason: string;
 }
 
-/** Fija la tasa manualmente y registra el cambio. */
+/** Fija la tasa manualmente y registra el cambio (omite escritura si no cambió). */
 export async function setManualRate(
   value: number,
   updatedBy: string | null
@@ -95,6 +171,15 @@ export async function setManualRate(
   const config = await getConfig({ fresh: true });
   const previous = config.rate.value;
   const current = round(value, 4);
+
+  if (current === previous && config.rate.source === 'manual') {
+    return {
+      updated: false,
+      previous,
+      current,
+      reason: `La tasa manual ya está fijada en ${current} Bs.`,
+    };
+  }
 
   await updateConfig(
     {
@@ -124,7 +209,10 @@ export async function setManualRate(
  * Refresca la tasa desde la fuente pública si el auto-refresco está activo.
  * Se llama desde la tarea programada y desde el botón del panel.
  */
-export async function refreshAutoRate(force = false): Promise<RateUpdateResult> {
+export async function refreshAutoRate(
+  force = false,
+  options: { skipIfUpdatedToday?: boolean } = {}
+): Promise<RateUpdateResult> {
   const config = await getConfig({ fresh: true });
   const previous = config.rate.value;
 
@@ -134,6 +222,15 @@ export async function refreshAutoRate(force = false): Promise<RateUpdateResult> 
       previous,
       current: previous,
       reason: 'El auto-refresco de tasa está desactivado.',
+    };
+  }
+
+  if (!force && options.skipIfUpdatedToday && isTimestampTodayCaracas(config.rate.updatedAt)) {
+    return {
+      updated: false,
+      previous,
+      current: previous,
+      reason: `La tasa (${previous} Bs) ya fue actualizada hoy; se omite el reintento.`,
     };
   }
 
@@ -154,7 +251,9 @@ export async function refreshAutoRate(force = false): Promise<RateUpdateResult> 
 
   const current = round(reference.value * (1 + config.rate.markupPercent / 100), 4);
 
-  if (!force && current === previous && config.rate.source === 'auto') {
+  // Escritura condicional: si la tasa no cambió, evitar escritura innecesaria en Firestore
+  // y no invalidar cachés ni ETag sin motivo.
+  if (!force && current === previous) {
     return {
       updated: false,
       previous,

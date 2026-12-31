@@ -36,6 +36,7 @@ import { checkCentralOneMaintenance } from './services/centralOneMonitor';
 import { expireStaleOrders, refundStaleReviewOrders } from './services/orders';
 import { cleanupExpiredCarts } from './services/userCarts';
 import { refreshAutoRate, alertStaleRate } from './services/rate';
+import { getCaracasMinuteOfDay } from './lib/publicCatalogCache';
 import { ensureTodayBcvRate } from './services/bcvRates';
 import { resolveProcessingOrders } from './services/dispatch';
 import { runWinbackEmails } from './services/winbackEmail';
@@ -145,10 +146,13 @@ export const resolveDispatches = onSchedule(
   }
 );
 
-/** Refresca la tasa Bs/USD cada hora si el panel lo tiene activado. */
+/**
+ * Refresca la tasa Bs/USD 1 vez al día a las 09:00 `America/Caracas`, con
+ * máximo 1 reintento de respaldo a las 09:25 solo si la tasa aún no cambió hoy.
+ */
 export const refreshRate = onSchedule(
   {
-    schedule: '0 * * * *',
+    schedule: '0,25 9 * * *',
     timeZone: STORE_TIMEZONE,
     timeoutSeconds: 60,
     // Sin declararlos aquí, `PABILO_API_KEY.value()` llega vacío en esta
@@ -157,14 +161,13 @@ export const refreshRate = onSchedule(
     secrets: [PABILO_API_KEY, TELEGRAM_BOT_TOKEN],
   },
   async () => {
-    await ensureTodayBcvRate();
-    const result = await refreshAutoRate();
-    log.info('Refresco de tasa', { ...result });
+    const isBackupRetry = getCaracasMinuteOfDay() % 60 >= 20;
+    const result = await refreshAutoRate(false, { skipIfUpdatedToday: isBackupRetry });
+    if (!isBackupRetry || result.updated) {
+      await ensureTodayBcvRate();
+    }
+    log.info('Refresco de tasa', { isBackupRetry, ...result });
 
-    // Un fallo suelto no merece aviso (la fuente puede tardar un minuto), pero
-    // llevar horas sin poder actualizar sí: es lo que pasó con la fuente
-    // anterior, que murió y nadie se enteró porque sólo quedaba en los
-    // registros mientras el panel mostraba el auto-refresco activo.
     if (!result.updated && result.reason.includes('Ninguna fuente')) {
       await alertStaleRate(result.reason);
     }

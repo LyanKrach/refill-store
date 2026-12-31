@@ -47,6 +47,7 @@ import {
 } from './orders';
 import * as pabilo from './pabilo';
 import { getConfig } from './settings';
+import { registerCacheInvalidationListener } from '../lib/publicCatalogCache';
 import { resolveWebUserForWhatsappOrder } from './whatsappSync';
 import type {
   Game,
@@ -231,6 +232,8 @@ export function invalidateBotCatalogCache(): void {
   catalogGeneration += 1;
   catalogCache = null;
 }
+
+registerCacheInvalidationListener(invalidateBotCatalogCache);
 
 function sha256Hex(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');

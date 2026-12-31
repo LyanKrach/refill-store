@@ -141,9 +141,78 @@ export function isGatewayTimeout(error: unknown): boolean {
   return error instanceof ApiError && GATEWAY_TIMEOUTS.includes(error.status);
 }
 
+export interface EtagGetResult<T> {
+  notModified: boolean;
+  etag: string | null;
+  data: T | null;
+}
+
+/**
+ * GET ligero con soporte de `If-None-Match` → `304 Not Modified`.
+ * Usado por `ConfigProvider` para revalidar al cambiar el ciclo diario sin
+ * descargar ni procesar el JSON cuando no hubo cambios.
+ */
+async function getWithEtag<T>(
+  path: string,
+  options: { etag?: string | null; anonymous?: boolean; signal?: AbortSignal } = {}
+): Promise<EtagGetResult<T>> {
+  const { etag = null, anonymous = false, signal } = options;
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (etag) headers['If-None-Match'] = etag;
+  if (!anonymous) Object.assign(headers, await authHeader(false));
+
+  let response: Response;
+  try {
+    response = await fetch(`${BASE_URL}/api${path}`, {
+      method: 'GET',
+      headers,
+      signal,
+    });
+  } catch (error) {
+    if ((error as Error).name === 'AbortError') throw error;
+    throw new ApiError(
+      'network',
+      'No hay conexión con el servidor. Revisa tu internet e intenta de nuevo.'
+    );
+  }
+
+  const nextEtag = response.headers.get('etag') ?? etag;
+  if (response.status === 304) {
+    return { notModified: true, etag: nextEtag, data: null };
+  }
+
+  const text = await response.text();
+  let payload: { ok?: boolean; data?: T; error?: { code: string; message: string; details?: Record<string, unknown> } } | null =
+    null;
+  if (text) {
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      payload = null;
+    }
+  }
+
+  if (!response.ok || payload?.ok === false) {
+    const error = payload?.error;
+    throw new ApiError(
+      (error?.code as ApiErrorCode) ?? 'internal',
+      error?.message ?? `Error ${response.status}`,
+      response.status,
+      error?.details
+    );
+  }
+
+  return {
+    notModified: false,
+    etag: nextEtag,
+    data: (payload?.data ?? null) as T | null,
+  };
+}
+
 export const api = {
   get: <T>(path: string, options?: Omit<RequestOptions, 'method' | 'body'>) =>
     request<T>(path, { ...options, method: 'GET' }),
+  getWithEtag,
   post: <T>(path: string, body?: unknown, options?: Omit<RequestOptions, 'method' | 'body'>) =>
     request<T>(path, { ...options, method: 'POST', body }),
   patch: <T>(path: string, body?: unknown, options?: Omit<RequestOptions, 'method' | 'body'>) =>

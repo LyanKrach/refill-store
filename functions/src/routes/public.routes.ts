@@ -15,7 +15,11 @@ import * as modalsService from '../services/modals';
 import { getConfig, toPublicConfig } from '../services/settings';
 import { buildSupportUrl } from '../services/whatsapp';
 import { PAGE_LIMIT } from '../lib/pagination';
-import { getCachedPublicCatalog } from '../lib/publicCatalogCache';
+import {
+  computePayloadEtag,
+  getCachedPublicCatalog,
+  matchesIfNoneMatch,
+} from '../lib/publicCatalogCache';
 import { geminiGlobalRateLimit, rateLimit } from '../middleware/rateLimit';
 import * as chatbotService from '../services/chatbot';
 import * as centralOne from '../services/centralOne';
@@ -82,16 +86,25 @@ publicRouter.post(
 /** Configuración visible por cualquiera: tasa, datos bancarios, avisos. */
 publicRouter.get(
   '/config',
-  asyncHandler(async (_req, res) => {
+  asyncHandler(async (req, res) => {
     const config = await getConfig();
-    ok(res, {
+    const payload = {
       ...toPublicConfig(config),
       supportUrl: buildSupportUrl(config.whatsapp.supportNumber),
       telegramSupportUrl: `https://t.me/${(config.telegramSupportBotUsername || 'V2RefillBot').replace(/^@/, '')}`,
       // La escalera se sirve entera para que la tienda la pinte tal cual y no
       // tenga que repetir umbrales que luego se desincronizan.
       tiers: normalizeLadder(config.tiers),
-    });
+    };
+    const etag = computePayloadEtag(payload);
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+    res.removeHeader('Pragma');
+    if (matchesIfNoneMatch(req.header('if-none-match'), etag)) {
+      res.status(304).end();
+      return;
+    }
+    ok(res, payload);
   })
 );
 
@@ -232,7 +245,7 @@ publicRouter.get(
       if (recoveredGameIds.length > 0) {
         scheduleGameSummaryRefresh(recoveredGameIds);
       }
-      ok(res, {
+      const catalogPayload = {
         rate: config.rate.value,
         games: visibleResults.flatMap((result) => result.items.map(catalog.toPublicGame)),
         products: [],
@@ -241,7 +254,16 @@ publicRouter.get(
         )),
         nextCursor: family ? visibleResults[0]?.nextCursor ?? null : null,
         total: family ? visibleResults[0]?.total : undefined,
-      });
+      };
+      const etag = computePayloadEtag(catalogPayload);
+      res.setHeader('ETag', etag);
+      res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+      res.removeHeader('Pragma');
+      if (matchesIfNoneMatch(req.header('if-none-match'), etag)) {
+        res.status(304).end();
+        return;
+      }
+      ok(res, catalogPayload);
       return;
     }
   })

@@ -1,35 +1,34 @@
 /**
  * Configuración pública de la tienda (tasa, datos bancarios, avisos y mantenimiento).
  *
- * Combina `/api/config` con una suscripción en tiempo real a `config/app` en
- * Firestore (`onSnapshot`) para que la activación o desactivación del modo
- * mantenimiento (manual o automática por Central One) se refleje al instante
- * sin depender de recargas ni caché.
+ * Optimizado para cero lecturas directas de Firestore y cero polling constante:
+ * - Cachea la respuesta en `localStorage` por ciclo diario (`09:00 VET`).
+ * - Dentro del mismo ciclo diario sirve la tasa/config desde caché local al
+ *   instante (0 requests HTTP a `/api/config`).
+ * - Al cambiar el ciclo diario valida con `If-None-Match` (`304 Not Modified`).
+ * - Si catálogo o checkout devuelven una tasa distinta, `syncRateFromServerResponse`
+ *   actualiza el caché local y React Query de inmediato.
  */
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { doc, onSnapshot } from 'firebase/firestore';
+import { createContext, useContext, useMemo, type ReactNode } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
-import { db } from '@/lib/firebase';
 import { QUERY_KEYS } from '@/lib/constants';
+import {
+  getDailyCycleKey,
+  isCacheFreshForCycle,
+  readDailyConfigCache,
+  writeDailyConfigCache,
+} from '@/lib/dailyRateCache';
 import {
   computeEffectiveMaintenance,
   type ActiveMaintenanceSource,
 } from '@/lib/maintenance';
-import type { CentralOneMaintenanceState, MaintenanceSource, PublicConfig } from '@/types/models';
-
-interface LiveMaintenanceSlice {
-  maintenanceMode: boolean;
-  maintenanceSource: MaintenanceSource;
-  autoSyncCentralOneMaintenance: boolean;
-  maintenanceMessage: string;
-  centralOneMaintenance?: CentralOneMaintenanceState;
-}
+import type { PublicConfig } from '@/types/models';
 
 interface ConfigContextValue {
   config: PublicConfig | null;
   loading: boolean;
-  /** `true` cuando ya tenemos respuesta inicial de Firestore o `/api/config`. */
+  /** `true` cuando ya tenemos respuesta inicial de caché diaria o `/api/config`. */
   maintenanceReady: boolean;
   effectiveMaintenanceMode: boolean;
   maintenanceSource: ActiveMaintenanceSource;
@@ -41,152 +40,59 @@ interface ConfigContextValue {
 
 const ConfigContext = createContext<ConfigContextValue | undefined>(undefined);
 
-function extractLiveSlice(data: Record<string, unknown> | undefined): LiveMaintenanceSlice | null {
-  if (!data) return null;
-  const features = (data.features as Record<string, unknown> | undefined) ?? {};
-  const co = data.centralOneMaintenance as CentralOneMaintenanceState | undefined;
-  const maintenanceSource: MaintenanceSource =
-    features.maintenanceSource === 'central_one_auto' ||
-    features.maintenanceSource === 'central_one_sync' ||
-    features.maintenanceSource === 'manual'
-      ? features.maintenanceSource
-      : 'manual';
-
-  return {
-    maintenanceMode: Boolean(features.maintenanceMode),
-    maintenanceSource,
-    autoSyncCentralOneMaintenance:
-      typeof features.autoSyncCentralOneMaintenance === 'boolean'
-        ? features.autoSyncCentralOneMaintenance
-        : true,
-    maintenanceMessage:
-      typeof features.maintenanceMessage === 'string'
-        ? features.maintenanceMessage
-        : 'Estamos haciendo mantenimiento. Volvemos en unos minutos.',
-    centralOneMaintenance: co
-      ? {
-          active: Boolean(co.active),
-          lastCheckedAt: co.lastCheckedAt ?? null,
-          changedAt: co.changedAt ?? null,
-          reason: co.reason || 'operational',
-          httpStatus: co.httpStatus ?? null,
-          consecutiveDown: co.consecutiveDown,
-          consecutiveUp: co.consecutiveUp,
-        }
-      : undefined,
-  };
-}
-
 export function ConfigProvider({ children }: { children: ReactNode }) {
-  const queryClient = useQueryClient();
-  const [liveSlice, setLiveSlice] = useState<LiveMaintenanceSlice | null>(null);
-  const [snapshotSettled, setSnapshotSettled] = useState(false);
+  const initialCached = useMemo(() => readDailyConfigCache(), []);
+  const freshForCycle = isCacheFreshForCycle(initialCached);
 
   const query = useQuery({
     queryKey: QUERY_KEYS.config,
-    queryFn: () => api.get<PublicConfig>('/config', { anonymous: true }),
-    staleTime: 30_000,
-    refetchInterval: 45_000,
-    refetchOnWindowFocus: true,
+    initialData: freshForCycle && initialCached ? initialCached.config : undefined,
+    initialDataUpdatedAt: freshForCycle ? Date.now() : undefined,
+    staleTime: freshForCycle ? Infinity : 0,
+    refetchInterval: false,
+    refetchOnWindowFocus: false,
+    queryFn: async () => {
+      const currentCycleKey = getDailyCycleKey();
+      const stored = readDailyConfigCache();
+      const res = await api.getWithEtag<PublicConfig>('/config', {
+        etag: stored?.etag ?? null,
+        anonymous: true,
+      });
+
+      if (res.notModified && stored?.config) {
+        writeDailyConfigCache({
+          ...stored,
+          etag: res.etag ?? stored.etag,
+          syncedCycleKey: currentCycleKey,
+          updatedAt: new Date().toISOString(),
+        });
+        return stored.config;
+      }
+
+      if (!res.data) {
+        if (stored?.config) return stored.config;
+        throw new Error('No se pudo cargar la configuración de la tienda.');
+      }
+
+      writeDailyConfigCache({
+        rateBs: res.data.rate,
+        updatedAt: new Date().toISOString(),
+        etag: res.etag,
+        syncedCycleKey: currentCycleKey,
+        config: res.data,
+      });
+      return res.data;
+    },
   });
 
-  useEffect(() => {
-    const unsub = onSnapshot(
-      doc(db, 'config', 'app'),
-      (snapshot) => {
-        if (snapshot.exists()) {
-          const nextSlice = extractLiveSlice(snapshot.data() as Record<string, unknown>);
-          if (nextSlice) {
-            setLiveSlice(nextSlice);
-            const info = computeEffectiveMaintenance({
-              features: {
-                maintenanceMode: nextSlice.maintenanceMode,
-                maintenanceSource: nextSlice.maintenanceSource,
-                autoSyncCentralOneMaintenance: nextSlice.autoSyncCentralOneMaintenance,
-                maintenanceMessage: nextSlice.maintenanceMessage,
-                couponsEnabled: true,
-                referralsEnabled: true,
-                creatorsEnabled: true,
-              },
-              centralOneMaintenance: nextSlice.centralOneMaintenance,
-            });
-            queryClient.setQueryData(QUERY_KEYS.config, (old: PublicConfig | undefined) => {
-              if (!old) return old;
-              return {
-                ...old,
-                features: {
-                  ...old.features,
-                  maintenanceMode: nextSlice.maintenanceMode,
-                  maintenanceSource: nextSlice.maintenanceSource,
-                  autoSyncCentralOneMaintenance: nextSlice.autoSyncCentralOneMaintenance,
-                  effectiveMaintenanceMode: info.effective,
-                  maintenanceMessage: nextSlice.maintenanceMessage,
-                },
-                centralOneMaintenance: nextSlice.centralOneMaintenance ?? old.centralOneMaintenance,
-              };
-            });
-          }
-        }
-        setSnapshotSettled(true);
-      },
-      () => {
-        // Si Firestore directo falla (p. ej. red restringida), usamos `/api/config`.
-        setSnapshotSettled(true);
-      }
-    );
-    return () => unsub();
-  }, [queryClient]);
-
-  const mergedConfig = useMemo<PublicConfig | null>(() => {
-    const base = query.data ?? null;
-    if (!base) return null;
-    if (!liveSlice) return base;
-
-    const info = computeEffectiveMaintenance({
-      features: {
-        ...base.features,
-        maintenanceMode: liveSlice.maintenanceMode,
-        maintenanceSource: liveSlice.maintenanceSource,
-        autoSyncCentralOneMaintenance: liveSlice.autoSyncCentralOneMaintenance,
-        maintenanceMessage: liveSlice.maintenanceMessage,
-      },
-      centralOneMaintenance: liveSlice.centralOneMaintenance ?? base.centralOneMaintenance,
-    });
-
-    return {
-      ...base,
-      features: {
-        ...base.features,
-        maintenanceMode: liveSlice.maintenanceMode,
-        maintenanceSource: liveSlice.maintenanceSource,
-        autoSyncCentralOneMaintenance: liveSlice.autoSyncCentralOneMaintenance,
-        effectiveMaintenanceMode: info.effective,
-        maintenanceMessage: liveSlice.maintenanceMessage,
-      },
-      centralOneMaintenance: liveSlice.centralOneMaintenance ?? base.centralOneMaintenance,
-    };
-  }, [query.data, liveSlice]);
-
-  const maintenanceInfo = useMemo(() => {
-    if (liveSlice) {
-      return computeEffectiveMaintenance({
-        features: {
-          maintenanceMode: liveSlice.maintenanceMode,
-          maintenanceSource: liveSlice.maintenanceSource,
-          autoSyncCentralOneMaintenance: liveSlice.autoSyncCentralOneMaintenance,
-          maintenanceMessage: liveSlice.maintenanceMessage,
-          couponsEnabled: true,
-          referralsEnabled: true,
-          creatorsEnabled: true,
-        },
-        centralOneMaintenance: liveSlice.centralOneMaintenance ?? mergedConfig?.centralOneMaintenance,
-      });
-    }
-    return computeEffectiveMaintenance(mergedConfig);
-  }, [liveSlice, mergedConfig]);
+  const mergedConfig = query.data ?? null;
+  const maintenanceInfo = useMemo(
+    () => computeEffectiveMaintenance(mergedConfig),
+    [mergedConfig]
+  );
 
   const rate = mergedConfig?.rate ?? 0;
-  const maintenanceReady = snapshotSettled || !query.isLoading;
+  const maintenanceReady = !query.isLoading || Boolean(mergedConfig);
 
   const value: ConfigContextValue = {
     config: mergedConfig,

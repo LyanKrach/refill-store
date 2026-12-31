@@ -5,6 +5,7 @@ import { doc, onSnapshot } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { api } from '@/lib/api';
 import { QUERY_KEYS, LIVE_ORDER_STATUSES } from '@/lib/constants';
+import { syncRateFromServerResponse } from '@/lib/dailyRateCache';
 import { useAuth } from '@/providers/AuthProvider';
 import type {
   CreateOrderResponse,
@@ -137,7 +138,8 @@ export function useCreateOrder() {
       useWallet?: boolean;
       walletAmountUsd?: number;
     }) => api.post<CreateOrderResponse>('/orders', input),
-    onSuccess: () => {
+    onSuccess: (data) => {
+      syncRateFromServerResponse(data?.order?.pricing?.rate, queryClient);
       void queryClient.invalidateQueries({ queryKey: ['orders'] });
       void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.me });
     },
@@ -173,7 +175,8 @@ export function useCreateCartOrder() {
       walletAmountUsd?: number;
       customerNote?: string | null;
     }) => api.post<CreateOrderResponse>('/orders', input),
-    onSuccess: () => {
+    onSuccess: (data) => {
+      syncRateFromServerResponse(data?.order?.pricing?.rate, queryClient);
       void queryClient.invalidateQueries({ queryKey: ['orders'] });
       void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.me });
     },
@@ -181,6 +184,7 @@ export function useCreateCartOrder() {
 }
 
 export function useCartPricePreview() {
+  const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input: {
       items: Array<{
@@ -194,6 +198,9 @@ export function useCartPricePreview() {
       useWallet?: boolean;
       walletAmountUsd?: number;
     }) => api.post<PricePreview>('/orders/preview', { ...input, clientPlatform: 'web' }),
+    onSuccess: (data) => {
+      syncRateFromServerResponse(data?.rate, queryClient);
+    },
   });
 }
 
@@ -225,6 +232,7 @@ export function useCancelOrder() {
 
 /** Previsualiza el total con cupón y descuento por nivel antes de crear la orden. */
 export function usePricePreview() {
+  const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input: {
       productId: string;
@@ -239,6 +247,9 @@ export function usePricePreview() {
       /** Permite validar ya el límite del cupón por ID de jugador. */
       playerId?: string | null;
     }) => api.post<PricePreview>('/orders/preview', input),
+    onSuccess: (data) => {
+      syncRateFromServerResponse(data?.rate, queryClient);
+    },
   });
 }
 

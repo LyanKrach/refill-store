@@ -2,6 +2,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { QUERY_KEYS } from '@/lib/constants';
+import { clearDailyConfigCache } from '@/lib/dailyRateCache';
 import type {
   AccountInventoryItem,
   AccountInventoryStatus,
@@ -711,6 +712,7 @@ function useConfigInvalidator() {
   const queryClient = useQueryClient();
 
   return () => {
+    clearDailyConfigCache();
     void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.adminConfig });
     // La tienda pública lee su propia copia de la configuración.
     void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.config });
@@ -772,6 +774,7 @@ export function useUpdateChatbotConfig() {
     mutationFn: (config: AdminDualBotConfig) =>
       api.patch<{ config: AdminDualBotConfig }>('/admin/chatbot/config', config),
     onSuccess: async () => {
+      clearDailyConfigCache();
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['admin', 'chatbot-config'] }),
         queryClient.invalidateQueries({ queryKey: QUERY_KEYS.config }),

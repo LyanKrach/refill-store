@@ -1,28 +1,28 @@
 /** Consultas del catálogo público. */
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { QUERY_KEYS } from '@/lib/constants';
+import { syncRateFromServerResponse } from '@/lib/dailyRateCache';
 import type { CatalogResponse, GameCatalogResponse, ProductResponse, PublicProduct } from '@/types/models';
 
 /**
- * El catálogo se revalida al volver a la pestaña.
- *
- * El cliente por defecto trae `refetchOnWindowFocus: false`, que está bien para
- * datos de cuenta pero no para el catálogo: al cambiar un precio o marcar un
- * paquete como destacado desde el panel y volver a la tienda, la pestaña
- * seguía mostrando la versión vieja durante todo el `staleTime`. Parecía que
- * el cambio no se había guardado.
+ * Sin polling constante: el backend cachea catálogo y tasa por ciclo diario
+ * (invalidando de inmediato ante ediciones del Admin) y usa ETag/304.
  */
 const CATALOG_OPTIONS = {
-  staleTime: 10_000,
-  refetchOnWindowFocus: true,
-  refetchInterval: 30_000,
+  staleTime: 10 * 60_000,
+  refetchOnWindowFocus: false,
 } as const;
 
 export function useCatalog() {
+  const queryClient = useQueryClient();
   return useQuery({
     queryKey: QUERY_KEYS.catalog,
-    queryFn: () => api.get<CatalogResponse>('/catalog', { anonymous: true }),
+    queryFn: async () => {
+      const data = await api.get<CatalogResponse>('/catalog', { anonymous: true });
+      syncRateFromServerResponse(data.rate, queryClient);
+      return data;
+    },
     ...CATALOG_OPTIONS,
   });
 }
@@ -34,16 +34,19 @@ export function useFamilyCatalog(
   enabled = true,
   search = ''
 ) {
+  const queryClient = useQueryClient();
   const query = useInfiniteQuery({
     queryKey: ['catalog', 'family', family ?? '', pageSize, search],
     initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam }) => {
+    queryFn: async ({ pageParam }) => {
       const params = new URLSearchParams({ family: family ?? '', limit: String(pageSize) });
       if (search.length >= 2) params.set('search', search);
       if (pageParam) params.set('cursor', pageParam);
-      return api.get<CatalogResponse>(`/catalog?${params.toString()}`, {
+      const data = await api.get<CatalogResponse>(`/catalog?${params.toString()}`, {
         anonymous: true,
       });
+      syncRateFromServerResponse(data.rate, queryClient);
+      return data;
     },
     getNextPageParam: (last) => last.nextCursor ?? undefined,
     enabled: Boolean(family && enabled),
@@ -63,13 +66,16 @@ export function useFamilyCatalog(
 }
 
 export function useGameCatalog(slug: string | undefined) {
+  const queryClient = useQueryClient();
   return useQuery({
     queryKey: QUERY_KEYS.game(slug ?? ''),
-    queryFn: () => api.get<GameCatalogResponse>(`/games/${slug}`, { anonymous: true }),
+    queryFn: async () => {
+      const data = await api.get<GameCatalogResponse>(`/games/${slug}`, { anonymous: true });
+      syncRateFromServerResponse(data.rate, queryClient);
+      return data;
+    },
     enabled: Boolean(slug),
     ...CATALOG_OPTIONS,
-    // Acompaña el TTL de 30 s del stock en vivo de Central One en el backend.
-    refetchInterval: 30_000,
   });
 }
 
@@ -79,9 +85,14 @@ export function useGameCatalog(slug: string | undefined) {
  * resolver el producto sin haber pasado por la página del juego.
  */
 export function useProduct(productId: string | undefined) {
+  const queryClient = useQueryClient();
   const query = useQuery({
     queryKey: ['product', productId ?? ''],
-    queryFn: () => api.get<ProductResponse>(`/products/${encodeURIComponent(productId ?? '')}`, { anonymous: true }),
+    queryFn: async () => {
+      const data = await api.get<ProductResponse>(`/products/${encodeURIComponent(productId ?? '')}`, { anonymous: true });
+      syncRateFromServerResponse(data.rate, queryClient);
+      return data;
+    },
     enabled: Boolean(productId),
     ...CATALOG_OPTIONS,
   });
