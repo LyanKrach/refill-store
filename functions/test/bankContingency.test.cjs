@@ -63,12 +63,14 @@ function deepMerge(target, source) {
       !Array.isArray(value) &&
       !(value instanceof Timestamp) &&
       typeof value.toMillis !== 'function' &&
-      out[key] &&
-      typeof out[key] === 'object' &&
-      !Array.isArray(out[key]) &&
-      !(out[key] instanceof Timestamp)
+      !isDeleteTransform(value) &&
+      !isIncrementTransform(value) &&
+      (!out[key] ||
+        (typeof out[key] === 'object' &&
+          !Array.isArray(out[key]) &&
+          !(out[key] instanceof Timestamp)))
     ) {
-      out[key] = deepMerge(out[key], value);
+      out[key] = deepMerge(out[key] || {}, value);
     } else {
       out[key] = clone(value);
     }
@@ -823,4 +825,429 @@ test('Concurrencia: burnPaymentReference y manualCreateOrder en paralelo con mis
   assert.equal(fulfilled.length, 1);
   assert.equal(rejected.length, 1);
   assert.equal(rejected[0].reason.status, 409);
+});
+
+const bankLedgerService = require('../lib/services/bankLedger.js');
+const statsService = require('../lib/services/stats.js');
+
+test('manualCreateOrder modo custom (TikTok 1400 Monedas) registra orden, Caja Bs, paymentRefs, events y stats/daily sin tocar stock ni despachar', async () => {
+  seedBaseFixtures();
+  const sideCalls = { emails: 0, notifies: 0, pushes: 0 };
+  const { deps, calls } = makeDeps({
+    listGamesFn: async () => [{ id: 'freefire-id', name: 'Free Fire', active: true }],
+    trackEventFn: statsService.trackEvent,
+    sendOrderEmailFn: async () => { sideCalls.emails += 1; },
+    notifyFn: async () => { sideCalls.notifies += 1; },
+    sendOrderPushFn: async () => { sideCalls.pushes += 1; },
+  });
+
+  const result = await bankContingency.manualCreateOrder(
+    ADMIN_ACTOR,
+    {
+      itemMode: 'custom',
+      customGameName: 'TikTok',
+      customProductName: '1400 Monedas',
+      targetPayload: '@creadortiktok',
+      customerName: 'María López',
+      customerPhone: '04141112233',
+      saleAmountBs: 2000,
+      priceUsd: 20,
+      costUsd: 14,
+      source: 'whatsapp',
+      ledgerMode: 'create_new',
+      reference: '009911223344',
+      initialStatus: 'completed',
+      note: 'Entregado directo por WhatsApp',
+    },
+    deps
+  );
+
+  assert.equal(result.itemMode, 'custom');
+  assert.equal(result.source, 'whatsapp');
+  assert.equal(result.order.gameId, 'manual-tiktok');
+  assert.equal(result.order.productId, 'custom-1400-monedas');
+  assert.equal(result.order.isManualOffCatalog, true);
+  assert.equal(result.order.fulfillment, 'manual');
+  assert.equal(result.order.provider, 'manual');
+  assert.equal(result.order.canal, 'WHATSAPP');
+  assert.equal(result.order.customerSource, 'whatsapp_guest');
+  assert.equal(result.order.playerId, '@creadortiktok');
+  assert.equal(result.order.status, 'completed');
+  assert.equal(result.order.metricsAccounted, true);
+  assert.equal(result.order.pricing.totalUsd, 20);
+  assert.equal(result.order.pricing.costUsd, 14);
+  assert.equal(result.order.pricing.profitUsd, 6);
+  assert.equal(result.matchedCatalogGame, false);
+
+  assert.equal(calls.inflows.length, 1);
+  assert.equal(calls.inflows[0].amountBs, 2000);
+  assert.equal(calls.inflows[0].source, 'whatsapp');
+  assert.ok(store.get('paymentRefs/9911223344'));
+  assert.ok(store.get('paymentRefs/bank_ref_9911223344'));
+  assert.equal(calls.events.length, 1);
+  assert.equal(calls.events[0].type, 'order_created');
+  assert.equal(calls.events[0].data.itemMode, 'custom');
+  assert.equal(calls.stock.length, 0, 'Modo custom no debe descontar stock de catálogo');
+  assert.equal(calls.sales.length, 0, 'No debe incrementar ventas de un juego inexistente');
+  assert.equal(calls.dispatched.length, 0);
+  assert.equal(calls.preparedManual.length, 0);
+  assert.equal(sideCalls.emails, 0);
+  assert.equal(sideCalls.notifies, 0);
+  assert.equal(sideCalls.pushes, 0);
+
+  const todayDoc = store.get(`stats/daily/days/${statsService.dayKey()}`);
+  assert.ok(todayDoc, 'Debe actualizar stats/daily');
+  assert.equal(todayDoc.orders, 1);
+  assert.equal(todayDoc.completedOrders, 1);
+  assert.equal(todayDoc.revenueBs, 2000);
+  assert.equal(todayDoc.revenueUsd, 20);
+  assert.equal(todayDoc.costUsd, 14);
+  assert.equal(todayDoc.profitUsd, 6);
+  assert.equal(todayDoc.byGame['manual-tiktok'].revenueUsd, 20);
+  assert.equal(todayDoc.byProduct['custom-1400-monedas'].profitUsd, 6);
+});
+
+test('manualCreateOrder modo custom reutiliza gameId de catálogo si coincide e initialStatus awaiting_manual no suma venta ni despacha', async () => {
+  seedBaseFixtures();
+  store.set('games/tiktok', { id: 'tiktok', name: 'TikTok', active: true });
+  const sideCalls = { emails: 0, notifies: 0, pushes: 0 };
+  const { deps, calls } = makeDeps({
+    listGamesFn: async () => [{ id: 'tiktok', name: 'TikTok', active: true }],
+    sendOrderEmailFn: async () => { sideCalls.emails += 1; },
+    notifyFn: async () => { sideCalls.notifies += 1; },
+    sendOrderPushFn: async () => { sideCalls.pushes += 1; },
+  });
+
+  const res = await bankContingency.manualCreateOrder(
+    ADMIN_ACTOR,
+    {
+      itemMode: 'custom',
+      customGameName: 'TikTok',
+      customProductName: '700 Monedas',
+      saleAmountBs: 1000,
+      costUsd: 6.5,
+      reference: '001122334455',
+      initialStatus: 'awaiting_manual',
+      source: 'whatsapp',
+    },
+    deps
+  );
+
+  assert.equal(res.order.gameId, 'tiktok');
+  assert.equal(res.matchedCatalogGame, true);
+  assert.equal(res.order.status, 'awaiting_manual');
+  assert.equal(res.order.estado, 'REVISION_MANUAL');
+  assert.equal(res.order.metricsAccounted, false);
+  assert.equal(res.order.fulfillment, 'manual');
+  assert.equal(res.priceUsd, 10, 'Sin priceUsd calcula con tasa de referencia (1000 / 100)');
+  assert.equal(res.profitUsd, 3.5);
+  assert.equal(res.dispatched, false);
+  assert.equal(calls.dispatched.length, 0);
+  assert.equal(calls.preparedManual.length, 0);
+  assert.equal(sideCalls.emails + sideCalls.notifies + sideCalls.pushes, 0);
+  assert.deepEqual(
+    calls.stats.map((e) => e.type),
+    ['order_created'],
+    'En awaiting_manual solo se registra order_created para evitar doble conteo al completar'
+  );
+});
+
+test('manualCreateOrder link_existing actualiza bankLedger cmp_* en sitio, preserva candados pabilo_id_* y rechaza 409 si ya pertenece a orden real', async () => {
+  seedBaseFixtures();
+  const oldTs = Timestamp.fromMillis(Date.now() - 3600_000);
+  store.set('bankLedger/inflow_cmp_1', {
+    type: 'inflow',
+    accountKey: '0102-V32463319-04222003851',
+    bankCode: '0102',
+    bankName: 'Banco de Venezuela',
+    cedula: 'V32463319',
+    phone: '04222003851',
+    amountBs: 1500,
+    source: 'whatsapp',
+    orderId: 'cmp_abc123',
+    orderCode: null,
+    reference: '55667788',
+    note: 'Abono previo Pabilo',
+    createdAt: oldTs,
+    createdBy: 'bot',
+  });
+  store.set('bankLedger/inflow_real_1', {
+    type: 'inflow',
+    accountKey: '0102-V32463319-04222003851',
+    bankCode: '0102',
+    bankName: 'Banco de Venezuela',
+    cedula: 'V32463319',
+    phone: '04222003851',
+    amountBs: 900,
+    source: 'web',
+    orderId: 'ord_real_1',
+    orderCode: 'RF-REAL01',
+    reference: '66778899',
+    note: 'Orden real ya vinculada',
+    createdAt: oldTs,
+    createdBy: 'system',
+  });
+  store.set('bankLedger/withdrawal_1', {
+    type: 'withdrawal',
+    accountKey: '0102-V32463319-04222003851',
+    bankCode: '0102',
+    bankName: 'Banco de Venezuela',
+    cedula: 'V32463319',
+    phone: '04222003851',
+    amountBs: 500,
+    source: 'withdrawal',
+    orderId: null,
+    orderCode: null,
+    reference: null,
+    note: 'Retiro',
+    createdAt: oldTs,
+    createdBy: 'admin',
+  });
+  // Candados previos apuntando a cmp_abc123
+  store.set('paymentRefs/pabilo_id_7788', {
+    orderId: 'cmp_abc123',
+    source: 'pabilo_bot',
+    pabiloMovementId: 7788,
+    createdAt: oldTs,
+  });
+  store.set('paymentRefs/bank_ref_55667788', {
+    orderId: 'cmp_abc123',
+    source: 'pabilo_canonical',
+    reference: '55667788',
+    createdAt: oldTs,
+  });
+  store.set('paymentRefs/55667788', {
+    orderId: 'cmp_abc123',
+    source: 'pabilo_bot',
+    reference: '55667788',
+    createdAt: oldTs,
+  });
+
+  // Lookup solo devuelve inflow_cmp_1
+  const linkable = await bankLedgerService.listLinkableInflows({}, mockDb);
+  assert.equal(linkable.items.length, 1);
+  assert.equal(linkable.items[0].id, 'inflow_cmp_1');
+
+  const { deps, calls } = makeDeps({
+    listGamesFn: async () => [],
+  });
+  const res = await bankContingency.manualCreateOrder(
+    ADMIN_ACTOR,
+    {
+      itemMode: 'custom',
+      customGameName: 'TikTok',
+      customProductName: '1000 Monedas',
+      saleAmountBs: 1500,
+      costUsd: 10,
+      source: 'whatsapp',
+      ledgerMode: 'link_existing',
+      existingLedgerId: 'inflow_cmp_1',
+      reference: '0055667788',
+      initialStatus: 'completed',
+    },
+    deps
+  );
+
+  assert.equal(calls.inflows.length, 0, 'link_existing NO debe crear segundo inflow');
+  assert.equal(res.bankLedgerLinked, true);
+  assert.equal(res.linkedLedgerId, 'inflow_cmp_1');
+  const ledgerDocs = [...store.keys()].filter((k) => k.startsWith('bankLedger/inflow_cmp_'));
+  assert.equal(ledgerDocs.length, 1);
+  const updatedLedger = store.get('bankLedger/inflow_cmp_1');
+  assert.equal(updatedLedger.orderId, res.order.id);
+  assert.equal(updatedLedger.orderCode, res.order.code);
+  assert.equal(updatedLedger.previousOrderId, 'cmp_abc123');
+  assert.equal(updatedLedger.amountBs, 1500, 'No debe alterar el monto original');
+  assert.ok(updatedLedger.updatedAt);
+
+  // Candados previos preservados y actualizados hacia la nueva orden
+  const pabiloLock = store.get('paymentRefs/pabilo_id_7788');
+  assert.equal(pabiloLock.orderId, res.order.id);
+  assert.equal(pabiloLock.orderCode, res.order.code);
+  assert.equal(pabiloLock.previousOrderId, 'cmp_abc123');
+  assert.equal(pabiloLock.pabiloMovementId, 7788, 'Debe preservar campos originales');
+  assert.equal(store.get('paymentRefs/bank_ref_55667788').orderId, res.order.id);
+  assert.equal(store.get('paymentRefs/55667788').orderId, res.order.id);
+
+  // Rechaza 409 si se intenta vincular un movimiento ya asociado a orden real
+  await assert.rejects(
+    () =>
+      bankContingency.manualCreateOrder(
+        ADMIN_ACTOR,
+        {
+          itemMode: 'custom',
+          customGameName: 'TikTok',
+          customProductName: '500 Monedas',
+          saleAmountBs: 900,
+          costUsd: 6,
+          ledgerMode: 'link_existing',
+          existingLedgerId: 'inflow_real_1',
+          reference: '66778899',
+          initialStatus: 'completed',
+        },
+        deps
+      ),
+    (err) => err.status === 409
+  );
+});
+
+test('manualCreateOrder alternateReferences crea todos los candados atómicamente y rechaza 409 si alguna choca', async () => {
+  seedBaseFixtures();
+  store.set('paymentRefs/bank_ref_77778888', {
+    orderId: 'ord_existing',
+    orderCode: 'RF-EXIST1',
+    reference: '77778888',
+  });
+
+  const { deps } = makeDeps({ listGamesFn: async () => [] });
+
+  // Si una referencia alterna choca, aborta atómicamente sin crear orden ni locks
+  const orderCountBefore = [...store.keys()].filter((k) => k.startsWith('orders/')).length;
+  await assert.rejects(
+    () =>
+      bankContingency.manualCreateOrder(
+        ADMIN_ACTOR,
+        {
+          itemMode: 'custom',
+          customGameName: 'TikTok',
+          customProductName: '1400 Monedas',
+          saleAmountBs: 1400,
+          costUsd: 9,
+          reference: '0123456789012',
+          alternateReferences: ['123456789012', '77778888'],
+          initialStatus: 'completed',
+        },
+        deps
+      ),
+    (err) => err.status === 409
+  );
+  assert.equal([...store.keys()].filter((k) => k.startsWith('orders/')).length, orderCountBefore);
+  assert.equal(store.get('paymentRefs/123456789012'), undefined);
+  assert.equal(store.get('paymentRefs/bank_ref_123456789012'), undefined);
+
+  // Sin conflicto: crea locks principal + alternas (13, 12 y 8 dígitos)
+  const created = await bankContingency.manualCreateOrder(
+    ADMIN_ACTOR,
+    {
+      itemMode: 'custom',
+      customGameName: 'TikTok',
+      customProductName: '1400 Monedas',
+      saleAmountBs: 1400,
+      costUsd: 9,
+      reference: '0123456789012',
+      alternateReferences: ['001234567890', '98765432'],
+      initialStatus: 'completed',
+    },
+    deps
+  );
+
+  assert.deepEqual(created.alternateReferences, ['1234567890', '98765432']);
+  for (const r of ['123456789012', '1234567890', '98765432']) {
+    assert.equal(store.get(`paymentRefs/${r}`).orderId, created.order.id);
+    assert.equal(store.get(`paymentRefs/bank_ref_${r}`).orderId, created.order.id);
+  }
+  assert.equal(store.get('paymentRefs/98765432').isAlternate, true);
+  assert.deepEqual(created.order.payment.alternateReferences, ['1234567890', '98765432']);
+});
+
+test('manualCreateOrder sobrante (paidBs > saleAmountBs) persiste overpaymentBs/pendingRefundBs, registra paidBs en Caja Bs y NO infla stats/daily', async () => {
+  seedBaseFixtures();
+  const { deps, calls } = makeDeps({
+    listGamesFn: async () => [],
+    trackEventFn: statsService.trackEvent,
+  });
+
+  const created = await bankContingency.manualCreateOrder(
+    ADMIN_ACTOR,
+    {
+      itemMode: 'custom',
+      customGameName: 'TikTok',
+      customProductName: '1400 Monedas',
+      saleAmountBs: 2000,
+      paidBs: 2350.5,
+      priceUsd: 20,
+      costUsd: 14,
+      markOverpaymentAsPendingRefund: true,
+      source: 'whatsapp',
+      ledgerMode: 'create_new',
+      reference: '004433221100',
+      initialStatus: 'completed',
+    },
+    deps
+  );
+
+  assert.equal(created.saleAmountBs, 2000);
+  assert.equal(created.paidBs, 2350.5);
+  assert.equal(created.overpaymentBs, 350.5);
+  assert.equal(created.pendingRefundBs, 350.5);
+  assert.equal(created.order.sobranteBs, 350.5);
+  assert.equal(created.order.pricing.overpaymentBs, 350.5);
+  assert.equal(created.order.payment.overpaymentBs, 350.5);
+  assert.equal(created.order.payment.pendingRefundBs, 350.5);
+  assert.equal(created.order.pricing.totalBs, 2000);
+  assert.equal(created.order.payment.paidBs, 2350.5);
+
+  // Caja Bs recibe lo que realmente entró al banco (paidBs)
+  assert.equal(calls.inflows.length, 1);
+  assert.equal(calls.inflows[0].amountBs, 2350.5);
+
+  // stats/daily suma SOLO la venta (saleAmountBs / priceUsd / profitUsd) sin inflar con el sobrante
+  const todayDoc = store.get(`stats/daily/days/${statsService.dayKey()}`);
+  assert.equal(todayDoc.revenueBs, 2000);
+  assert.equal(todayDoc.revenueUsd, 20);
+  assert.equal(todayDoc.costUsd, 14);
+  assert.equal(todayDoc.profitUsd, 6);
+});
+
+test('manualCreateOrder ledgerMode none omite Caja Bs y guarda trazabilidad en payment.method y adminNote', async () => {
+  seedBaseFixtures();
+  const { deps, calls } = makeDeps({ listGamesFn: async () => [] });
+
+  const binanceRes = await bankContingency.manualCreateOrder(
+    ADMIN_ACTOR,
+    {
+      itemMode: 'custom',
+      customGameName: 'TikTok',
+      customProductName: '2000 Monedas',
+      saleAmountBs: 2500,
+      priceUsd: 25,
+      costUsd: 18,
+      ledgerMode: 'none',
+      paymentMethod: 'binance_pay',
+      paymentLabel: 'Binance Pay',
+      reference: 'BN-ORD-998877',
+      initialStatus: 'completed',
+      note: 'Pagado por USDT',
+    },
+    deps
+  );
+
+  assert.equal(calls.inflows.length, 0);
+  assert.equal(binanceRes.ledgerMode, 'none');
+  assert.equal(binanceRes.bankLedgerRecorded, false);
+  assert.equal(binanceRes.order.payment.method, 'binance_pay');
+  assert.equal(binanceRes.order.payment.providerResponse.paymentLabel, 'Binance Pay');
+  assert.match(binanceRes.order.adminNote, /Binance Pay/);
+  assert.ok(store.get('paymentRefs/BNORD998877'));
+
+  const walletRes = await bankContingency.manualCreateOrder(
+    ADMIN_ACTOR,
+    {
+      itemMode: 'custom',
+      customGameName: 'TikTok',
+      customProductName: '300 Monedas',
+      saleAmountBs: 400,
+      priceUsd: 4,
+      costUsd: 2.5,
+      ledgerMode: 'none',
+      paymentMethod: 'wallet',
+      paymentLabel: 'Saldo a favor',
+      reference: null,
+      initialStatus: 'completed',
+    },
+    deps
+  );
+  assert.equal(calls.inflows.length, 0);
+  assert.equal(walletRes.order.payment.method, 'wallet');
+  assert.equal(walletRes.order.payment.reference, null);
 });

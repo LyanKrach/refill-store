@@ -340,6 +340,98 @@ export async function recordInflow(input: RecordInflowInput): Promise<RecordInfl
   };
 }
 
+/**
+ * Determina si un movimiento de `bankLedger` es un ingreso todavía no enlazado
+ * a una orden real (p. ej. sin `orderId`, `cmp_*`, `admin_manual_contingency`
+ * o sin `orderCode`).
+ */
+export function isLedgerEntryLinkable(
+  entry: Pick<BankLedgerEntry, 'type' | 'orderId' | 'orderCode'>
+): boolean {
+  if (entry.type !== 'inflow') return false;
+  const oid = String(entry.orderId ?? '').trim();
+  const ocode = String(entry.orderCode ?? '').trim();
+  if (!oid) return true;
+  if (oid.startsWith('cmp_')) return true;
+  if (oid === 'admin_manual_contingency') return true;
+  if (!ocode) return true;
+  return false;
+}
+
+export interface ListLinkableInflowsOptions {
+  reference?: string;
+  q?: string;
+  limit?: number;
+}
+
+export interface LinkableInflowsResult {
+  items: Array<BankLedgerEntry & { accountLabel: string }>;
+  total: number;
+}
+
+/**
+ * Lista ingresos en `bankLedger` que aún no están enlazados a una orden real,
+ * ordenados del más reciente al más antiguo, para vincularlos desde Admin sin
+ * duplicar el asiento de Caja Bs.
+ */
+export async function listLinkableInflows(
+  options: ListLinkableInflowsOptions = {},
+  firestore: FirebaseFirestore.Firestore = db
+): Promise<LinkableInflowsResult> {
+  const limit = Math.max(1, Math.min(50, Math.trunc(Number(options.limit ?? 25)) || 25));
+  const rawQuery = String(options.reference ?? options.q ?? '').trim();
+  const queryLower = rawQuery.toLowerCase();
+  const queryNormRef = rawQuery ? normalizeLedgerReference(rawQuery) : '';
+  const queryDigits = rawQuery.replace(/\D/g, '');
+
+  const snap = await firestore
+    .collection(BANK_LEDGER_COLLECTION)
+    .where('type', '==', 'inflow')
+    .get();
+
+  const matches: Array<BankLedgerEntry & { accountLabel: string }> = [];
+
+  for (const doc of snap.docs) {
+    const data = doc.data() as Omit<BankLedgerEntry, 'id'>;
+    const entry: BankLedgerEntry = { id: doc.id, ...data };
+    if (!isLedgerEntryLinkable(entry)) continue;
+
+    if (rawQuery) {
+      const refStr = String(entry.reference ?? '');
+      const refNorm = normalizeLedgerReference(refStr);
+      const refDigits = refStr.replace(/\D/g, '');
+      const hayId = doc.id.toLowerCase();
+      const hayOrderId = String(entry.orderId ?? '').toLowerCase();
+      const hayNote = String(entry.note ?? '').toLowerCase();
+      const hitRef =
+        (queryNormRef && refNorm.includes(queryNormRef)) ||
+        (queryDigits.length >= 3 && refDigits.includes(queryDigits)) ||
+        refStr.toLowerCase().includes(queryLower);
+      const hitMeta =
+        hayId.includes(queryLower) ||
+        hayOrderId.includes(queryLower) ||
+        hayNote.includes(queryLower);
+      if (!hitRef && !hitMeta) continue;
+    }
+
+    const accountLabel = formatAccountLabel({
+      bankCode: normalizeBankCode(entry.bankCode),
+      bankName: entry.bankName || '',
+      cedula: entry.cedula || '',
+      phone: entry.phone || '',
+    });
+
+    matches.push({ ...entry, accountLabel });
+  }
+
+  matches.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt));
+
+  return {
+    items: matches.slice(0, limit),
+    total: matches.length,
+  };
+}
+
 export interface RecordWithdrawalInput {
   accountKey: string;
   bankCode?: string | null;

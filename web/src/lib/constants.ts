@@ -84,6 +84,7 @@ export const QUERY_KEYS = {
   adminCreator: (uid: string) => ['admin', 'creator', uid] as const,
   adminConfig: ['admin', 'config'] as const,
   adminBankLedger: (filters: string) => ['admin', 'bank-ledger', filters] as const,
+  adminBankLedgerLinkable: (q: string) => ['admin', 'bank-ledger', 'linkable', q] as const,
   adminPaymentVerifierRecent: ['admin', 'payment-verifier', 'recent'] as const,
   adminLogs: (filters: string) => ['admin', 'logs', filters] as const,
   adminTickets: (status?: string) => ['admin', 'tickets', status ?? 'all'] as const,

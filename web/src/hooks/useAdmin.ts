@@ -1538,10 +1538,55 @@ export function useRegisterAdminDirectSale() {
 }
 
 // ---------------------------------------------------------------------------
-// Contingencia Bancaria (quema de referencias, rescate y orden manual)
+// Contingencia Bancaria / Ventas manuales (quema de refs, rescate, orden manual)
 // ---------------------------------------------------------------------------
 
 export type ManualDispatchMode = 'auto_dispatch' | 'mark_completed_only';
+export type ManualItemMode = 'catalog' | 'custom';
+export type ManualLedgerMode = 'create_new' | 'link_existing' | 'none';
+export type ManualOrderSource = 'whatsapp' | 'web' | 'transferencia' | 'manual_admin';
+export type ManualInitialStatus = 'completed' | 'awaiting_manual';
+
+export interface LinkableBankLedgerItem {
+  id: string;
+  type: 'inflow';
+  accountKey: string;
+  accountLabel: string;
+  bankCode: string;
+  bankName: string;
+  cedula: string;
+  phone: string;
+  amountBs: number;
+  source: string;
+  orderId: string | null;
+  orderCode: string | null;
+  reference: string | null;
+  note: string | null;
+  bcvRateSnapshot?: number | null;
+  createdAt: unknown;
+  createdBy: string | null;
+}
+
+export interface LinkableBankLedgerResponse {
+  items: LinkableBankLedgerItem[];
+  total: number;
+}
+
+export function useLinkableBankLedger(query: string, enabled: boolean) {
+  const clean = query.trim();
+  const params = new URLSearchParams();
+  if (clean) params.set('q', clean);
+  params.set('limit', '25');
+  const suffix = params.toString();
+
+  return useQuery({
+    queryKey: QUERY_KEYS.adminBankLedgerLinkable(clean || 'recent'),
+    queryFn: () =>
+      api.get<LinkableBankLedgerResponse>(`/admin/bank-ledger/linkable?${suffix}`),
+    enabled,
+    staleTime: 10_000,
+  });
+}
 
 export interface BurnPaymentReferenceInput {
   reference: string;
@@ -1588,32 +1633,66 @@ export interface ManualApproveOrderResponse {
 }
 
 export interface ManualCreateOrderInput {
+  itemMode?: ManualItemMode;
+  userId?: string | null;
   userQuery?: string | null;
   customerName?: string | null;
   customerPhone?: string | null;
-  gameId: string;
-  productId: string;
+  gameId?: string | null;
+  productId?: string | null;
+  customGameId?: string | null;
+  customGameName?: string | null;
+  customProductName?: string | null;
+  targetPayload?: string | null;
   playerFields?: Record<string, string>;
   quantity?: number;
-  reference: string;
-  amountBs: number;
+  priceUsd?: number | null;
+  costUsd?: number | null;
+  saleAmountBs?: number | null;
+  paidBs?: number | null;
+  amountBs?: number | null;
+  markOverpaymentAsPendingRefund?: boolean;
+  source?: ManualOrderSource | null;
+  ledgerMode?: ManualLedgerMode;
+  existingLedgerId?: string | null;
+  paymentMethod?: 'pagomovil_bdv' | 'transfer' | 'binance_pay' | 'wallet' | null;
+  paymentLabel?: string | null;
+  reference?: string | null;
+  alternateReferences?: string[];
   bankAccountId?: string | null;
-  dispatchMode: ManualDispatchMode;
+  initialStatus?: ManualInitialStatus | null;
+  dispatchMode?: ManualDispatchMode;
   note?: string | null;
 }
 
 export interface ManualCreateOrderResponse {
   order: Order;
+  itemMode: ManualItemMode;
+  source: string;
+  ledgerMode: ManualLedgerMode;
   reference: string;
+  alternateReferences: string[];
   lockIds: string[];
+  relinkedLockIds: string[];
   amountBs: number;
+  saleAmountBs: number;
+  paidBs: number;
+  overpaymentBs: number;
+  pendingRefundBs: number | null;
+  priceUsd: number;
+  costUsd: number;
+  profitUsd: number;
   bankAccountId: string;
   bankLabel: string;
+  initialStatus: ManualInitialStatus | 'paid';
   dispatchMode: ManualDispatchMode;
   bankLedgerRecorded: boolean;
+  bankLedgerLinked: boolean;
+  linkedLedgerId: string | null;
   dispatched: boolean;
   customerMatched: boolean;
   customerMatchedBy: 'uid' | 'email' | 'phone' | null;
+  matchedCatalogGame: boolean;
 }
 
 export function useBurnPaymentReference() {

@@ -3684,6 +3684,23 @@ adminRouter.get(
   })
 );
 
+adminRouter.get(
+  '/bank-ledger/linkable',
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const query = parseQuery(
+      req,
+      z.object({
+        reference: z.string().trim().max(80).optional(),
+        q: z.string().trim().max(80).optional(),
+        limit: z.coerce.number().int().min(1).max(50).optional().default(25),
+      })
+    );
+    const data = await bankLedgerService.listLinkableInflows(query);
+    ok(res, data);
+  })
+);
+
 adminRouter.post(
   '/bank-ledger/withdrawals',
   requireAdmin,
@@ -4084,17 +4101,44 @@ const manualApproveOrderSchema = z.object({
 });
 
 const manualCreateOrderSchema = z.object({
+  itemMode: z.enum(['catalog', 'custom']).optional().default('catalog'),
+  userId: z.string().trim().max(128).optional().nullable(),
   userQuery: z.string().trim().max(180).optional().nullable(),
   customerName: z.string().trim().max(120).optional().nullable(),
   customerPhone: z.string().trim().max(40).optional().nullable(),
-  gameId: z.string().trim().min(1).max(120),
-  productId: z.string().trim().min(1).max(160),
+  gameId: z.string().trim().max(120).optional().nullable(),
+  productId: z.string().trim().max(160).optional().nullable(),
+  customGameId: z.string().trim().max(120).optional().nullable(),
+  customGameName: z.string().trim().max(120).optional().nullable(),
+  customProductName: z.string().trim().max(160).optional().nullable(),
+  targetPayload: z.string().trim().max(300).optional().nullable(),
   playerFields: z.record(z.string().max(300)).optional().default({}),
   quantity: z.coerce.number().int().min(1).max(10).optional().default(1),
-  reference: z.string().trim().min(4).max(60),
-  amountBs: z.coerce.number().finite().positive().max(1_000_000_000),
+  priceUsd: z.coerce.number().finite().nonnegative().max(100_000).optional().nullable(),
+  costUsd: z.coerce.number().finite().nonnegative().max(100_000).optional().nullable(),
+  saleAmountBs: z.coerce.number().finite().positive().max(1_000_000_000).optional().nullable(),
+  paidBs: z.coerce.number().finite().nonnegative().max(1_000_000_000).optional().nullable(),
+  amountBs: z.coerce.number().finite().positive().max(1_000_000_000).optional().nullable(),
+  markOverpaymentAsPendingRefund: z.boolean().optional().default(false),
+  source: z
+    .enum(['whatsapp', 'web', 'transferencia', 'manual_admin'])
+    .optional()
+    .nullable(),
+  ledgerMode: z.enum(['create_new', 'link_existing', 'none']).optional().default('create_new'),
+  existingLedgerId: z.string().trim().max(200).optional().nullable(),
+  paymentMethod: z
+    .enum(['pagomovil_bdv', 'transfer', 'binance_pay', 'wallet'])
+    .optional()
+    .nullable(),
+  paymentLabel: z.string().trim().max(80).optional().nullable(),
+  reference: z.string().trim().max(60).optional().nullable(),
+  alternateReferences: z.array(z.string().trim().max(60)).max(10).optional().default([]),
   bankAccountId: z.string().trim().max(120).optional().nullable(),
-  dispatchMode: z.enum(['auto_dispatch', 'mark_completed_only']),
+  initialStatus: z.enum(['completed', 'awaiting_manual']).optional().nullable(),
+  dispatchMode: z
+    .enum(['auto_dispatch', 'mark_completed_only'])
+    .optional()
+    .default('mark_completed_only'),
   note: z.string().trim().max(500).optional().nullable(),
 });
 
@@ -4181,16 +4225,34 @@ adminRouter.post(
     const body = parseBody(req, manualCreateOrderSchema);
     const actor = currentUser(req);
     const result = await bankContingency.manualCreateOrder(actor, {
+      itemMode: body.itemMode,
+      userId: body.userId ?? null,
       userQuery: body.userQuery ?? null,
       customerName: body.customerName ?? null,
       customerPhone: body.customerPhone ?? null,
-      gameId: body.gameId,
-      productId: body.productId,
+      gameId: body.gameId ?? null,
+      productId: body.productId ?? null,
+      customGameId: body.customGameId ?? null,
+      customGameName: body.customGameName ?? null,
+      customProductName: body.customProductName ?? null,
+      targetPayload: body.targetPayload ?? null,
       playerFields: body.playerFields,
       quantity: body.quantity,
-      reference: body.reference,
-      amountBs: body.amountBs,
+      priceUsd: body.priceUsd ?? null,
+      costUsd: body.costUsd ?? null,
+      saleAmountBs: body.saleAmountBs ?? null,
+      paidBs: body.paidBs ?? null,
+      amountBs: body.amountBs ?? null,
+      markOverpaymentAsPendingRefund: body.markOverpaymentAsPendingRefund,
+      source: body.source ?? null,
+      ledgerMode: body.ledgerMode,
+      existingLedgerId: body.existingLedgerId ?? null,
+      paymentMethod: body.paymentMethod ?? null,
+      paymentLabel: body.paymentLabel ?? null,
+      reference: body.reference ?? null,
+      alternateReferences: body.alternateReferences,
       bankAccountId: body.bankAccountId ?? null,
+      initialStatus: body.initialStatus ?? null,
       dispatchMode: body.dispatchMode,
       note: body.note ?? null,
     });
@@ -4201,19 +4263,36 @@ adminRouter.post(
       actorEmail: actor.email,
       targetType: 'order',
       targetId: result.order.id,
-      summary: `Orden manual ${result.order.code} creada (contingencia, modo ${result.dispatchMode}, ref ${result.reference}, ${result.amountBs.toFixed(2)} Bs).`,
+      summary: `Orden manual ${result.order.code} creada (${result.itemMode}, origen ${result.source}, caja ${result.ledgerMode}, estado ${result.initialStatus}${result.reference ? `, ref ${result.reference}` : ''}, venta ${result.saleAmountBs.toFixed(2)} Bs, pagado ${result.paidBs.toFixed(2)} Bs${result.overpaymentBs > 0 ? `, sobrante ${result.overpaymentBs.toFixed(2)} Bs` : ''}).`,
       data: {
         code: result.order.code,
-        reference: result.reference,
+        itemMode: result.itemMode,
+        source: result.source,
+        ledgerMode: result.ledgerMode,
+        linkedLedgerId: result.linkedLedgerId,
+        reference: result.reference || null,
+        alternateReferences: result.alternateReferences,
+        relinkedLockIds: result.relinkedLockIds,
         amountBs: result.amountBs,
+        saleAmountBs: result.saleAmountBs,
+        paidBs: result.paidBs,
+        overpaymentBs: result.overpaymentBs,
+        pendingRefundBs: result.pendingRefundBs,
+        priceUsd: result.priceUsd,
+        costUsd: result.costUsd,
+        profitUsd: result.profitUsd,
         bankAccountId: result.bankAccountId,
+        initialStatus: result.initialStatus,
         dispatchMode: result.dispatchMode,
-        gameId: body.gameId,
-        productId: body.productId,
+        gameId: result.order.gameId,
+        productId: result.order.productId,
+        customGameName: body.customGameName ?? null,
+        customProductName: body.customProductName ?? null,
         quantity: body.quantity,
         customerMatched: result.customerMatched,
         customerMatchedBy: result.customerMatchedBy,
         bankLedgerRecorded: result.bankLedgerRecorded,
+        bankLedgerLinked: result.bankLedgerLinked,
         dispatched: result.dispatched,
         note: body.note ?? null,
       },

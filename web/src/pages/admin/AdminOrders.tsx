@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Download, Plus, Search, SlidersHorizontal } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAdminOrders, useAdminOrderSearch, useAdminGames, useCompleteOrder } from '@/hooks/useAdmin';
@@ -153,7 +153,6 @@ function OrderRow({ order }: { order: Order }) {
 
 export function AdminOrders() {
   useDocumentTitle('Panel · Órdenes');
-  const navigate = useNavigate();
   const { isAdmin } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const initialQuery = searchParams.get('q') ?? '';
@@ -222,7 +221,7 @@ export function AdminOrders() {
               leftIcon={<Plus className="h-4 w-4" aria-hidden />}
               onClick={() => setManualCreateOpen(true)}
             >
-              Crear orden manual
+              Registrar venta manual
             </Button>
           )}
           <Button
@@ -326,7 +325,6 @@ export function AdminOrders() {
       <ManualOrderModal
         open={manualCreateOpen}
         onClose={() => setManualCreateOpen(false)}
-        onCreated={(orderId) => navigate(ROUTES.adminOrder(orderId))}
       />
     </div>
   );

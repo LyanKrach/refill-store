@@ -465,6 +465,7 @@ export interface OrderPayment {
   bankAccountId?: string | null;
   overpaymentBs?: number | null;
   pendingRefundBs?: number | null;
+  alternateReferences?: string[];
   attempts: number;
   timeoutPendingRef?: string | null;
   timeoutPendingAt?: TimestampLike | null;
@@ -1445,10 +1446,12 @@ export interface BankLedgerEntry {
   source: BankLedgerSource;
   orderId: string | null;
   orderCode: string | null;
+  previousOrderId?: string | null;
   reference: string | null;
   note: string | null;
   bcvRateSnapshot?: number | null;
   createdAt: TimestampLike;
+  updatedAt?: TimestampLike | null;
   createdBy: string | null;
 }
 

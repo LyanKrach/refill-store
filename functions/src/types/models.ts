@@ -708,6 +708,8 @@ export interface OrderPayment {
   overpaymentBs?: number | null;
   /** Vuelto / saldo a favor pendiente de devolver al cliente (en Bs). */
   pendingRefundBs?: number | null;
+  /** Referencias bancarias alternas asociadas al mismo pago (ej. 13/12/8 dígitos). */
+  alternateReferences?: string[];
   /** Excedente transferido por encima del total requerido (en Bs). */
   surplusBs?: number | null;
   /** Excedente convertido a RefillCoins (truncado hacia abajo a 2 decimales). */
@@ -1723,10 +1725,12 @@ export interface BankLedgerEntry {
   source: BankLedgerSource;
   orderId: string | null;
   orderCode: string | null;
+  previousOrderId?: string | null;
   reference: string | null;
   note: string | null;
   bcvRateSnapshot?: number | null;
   createdAt: TimestampLike;
+  updatedAt?: TimestampLike | null;
   createdBy: string | null;
 }
 

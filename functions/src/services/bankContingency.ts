@@ -26,6 +26,7 @@ import {
   cleanReferenceInput,
   generateOrderCode,
   normalizeReference,
+  slugify,
 } from '../lib/ids';
 import { log } from '../lib/logger';
 import { round, usdToBs } from '../lib/money';
@@ -64,6 +65,10 @@ export const CONTINGENCY_SOURCE = 'admin_manual_contingency';
 const CONTINGENCY_FALLBACK_ORDER_ID = 'admin_manual_contingency';
 
 export type ManualDispatchMode = 'auto_dispatch' | 'mark_completed_only';
+export type ManualItemMode = 'catalog' | 'custom';
+export type ManualLedgerMode = 'create_new' | 'link_existing' | 'none';
+export type ManualOrderSource = 'whatsapp' | 'web' | 'transferencia' | 'manual_admin';
+export type ManualInitialStatus = 'completed' | 'awaiting_manual';
 
 const RESCUABLE_ORDER_STATUSES = new Set<string>([
   'awaiting_payment',
@@ -104,6 +109,7 @@ export interface ContingencyDeps {
   lookupCustomerFn?: typeof adminPaymentVerifier.lookupCustomer;
   getGameFn?: typeof catalog.getGame;
   getProductFn?: typeof catalog.getProduct;
+  listGamesFn?: typeof catalog.listGames;
   resolveDispatchModeFn?: typeof resolveDispatchMode;
 }
 
@@ -152,32 +158,66 @@ export interface ManualApproveOrderResult {
 }
 
 export interface ManualCreateOrderInput {
+  itemMode?: ManualItemMode;
+  userId?: string | null;
   userQuery?: string | null;
   customerName?: string | null;
   customerPhone?: string | null;
-  gameId: string;
-  productId: string;
+  gameId?: string | null;
+  productId?: string | null;
+  customGameId?: string | null;
+  customGameName?: string | null;
+  customProductName?: string | null;
+  targetPayload?: string | null;
   playerFields?: Record<string, string> | null;
   quantity?: number;
-  reference: string;
-  amountBs: number;
+  priceUsd?: number | null;
+  costUsd?: number | null;
+  saleAmountBs?: number | null;
+  paidBs?: number | null;
+  amountBs?: number | null;
+  markOverpaymentAsPendingRefund?: boolean;
+  source?: ManualOrderSource | null;
+  ledgerMode?: ManualLedgerMode;
+  existingLedgerId?: string | null;
+  paymentMethod?: PaymentMethod | null;
+  paymentLabel?: string | null;
+  reference?: string | null;
+  alternateReferences?: string[] | null;
   bankAccountId?: string | null;
-  dispatchMode: ManualDispatchMode;
+  initialStatus?: ManualInitialStatus | null;
+  dispatchMode?: ManualDispatchMode;
   note?: string | null;
 }
 
 export interface ManualCreateOrderResult {
   order: Order;
+  itemMode: ManualItemMode;
+  source: string;
+  ledgerMode: ManualLedgerMode;
   reference: string;
+  alternateReferences: string[];
   lockIds: string[];
+  relinkedLockIds: string[];
   amountBs: number;
+  saleAmountBs: number;
+  paidBs: number;
+  overpaymentBs: number;
+  pendingRefundBs: number | null;
+  priceUsd: number;
+  costUsd: number;
+  profitUsd: number;
   bankAccountId: string;
   bankLabel: string;
+  initialStatus: ManualInitialStatus | 'paid';
   dispatchMode: ManualDispatchMode;
   bankLedgerRecorded: boolean;
+  bankLedgerLinked: boolean;
+  linkedLedgerId: string | null;
   dispatched: boolean;
   customerMatched: boolean;
   customerMatchedBy: 'uid' | 'email' | 'phone' | null;
+  matchedCatalogGame: boolean;
 }
 
 function formatBurnedAt(value: unknown): string {
@@ -212,29 +252,133 @@ function formatBurnedAt(value: unknown): string {
 
 function normalizeContingencyReference(
   raw: string,
-  config: AppConfig
+  config: AppConfig,
+  allowLetters = false
 ): { rawReference: string; cleanRef: string; lookupIds: string[]; writeIds: string[] } {
-  const rawReference = cleanReferenceInput(String(raw ?? ''), false);
+  const rawReference = cleanReferenceInput(String(raw ?? ''), allowLetters);
   const minLen = Math.min(config.checkout?.referenceMinLength ?? 4, 4);
-  const maxLen = Math.max(config.checkout?.referenceMaxLength ?? 20, 40);
+  const maxLen = Math.max(config.checkout?.referenceMaxLength ?? 20, allowLetters ? 60 : 40);
   if (rawReference.length < minLen || rawReference.length > maxLen) {
     throw invalidArgument(
-      `La referencia debe tener entre ${minLen} y ${maxLen} dígitos.`
+      allowLetters
+        ? `La referencia debe tener entre ${minLen} y ${maxLen} caracteres.`
+        : `La referencia debe tener entre ${minLen} y ${maxLen} dígitos.`
     );
   }
-  const cleanRef = normalizeReference(rawReference, false);
+  const cleanRef = normalizeReference(rawReference, allowLetters);
   if (!cleanRef) {
-    throw invalidArgument('La referencia de Pago Móvil no es válida.');
+    throw invalidArgument('La referencia de pago no es válida.');
   }
 
   // Usa exactamente las mismas variantes que `claimPaymentVerification` y
   // `extractPabiloCanonicalLockIds` (`bank_ref_<cleanRef>`).
-  const variants = buildReferenceLookupVariants(rawReference, false);
+  const variants = buildReferenceLookupVariants(rawReference, allowLetters);
   const canonicalBankRef = `bank_ref_${cleanRef}`;
   const lookupIds = [...new Set([cleanRef, ...variants, canonicalBankRef])];
   const writeIds = [cleanRef, canonicalBankRef];
 
   return { rawReference, cleanRef, lookupIds, writeIds };
+}
+
+interface NormalizedRefEntry {
+  rawReference: string;
+  cleanRef: string;
+  isAlternate: boolean;
+  lookupIds: string[];
+  writeIds: string[];
+}
+
+function normalizeContingencyReferenceSet(
+  primaryRaw: string | null | undefined,
+  alternateRaws: Array<string | null | undefined>,
+  config: AppConfig,
+  allowLetters: boolean
+): {
+  primaryCleanRef: string;
+  primaryRawRef: string;
+  alternateCleanRefs: string[];
+  allEntries: NormalizedRefEntry[];
+  lookupIds: string[];
+  writeIdMeta: Map<string, { cleanRef: string; rawReference: string; isAlternate: boolean }>;
+  allLookupVariants: string[];
+} {
+  const primaryTrimmed = String(primaryRaw ?? '').trim();
+  const cleanAlternates = alternateRaws
+    .map((r) => String(r ?? '').trim())
+    .filter(Boolean);
+
+  if (!primaryTrimmed && cleanAlternates.length === 0) {
+    return {
+      primaryCleanRef: '',
+      primaryRawRef: '',
+      alternateCleanRefs: [],
+      allEntries: [],
+      lookupIds: [],
+      writeIdMeta: new Map(),
+      allLookupVariants: [],
+    };
+  }
+
+  const effectivePrimary = primaryTrimmed || cleanAlternates.shift()!;
+  const primaryNorm = normalizeContingencyReference(effectivePrimary, config, allowLetters);
+  const seenClean = new Set<string>([primaryNorm.cleanRef]);
+  const allEntries: NormalizedRefEntry[] = [
+    {
+      rawReference: primaryNorm.rawReference,
+      cleanRef: primaryNorm.cleanRef,
+      isAlternate: false,
+      lookupIds: primaryNorm.lookupIds,
+      writeIds: primaryNorm.writeIds,
+    },
+  ];
+  const alternateCleanRefs: string[] = [];
+
+  for (const rawAlt of cleanAlternates) {
+    const norm = normalizeContingencyReference(rawAlt, config, allowLetters);
+    if (seenClean.has(norm.cleanRef)) continue;
+    seenClean.add(norm.cleanRef);
+    alternateCleanRefs.push(norm.cleanRef);
+    allEntries.push({
+      rawReference: norm.rawReference,
+      cleanRef: norm.cleanRef,
+      isAlternate: true,
+      lookupIds: norm.lookupIds,
+      writeIds: norm.writeIds,
+    });
+  }
+
+  const lookupSet = new Set<string>();
+  const variantsSet = new Set<string>();
+  const writeIdMeta = new Map<
+    string,
+    { cleanRef: string; rawReference: string; isAlternate: boolean }
+  >();
+
+  for (const entry of allEntries) {
+    entry.lookupIds.forEach((id) => lookupSet.add(id));
+    buildReferenceLookupVariants(entry.rawReference, allowLetters).forEach((v) =>
+      variantsSet.add(v)
+    );
+    for (const wid of entry.writeIds) {
+      if (!writeIdMeta.has(wid)) {
+        writeIdMeta.set(wid, {
+          cleanRef: entry.cleanRef,
+          rawReference: entry.rawReference,
+          isAlternate: entry.isAlternate,
+        });
+      }
+    }
+  }
+
+  return {
+    primaryCleanRef: primaryNorm.cleanRef,
+    primaryRawRef: primaryNorm.rawReference,
+    alternateCleanRefs,
+    allEntries,
+    lookupIds: [...lookupSet],
+    writeIdMeta,
+    allLookupVariants: [...variantsSet],
+  };
 }
 
 function resolveContingencyBankAccount(
@@ -343,55 +487,67 @@ function buildLockConflictError(
 async function checkExternalOrderAndLedgerConflict(
   database: FirebaseFirestore.Firestore,
   variants: string[],
-  excludeOrderId?: string | null
+  excludeOrderId?: string | null,
+  options?: { excludeLedgerId?: string | null; skipBankLedger?: boolean }
 ): Promise<void> {
   if (variants.length === 0) return;
-  const safeVariants = variants.slice(0, 10);
   const oCol = database.collection('orders');
   const lCol = database.collection('bankLedger');
-
-  const [byReferencia, byPaymentRef, byLedger] = await Promise.all([
-    oCol.where('referencia', 'in', safeVariants).limit(10).get(),
-    oCol.where('payment.reference', 'in', safeVariants).limit(10).get(),
-    lCol.where('reference', 'in', safeVariants).limit(10).get(),
-  ]);
-
-  for (const doc of [...byReferencia.docs, ...byPaymentRef.docs]) {
-    if (excludeOrderId && doc.id === excludeOrderId) continue;
-    const data = (doc.data() ?? {}) as Partial<Order>;
-    if (data.status && ['cancelled', 'expired'].includes(data.status)) continue;
-    const orderCode = data.code || doc.id;
-    const usedAt = data.payment?.verifiedAt ?? data.updatedAt ?? data.createdAt ?? null;
-    throw conflict(
-      `Esa referencia ya está registrada en la orden ${orderCode}${usedAt ? ` (${formatBurnedAt(usedAt)})` : ''}.`,
-      {
-        source: 'orders',
-        existingOrderId: doc.id,
-        existingOrderCode: orderCode,
-        burnedAt: usedAt ? formatBurnedAt(usedAt) : null,
-      }
-    );
+  const chunks: string[][] = [];
+  for (let i = 0; i < variants.length; i += 10) {
+    chunks.push(variants.slice(i, i + 10));
   }
 
-  for (const doc of byLedger.docs) {
-    const data = (doc.data() ?? {}) as {
-      orderId?: string | null;
-      orderCode?: string | null;
-      createdAt?: unknown;
-      createdBy?: string | null;
-    };
-    if (excludeOrderId && data.orderId === excludeOrderId) continue;
-    const label = data.orderCode || data.orderId || doc.id;
-    throw conflict(
-      `Esa referencia ya existe en Caja Bs (${label}${data.createdAt ? `, ${formatBurnedAt(data.createdAt)}` : ''}).`,
-      {
-        source: 'bankLedger',
-        existingOrderId: data.orderId ?? null,
-        existingOrderCode: data.orderCode ?? null,
-        burnedAt: data.createdAt ? formatBurnedAt(data.createdAt) : null,
-        burnedBy: data.createdBy ?? null,
+  for (const safeVariants of chunks) {
+    const queries: Promise<FirebaseFirestore.QuerySnapshot>[] = [
+      oCol.where('referencia', 'in', safeVariants).limit(10).get(),
+      oCol.where('payment.reference', 'in', safeVariants).limit(10).get(),
+    ];
+    if (!options?.skipBankLedger) {
+      queries.push(lCol.where('reference', 'in', safeVariants).limit(10).get());
+    }
+    const [byReferencia, byPaymentRef, byLedger] = await Promise.all(queries);
+
+    for (const doc of [...byReferencia.docs, ...byPaymentRef.docs]) {
+      if (excludeOrderId && doc.id === excludeOrderId) continue;
+      const data = (doc.data() ?? {}) as Partial<Order>;
+      if (data.status && ['cancelled', 'expired'].includes(data.status)) continue;
+      const orderCode = data.code || doc.id;
+      const usedAt = data.payment?.verifiedAt ?? data.updatedAt ?? data.createdAt ?? null;
+      throw conflict(
+        `Esa referencia ya está registrada en la orden ${orderCode}${usedAt ? ` (${formatBurnedAt(usedAt)})` : ''}.`,
+        {
+          source: 'orders',
+          existingOrderId: doc.id,
+          existingOrderCode: orderCode,
+          burnedAt: usedAt ? formatBurnedAt(usedAt) : null,
+        }
+      );
+    }
+
+    if (byLedger) {
+      for (const doc of byLedger.docs) {
+        if (options?.excludeLedgerId && doc.id === options.excludeLedgerId) continue;
+        const data = (doc.data() ?? {}) as {
+          orderId?: string | null;
+          orderCode?: string | null;
+          createdAt?: unknown;
+          createdBy?: string | null;
+        };
+        if (excludeOrderId && data.orderId === excludeOrderId) continue;
+        const label = data.orderCode || data.orderId || doc.id;
+        throw conflict(
+          `Esa referencia ya existe en Caja Bs (${label}${data.createdAt ? `, ${formatBurnedAt(data.createdAt)}` : ''}).`,
+          {
+            source: 'bankLedger',
+            existingOrderId: data.orderId ?? null,
+            existingOrderCode: data.orderCode ?? null,
+            burnedAt: data.createdAt ? formatBurnedAt(data.createdAt) : null,
+            burnedBy: data.createdBy ?? null,
+          }
+        );
       }
-    );
+    }
   }
 }
 
@@ -1075,9 +1231,10 @@ async function resolveManualCreateCustomer(
 }
 
 /**
- * 3. Crea una orden manual desde Admin contra el catálogo real, quema la
- *    referencia atómicamente en `paymentRefs`, registra en Caja Bs y despacha
- *    o cierra según `dispatchMode`.
+ * 3. Crea una orden manual desde Admin (catálogo o producto personalizado ej.
+ *    TikTok), quema/revincula referencias principal y alternas en
+ *    `paymentRefs`, crea/vincula/omite `bankLedger`, soporta excedentes y
+ *    protege despachos automáticos y métricas.
  */
 export async function manualCreateOrder(
   actor: AuthUser,
@@ -1087,130 +1244,523 @@ export async function manualCreateOrder(
   const database = deps?.firestore ?? db;
   const config = await (deps?.getConfigFn ?? getConfig)();
 
-  const amountBs = round(Number(input.amountBs), 2);
-  if (!Number.isFinite(amountBs) || amountBs <= 0) {
-    throw invalidArgument('El monto en Bs debe ser mayor a 0.');
-  }
+  const itemMode: ManualItemMode = input.itemMode === 'custom' ? 'custom' : 'catalog';
+  const ledgerMode: ManualLedgerMode = input.ledgerMode ?? 'create_new';
+  const effectiveDispatchMode: ManualDispatchMode =
+    input.dispatchMode ?? 'mark_completed_only';
+  const explicitInitialStatus: ManualInitialStatus | null =
+    input.initialStatus === 'completed' || input.initialStatus === 'awaiting_manual'
+      ? input.initialStatus
+      : null;
 
   const quantity = Math.max(1, Math.min(10, Math.trunc(input.quantity ?? 1)));
   const cleanNote = input.note?.trim() ? input.note.trim().slice(0, 500) : null;
-  const { rawReference, cleanRef, lookupIds, writeIds } = normalizeContingencyReference(
-    input.reference,
-    config
-  );
+  const paymentLabel = input.paymentLabel?.trim()
+    ? input.paymentLabel.trim().slice(0, 80)
+    : null;
+  const paymentMethod: PaymentMethod =
+    input.paymentMethod ?? (ledgerMode === 'none' ? 'transfer' : 'pagomovil_bdv');
+  const allowLetters = paymentMethod === 'binance_pay' || ledgerMode === 'none';
 
-  const [game, product] = await Promise.all([
-    (deps?.getGameFn ?? catalog.getGame)(input.gameId),
-    (deps?.getProductFn ?? catalog.getProduct)(input.productId),
-  ]);
-
-  if (product.gameId !== game.id) {
-    throw invalidArgument('Ese producto no pertenece al juego seleccionado.');
-  }
-
-  const maxQuantity = catalog.maxOrderQuantity(product, game);
-  if (input.dispatchMode === 'auto_dispatch' && maxQuantity !== null && quantity > maxQuantity) {
+  // Si se vincula un ingreso existente en Caja Bs, pre-leemos sus datos para
+  // defaults (monto pagado, referencia, cuenta) y descubrimiento de candados
+  // previos. Dentro de la transacción se re-lee y re-valida estrictamente.
+  const existingLedgerId =
+    ledgerMode === 'link_existing' ? String(input.existingLedgerId ?? '').trim() : '';
+  if (ledgerMode === 'link_existing' && !existingLedgerId) {
     throw invalidArgument(
-      'Esta recarga automática se despacha de a una unidad por orden.'
+      'Debes seleccionar un ingreso existente de Caja Bs para vincular.'
     );
   }
+  const existingLedgerRef = existingLedgerId
+    ? database.collection('bankLedger').doc(existingLedgerId)
+    : null;
+  let preLedgerEntry: Record<string, unknown> | null = null;
+  let prePreviousOrderId: string | null = null;
 
-  const rawPlayerFields = input.playerFields ?? {};
-  const playerData =
-    product.requiresDeliveryEmail === false
-      ? { playerId: '', playerId2: null, values: {} }
-      : catalog.resolvePlayerData(rawPlayerFields, game);
-  const deliveryEmail =
-    product.requiresDeliveryEmail === true
-      ? (
-          rawPlayerFields.deliveryEmail ??
-          rawPlayerFields.targetEmail ??
-          playerData.values.deliveryEmail ??
-          playerData.values.targetEmail ??
-          ''
-        ).trim() || null
+  if (existingLedgerRef) {
+    const preSnap = await existingLedgerRef.get();
+    if (!preSnap.exists) {
+      throw notFound('El ingreso de Caja Bs seleccionado no existe.');
+    }
+    const data = (preSnap.data() ?? {}) as Record<string, unknown>;
+    if (
+      !bankLedgerService.isLedgerEntryLinkable({
+        type: data.type as never,
+        orderId: (data.orderId as string | null) ?? null,
+        orderCode: (data.orderCode as string | null) ?? null,
+      })
+    ) {
+      const label =
+        typeof data.orderCode === 'string' && data.orderCode
+          ? data.orderCode
+          : String(data.orderId ?? existingLedgerId);
+      throw conflict(
+        `Ese movimiento de Caja Bs ya está vinculado a la orden ${label}.`,
+        {
+          source: 'bankLedger',
+          existingLedgerId,
+          existingOrderId: (data.orderId as string | null) ?? null,
+          existingOrderCode: (data.orderCode as string | null) ?? null,
+        }
+      );
+    }
+    preLedgerEntry = data;
+    const rawPrevOrderId = String(data.orderId ?? '').trim();
+    prePreviousOrderId = rawPrevOrderId || null;
+  }
+
+  // Resolución de juego/producto (catálogo vs manual personalizado).
+  let resolvedGameId = '';
+  let resolvedGameName = '';
+  let resolvedProviderGameId: number | string | null = null;
+  let resolvedProviderFamily: Order['providerFamily'] = 'topup';
+  let resolvedProductId = '';
+  let resolvedProductName = '';
+  let resolvedProductSku = '';
+  let resolvedProductAmount: number | null = 1;
+  let resolvedProductBonus: number | null = null;
+  let orderProvider = 'manual';
+  let effectiveFulfillment: 'auto' | 'manual' = 'manual';
+  let plannedCalls: Order['dispatch']['calls'] = [];
+  let productIds: Array<number | string> = [];
+  let playerData: { playerId: string; playerId2: string | null; values: Record<string, string> } = {
+    playerId: '',
+    playerId2: null,
+    values: {},
+  };
+  let deliveryEmail: string | null = null;
+  let matchedCatalogGame = false;
+  let unitUsd = 0;
+  let subtotalUsd = 0;
+  let totalUsd = 0;
+  let costUsd = 0;
+  let profitUsd = 0;
+  let saleAmountBs = 0;
+  let paidBs = 0;
+  let explicitSaleBs: number | null = null;
+  let catalogTotalBs = 0;
+
+  const rate = Number(config.rate?.value ?? 0);
+
+  if (itemMode === 'catalog') {
+    const gameId = String(input.gameId ?? '').trim();
+    const productId = String(input.productId ?? '').trim();
+    if (!gameId || !productId) {
+      throw invalidArgument('Selecciona un juego y un paquete del catálogo.');
+    }
+
+    const [game, product] = await Promise.all([
+      (deps?.getGameFn ?? catalog.getGame)(gameId),
+      (deps?.getProductFn ?? catalog.getProduct)(productId),
+    ]);
+
+    if (product.gameId !== game.id) {
+      throw invalidArgument('Ese producto no pertenece al juego seleccionado.');
+    }
+
+    const maxQuantity = catalog.maxOrderQuantity(product, game);
+    if (
+      explicitInitialStatus === null &&
+      effectiveDispatchMode === 'auto_dispatch' &&
+      maxQuantity !== null &&
+      quantity > maxQuantity
+    ) {
+      throw invalidArgument(
+        'Esta recarga automática se despacha de a una unidad por orden.'
+      );
+    }
+
+    const rawPlayerFields = input.playerFields ?? {};
+    playerData =
+      product.requiresDeliveryEmail === false
+        ? { playerId: '', playerId2: null, values: {} }
+        : catalog.resolvePlayerData(rawPlayerFields, game);
+    deliveryEmail =
+      product.requiresDeliveryEmail === true
+        ? (
+            rawPlayerFields.deliveryEmail ??
+            rawPlayerFields.targetEmail ??
+            playerData.values.deliveryEmail ??
+            playerData.values.targetEmail ??
+            ''
+          ).trim() || null
+        : null;
+
+    const rawProvider =
+      product.provider ??
+      game.provider ??
+      (product.fulfillment === 'manual' ? 'manual' : 'centralone');
+    orderProvider = normalizeReadProvider(rawProvider);
+    const providerDispatchMode = await (deps?.resolveDispatchModeFn ?? resolveDispatchMode)(
+      orderProvider
+    );
+    const hasCentralOneCall = (product.calls ?? []).some((call) =>
+      isCentralOneProvider(call.provider ?? orderProvider)
+    );
+    effectiveFulfillment =
+      explicitInitialStatus === 'awaiting_manual'
+        ? 'manual'
+        : product.fulfillment === 'manual' ||
+            (providerDispatchMode === 'manual' && !hasCentralOneCall)
+          ? 'manual'
+          : 'auto';
+
+    const callsToPlan = (product.calls ?? []).map((call) => {
+      const callProvider = normalizeReadProvider(call.provider ?? orderProvider);
+      if (!isCentralOneProvider(callProvider) || Array.isArray(call.targetFields)) {
+        return { ...call, provider: callProvider };
+      }
+      return Array.isArray(product.targetFields)
+        ? { ...call, provider: callProvider, targetFields: [...product.targetFields] }
+        : { ...call, provider: callProvider };
+    });
+
+    plannedCalls =
+      effectiveFulfillment === 'auto' && explicitInitialStatus === null
+        ? Array.from({ length: quantity }, () => dispatchService.buildCallPlan(callsToPlan))
+            .flat()
+            .map((call, index) => ({ ...call, index }))
+        : [];
+    productIds = (product.calls ?? []).flatMap((c) =>
+      Array.from({ length: Math.max(1, c.quantity * quantity) }, () => c.packageId)
+    );
+
+    resolvedGameId = game.id;
+    resolvedGameName = game.name;
+    resolvedProviderGameId = game.apiGameId;
+    resolvedProviderFamily = game.providerFamily ?? 'topup';
+    resolvedProductId = product.id;
+    resolvedProductName = product.name;
+    resolvedProductSku = product.sku;
+    resolvedProductAmount = product.amount;
+    resolvedProductBonus = product.bonus;
+    matchedCatalogGame = true;
+
+    unitUsd = round(product.priceUsd, 4);
+    subtotalUsd = round(unitUsd * quantity, 4);
+    totalUsd = subtotalUsd;
+    costUsd = round(product.costUsd * quantity, 4);
+    profitUsd = round(totalUsd - costUsd, 4);
+    catalogTotalBs = rate > 0 ? usdToBs(totalUsd, rate, config.pricing?.roundToBs ?? 1) : 0;
+
+    explicitSaleBs =
+      input.saleAmountBs !== undefined && input.saleAmountBs !== null
+        ? round(Number(input.saleAmountBs), 2)
+        : null;
+    const rawAmountBs =
+      input.amountBs !== undefined && input.amountBs !== null
+        ? round(Number(input.amountBs), 2)
+        : null;
+    const rawPaidBs =
+      input.paidBs !== undefined && input.paidBs !== null
+        ? round(Number(input.paidBs), 2)
+        : null;
+    const ledgerAmt = preLedgerEntry ? round(Number(preLedgerEntry.amountBs ?? 0), 2) : null;
+
+    paidBs =
+      rawPaidBs ??
+      rawAmountBs ??
+      (ledgerAmt && ledgerAmt > 0 ? ledgerAmt : null) ??
+      explicitSaleBs ??
+      0;
+    saleAmountBs = explicitSaleBs ?? rawAmountBs ?? paidBs;
+
+    if (!Number.isFinite(saleAmountBs) || saleAmountBs <= 0) {
+      throw invalidArgument('El monto de venta en Bs debe ser mayor a 0.');
+    }
+    if (!Number.isFinite(paidBs) || paidBs <= 0) {
+      throw invalidArgument('El monto pagado en Bs debe ser mayor a 0.');
+    }
+  } else {
+    // Modo producto manual fuera de catálogo (ej. TikTok, servicios personalizados).
+    const customGameName = String(input.customGameName ?? '').trim().slice(0, 120);
+    const customProductName = String(input.customProductName ?? '').trim().slice(0, 160);
+    if (!customGameName) {
+      throw invalidArgument('Indica el nombre del juego o servicio (ej. TikTok).');
+    }
+    if (!customProductName) {
+      throw invalidArgument('Indica el nombre del producto (ej. 1400 Monedas).');
+    }
+
+    const customGameIdRaw = String(input.customGameId ?? '').trim();
+    const gameSlug = slugify(customGameIdRaw || customGameName) || 'producto';
+    const nameSlug = slugify(customGameName);
+    const nameLower = customGameName.toLowerCase();
+
+    try {
+      const listGamesFn = deps?.listGamesFn ?? catalog.listGames;
+      const allGames = await listGamesFn({ onlyActive: false });
+      const found = allGames.find((g) => {
+        const gid = String(g.id ?? '').toLowerCase();
+        const gname = String(g.name ?? '').trim().toLowerCase();
+        const gslug = slugify(g.name ?? '');
+        if (customGameIdRaw && (gid === customGameIdRaw.toLowerCase() || gslug === slugify(customGameIdRaw))) {
+          return true;
+        }
+        return (
+          gid === gameSlug ||
+          gslug === nameSlug ||
+          (nameLower.length > 0 && gname === nameLower)
+        );
+      });
+      if (found) {
+        resolvedGameId = found.id;
+        matchedCatalogGame = true;
+      } else {
+        resolvedGameId = gameSlug.startsWith('manual-') ? gameSlug : `manual-${gameSlug}`;
+      }
+    } catch {
+      resolvedGameId = gameSlug.startsWith('manual-') ? gameSlug : `manual-${gameSlug}`;
+    }
+
+    resolvedGameName = customGameName;
+    resolvedProviderGameId = null;
+    resolvedProviderFamily = 'topup';
+    resolvedProductId = `custom-${slugify(customProductName) || 'item'}`;
+    resolvedProductName = customProductName;
+    resolvedProductSku = 'MANUAL-CUSTOM';
+    resolvedProductAmount = quantity;
+    resolvedProductBonus = null;
+    orderProvider = 'manual';
+    effectiveFulfillment = 'manual';
+    plannedCalls = [];
+    productIds = [];
+
+    const cleanTarget = String(input.targetPayload ?? '').trim().slice(0, 300);
+    playerData = {
+      playerId: cleanTarget,
+      playerId2: null,
+      values: cleanTarget ? { target: cleanTarget } : {},
+    };
+
+    const rawSaleInput = input.saleAmountBs ?? input.amountBs ?? null;
+    const rawPaidInput =
+      input.paidBs ??
+      input.amountBs ??
+      (preLedgerEntry && Number(preLedgerEntry.amountBs ?? 0) > 0
+        ? Number(preLedgerEntry.amountBs)
+        : null);
+    const rawPriceUsd =
+      input.priceUsd !== undefined && input.priceUsd !== null
+        ? Number(input.priceUsd)
+        : null;
+    const rawCostUsd =
+      input.costUsd !== undefined && input.costUsd !== null
+        ? Number(input.costUsd)
+        : 0;
+
+    if (!Number.isFinite(rawCostUsd) || rawCostUsd < 0) {
+      throw invalidArgument('El costo en USD debe ser un número mayor o igual a 0.');
+    }
+
+    if (rawSaleInput !== null && Number.isFinite(Number(rawSaleInput)) && Number(rawSaleInput) > 0) {
+      saleAmountBs = round(Number(rawSaleInput), 2);
+    } else if (rawPriceUsd !== null && Number.isFinite(rawPriceUsd) && rawPriceUsd > 0 && rate > 0) {
+      saleAmountBs = usdToBs(rawPriceUsd, rate, config.pricing?.roundToBs ?? 1);
+      if (saleAmountBs <= 0) saleAmountBs = round(rawPriceUsd * rate, 2);
+    }
+
+    if (!Number.isFinite(saleAmountBs) || saleAmountBs <= 0) {
+      throw invalidArgument('El precio de venta en Bs debe ser mayor a 0.');
+    }
+    explicitSaleBs = saleAmountBs;
+
+    paidBs = rawPaidInput !== null ? round(Number(rawPaidInput), 2) : saleAmountBs;
+    if (!Number.isFinite(paidBs) || paidBs < 0 || (ledgerMode !== 'none' && paidBs <= 0)) {
+      throw invalidArgument('El monto pagado en Bs debe ser válido y mayor a 0.');
+    }
+
+    if (rawPriceUsd !== null && Number.isFinite(rawPriceUsd) && rawPriceUsd > 0) {
+      totalUsd = round(rawPriceUsd, 4);
+    } else if (rate > 0) {
+      totalUsd = round(saleAmountBs / rate, 4);
+    } else {
+      throw invalidArgument(
+        'No hay tasa de referencia activa; indica el precio de venta en USD.'
+      );
+    }
+
+    unitUsd = round(totalUsd / quantity, 4);
+    subtotalUsd = totalUsd;
+    costUsd = round(rawCostUsd, 4);
+    profitUsd = round(totalUsd - costUsd, 4);
+  }
+
+  const overpaymentBs = paidBs > saleAmountBs ? round(paidBs - saleAmountBs, 2) : 0;
+  const pendingRefundBs =
+    overpaymentBs > 0 && input.markOverpaymentAsPendingRefund === true
+      ? overpaymentBs
       : null;
 
+  // Cuenta bancaria (si aplica).
+  const ledgerBankSnapshot =
+    ledgerMode === 'link_existing' && preLedgerEntry && !input.bankAccountId
+      ? {
+          code: String(preLedgerEntry.bankCode ?? config.bank?.code ?? '0102'),
+          name: String(preLedgerEntry.bankName ?? config.bank?.name ?? 'Banco de Venezuela'),
+          idNumber: String(preLedgerEntry.cedula ?? config.bank?.idNumber ?? ''),
+          phone: String(preLedgerEntry.phone ?? config.bank?.phone ?? ''),
+        }
+      : null;
   const { resolved: bankAccount, snapshot: bankSnapshot } = resolveContingencyBankAccount(
-    input.bankAccountId,
-    null,
+    input.bankAccountId ??
+      (ledgerMode === 'link_existing' && typeof preLedgerEntry?.accountKey === 'string'
+        ? preLedgerEntry.accountKey
+        : null),
+    ledgerBankSnapshot,
     config.bank
   );
 
+  // Normalización y validación de referencia principal + referencias alternas.
+  const rawPrimaryRef =
+    String(input.reference ?? '').trim() ||
+    (ledgerMode === 'link_existing' && preLedgerEntry?.reference
+      ? String(preLedgerEntry.reference)
+      : '');
+  const rawAlternates = Array.isArray(input.alternateReferences)
+    ? [...input.alternateReferences]
+    : [];
+  if (ledgerMode === 'link_existing' && preLedgerEntry?.reference) {
+    const ledgerRefStr = String(preLedgerEntry.reference).trim();
+    if (ledgerRefStr && ledgerRefStr !== rawPrimaryRef) {
+      rawAlternates.push(ledgerRefStr);
+    }
+  }
+  if (ledgerMode !== 'none' && !rawPrimaryRef) {
+    throw invalidArgument('La referencia bancaria es obligatoria.');
+  }
+
+  const refSet = normalizeContingencyReferenceSet(
+    rawPrimaryRef,
+    rawAlternates,
+    config,
+    allowLetters
+  );
+
   // Pre-verificación fuera de la transacción contra órdenes activas y Caja Bs.
-  const lookupVariants = buildReferenceLookupVariants(rawReference, false);
-  await checkExternalOrderAndLedgerConflict(database, lookupVariants, null);
+  if (refSet.allLookupVariants.length > 0) {
+    await checkExternalOrderAndLedgerConflict(
+      database,
+      refSet.allLookupVariants,
+      prePreviousOrderId,
+      {
+        excludeLedgerId: ledgerMode === 'link_existing' ? existingLedgerId : null,
+        skipBankLedger: ledgerMode === 'none',
+      }
+    );
+  }
+
+  // En `link_existing`, descubrimos todos los candados previos apuntando al
+  // `previousOrderId` (ej. `pabilo_id_*`, `bank_ref_*`, `{cleanRef}`) para
+  // preservarlos y actualizarlos hacia la nueva orden dentro de la transacción.
+  const pRefs = database.collection('paymentRefs');
+  const discoveredPriorLockIds: string[] = [];
+  if (ledgerMode === 'link_existing' && prePreviousOrderId) {
+    const priorSnap = await pRefs.where('orderId', '==', prePreviousOrderId).get();
+    for (const d of priorSnap.docs) {
+      discoveredPriorLockIds.push(d.id);
+    }
+  }
+
+  const safeFallbackPhone =
+    input.customerPhone && !String(input.customerPhone).includes('@')
+      ? input.customerPhone
+      : null;
+  const customerQuery =
+    String(input.userId ?? '').trim() || String(input.userQuery ?? '').trim() || null;
 
   const customer = await resolveManualCreateCustomer(
     database,
-    input.userQuery,
-    input.customerPhone,
+    customerQuery,
+    safeFallbackPhone,
     input.customerName,
     deps
   );
 
-  const rawProvider =
-    product.provider ??
-    game.provider ??
-    (product.fulfillment === 'manual' ? 'manual' : 'centralone');
-  const orderProvider = normalizeReadProvider(rawProvider);
-  const providerDispatchMode = await (deps?.resolveDispatchModeFn ?? resolveDispatchMode)(
-    orderProvider
-  );
-  const hasCentralOneCall = (product.calls ?? []).some((call) =>
-    isCentralOneProvider(call.provider ?? orderProvider)
-  );
-  const effectiveFulfillment: 'auto' | 'manual' =
-    product.fulfillment === 'manual' || (providerDispatchMode === 'manual' && !hasCentralOneCall)
-      ? 'manual'
-      : 'auto';
-
-  const callsToPlan = (product.calls ?? []).map((call) => {
-    const callProvider = normalizeReadProvider(call.provider ?? orderProvider);
-    if (!isCentralOneProvider(callProvider) || Array.isArray(call.targetFields)) {
-      return { ...call, provider: callProvider };
-    }
-    return Array.isArray(product.targetFields)
-      ? { ...call, provider: callProvider, targetFields: [...product.targetFields] }
-      : { ...call, provider: callProvider };
-  });
-
-  const plannedCalls =
-    effectiveFulfillment === 'auto'
-      ? Array.from({ length: quantity }, () => dispatchService.buildCallPlan(callsToPlan))
-          .flat()
-          .map((call, index) => ({ ...call, index }))
-      : [];
-  const productIds = (product.calls ?? []).flatMap((c) =>
-    Array.from({ length: Math.max(1, c.quantity * quantity) }, () => c.packageId)
-  );
-
-  const unitUsd = round(product.priceUsd, 4);
-  const subtotalUsd = round(unitUsd * quantity, 4);
-  const totalUsd = subtotalUsd;
-  const costUsd = round(product.costUsd * quantity, 4);
-  const profitUsd = round(totalUsd - costUsd, 4);
-  const rate = config.rate.value;
-  const catalogTotalBs = usdToBs(totalUsd, rate, config.pricing?.roundToBs ?? 1);
+  const sanitizedCustomerPhone =
+    customer.phone && !customer.phone.includes('@') ? customer.phone : null;
+  const sanitizedContactPhone =
+    customer.phoneNormalized && !customer.phoneNormalized.includes('@')
+      ? customer.phoneNormalized
+      : null;
 
   const ts = (deps?.nowFn ?? now)();
   const orderCode = (deps?.generateCodeFn ?? generateOrderCode)();
   const orderRef = database.collection('orders').doc();
-  const pRefs = database.collection('paymentRefs');
 
   const isMatchedWebUser = customer.matched && Boolean(customer.uid);
   const orderUid = isMatchedWebUser
     ? customer.uid!
-    : customer.phoneNormalized
-      ? `whatsapp:${customer.phoneNormalized}`
+    : sanitizedContactPhone
+      ? `whatsapp:${sanitizedContactPhone}`
       : `whatsapp:manual-${orderCode}`;
-  const isMarkCompleted = input.dispatchMode === 'mark_completed_only';
-  const orderStatus: OrderStatus = isMarkCompleted ? 'completed' : 'paid';
+
+  const explicitSource = input.source ?? null;
+  const orderSource = explicitSource ?? CONTINGENCY_SOURCE;
+  const orderCanal: Order['canal'] =
+    explicitSource === 'whatsapp'
+      ? 'WHATSAPP'
+      : explicitSource === 'web'
+        ? 'WEB'
+        : isMatchedWebUser
+          ? 'WEB'
+          : 'WHATSAPP';
+  const ledgerSource: Exclude<bankLedgerService.RecordInflowInput['source'], 'withdrawal'> =
+    explicitSource === 'whatsapp'
+      ? 'whatsapp'
+      : explicitSource === 'web'
+        ? 'web'
+        : explicitSource === 'transferencia'
+          ? 'manual_transfer'
+          : isMatchedWebUser
+            ? 'web'
+            : 'whatsapp';
+
+  const resolvedInitialStatus: ManualInitialStatus | 'paid' = explicitInitialStatus
+    ? explicitInitialStatus
+    : itemMode === 'custom'
+      ? effectiveDispatchMode === 'auto_dispatch'
+        ? 'awaiting_manual'
+        : 'completed'
+      : effectiveDispatchMode === 'mark_completed_only'
+        ? 'completed'
+        : 'paid';
+
+  const isMarkCompleted = resolvedInitialStatus === 'completed';
+  const isAwaitingManual = resolvedInitialStatus === 'awaiting_manual';
+  const isLegacyContingencyCall = itemMode === 'catalog' && explicitInitialStatus === null;
+  const orderStatus: OrderStatus = resolvedInitialStatus;
   const orderEstado: OrderBusinessEstado = isMarkCompleted
     ? 'COMPLETADO'
-    : effectiveFulfillment === 'auto'
-      ? 'PAGO_VALIDADO'
-      : 'REVISION_MANUAL';
+    : isAwaitingManual
+      ? 'REVISION_MANUAL'
+      : effectiveFulfillment === 'auto'
+        ? 'PAGO_VALIDADO'
+        : 'REVISION_MANUAL';
+
+  const notePrefix =
+    itemMode === 'custom'
+      ? '[Venta manual]'
+      : explicitInitialStatus !== null
+        ? '[Orden manual]'
+        : '[Contingencia manual]';
+  const ledgerNoteDetail =
+    ledgerMode === 'none'
+      ? ` · Fuera de Caja Bs${paymentLabel ? ` (${paymentLabel})` : ''}`
+      : ledgerMode === 'link_existing'
+        ? ` · Vinculada a Caja Bs (${existingLedgerId})`
+        : '';
+  const composedAdminNote = cleanNote
+    ? `${notePrefix} ${cleanNote}${ledgerNoteDetail}`
+    : `${notePrefix} Orden registrada desde panel Admin${ledgerNoteDetail}.`;
+
+  const pricingTotalBs =
+    explicitSaleBs !== null
+      ? explicitSaleBs
+      : catalogTotalBs > 0
+        ? catalogTotalBs
+        : saleAmountBs;
 
   const orderData: Omit<Order, 'id'> = {
     code: orderCode,
@@ -1218,20 +1768,24 @@ export async function manualCreateOrder(
     userId: isMatchedWebUser ? customer.uid! : null,
     isGuestWhatsapp: !isMatchedWebUser,
     customerSource: isMatchedWebUser ? 'web' : 'whatsapp_guest',
-    canal: isMatchedWebUser ? 'WEB' : 'WHATSAPP',
-    origen: isMatchedWebUser ? 'WEB' : 'WHATSAPP',
-    source: CONTINGENCY_SOURCE,
-    referencia: cleanRef,
+    canal: orderCanal,
+    origen: orderCanal,
+    source: orderSource,
+    ...(itemMode === 'custom' ? { isManualOffCatalog: true } : {}),
+    referencia: refSet.primaryCleanRef || null,
     clienteContacto:
-      customer.phoneNormalized ?? customer.email ?? deliveryEmail ?? (isMatchedWebUser ? customer.uid! : 'contingencia-admin'),
+      sanitizedContactPhone ??
+      customer.email ??
+      deliveryEmail ??
+      (isMatchedWebUser ? customer.uid! : 'contingencia-admin'),
     customerEmail: customer.email ?? deliveryEmail,
-    customerPhone: customer.phone,
-    customerPhoneNormalized: customer.phoneNormalized,
+    customerPhone: sanitizedCustomerPhone,
+    customerPhoneNormalized: sanitizedContactPhone,
     customerName: customer.displayName,
-    juego: game.name,
-    paqueteNombre: product.name,
+    juego: resolvedGameName,
+    paqueteNombre: resolvedProductName,
     productIds,
-    montoBs: amountBs,
+    montoBs: saleAmountBs,
     tasaBcv: rate,
     montoUsd: totalUsd,
     costoProveedorUsd: costUsd,
@@ -1244,16 +1798,16 @@ export async function manualCreateOrder(
       displayName: customer.displayName,
       photoURL: customer.photoURL,
     },
-    gameId: game.id,
-    gameName: game.name,
-    providerGameId: game.apiGameId,
+    gameId: resolvedGameId,
+    gameName: resolvedGameName,
+    providerGameId: resolvedProviderGameId,
     provider: orderProvider,
-    providerFamily: game.providerFamily ?? 'topup',
-    productId: product.id,
-    productName: product.name,
-    productSku: product.sku,
-    productAmount: product.amount,
-    productBonus: product.bonus,
+    providerFamily: resolvedProviderFamily,
+    productId: resolvedProductId,
+    productName: resolvedProductName,
+    productSku: resolvedProductSku,
+    productAmount: resolvedProductAmount,
+    productBonus: resolvedProductBonus,
     fulfillment: effectiveFulfillment,
     playerId: playerData.playerId,
     playerId2: playerData.playerId2,
@@ -1268,28 +1822,42 @@ export async function manualCreateOrder(
       walletAppliedUsd: 0,
       amountDueUsd: totalUsd,
       rate,
-      totalBs: catalogTotalBs > 0 ? catalogTotalBs : amountBs,
+      totalBs: pricingTotalBs,
       couponCode: null,
       creatorCode: null,
       costUsd,
       profitUsd,
+      ...(overpaymentBs > 0 ? { overpaymentBs } : {}),
     },
     creator: null,
-    contactPhone: customer.phoneNormalized,
+    contactPhone: sanitizedContactPhone,
     deliveryEmail,
     emailsSent: [],
     payment: {
-      method: 'pagomovil_bdv',
-      reference: cleanRef,
-      reportedAmountBs: amountBs,
+      method: paymentMethod,
+      reference: refSet.primaryCleanRef || null,
+      reportedAmountBs: paidBs,
       partials: [],
-      paidBs: amountBs,
+      paidBs,
       verifiedAt: ts,
       verifiedBy: 'admin_manual',
-      bankAccountId: bankAccount.accountKey,
+      bankAccountId: ledgerMode === 'none' ? null : bankAccount.accountKey,
       attempts: 0,
-      providerResponse: null,
-      bankSnapshot,
+      providerResponse:
+        ledgerMode === 'none'
+          ? { source: orderSource, ledgerMode: 'none', paymentLabel }
+          : null,
+      bankSnapshot:
+        ledgerMode === 'none' && paymentMethod === 'binance_pay'
+          ? { code: 'BINANCE', name: paymentLabel || 'Binance Pay', idNumber: '', phone: '' }
+          : ledgerMode === 'none' && paymentMethod === 'wallet'
+            ? { code: 'WALLET', name: paymentLabel || 'Saldo a favor', idNumber: '', phone: '' }
+            : bankSnapshot,
+      ...(overpaymentBs > 0 ? { overpaymentBs } : {}),
+      ...(pendingRefundBs !== null ? { pendingRefundBs } : {}),
+      ...(refSet.alternateCleanRefs.length > 0
+        ? { alternateReferences: refSet.alternateCleanRefs }
+        : {}),
     },
     dispatch: {
       calls: plannedCalls,
@@ -1301,38 +1869,128 @@ export async function manualCreateOrder(
     status: orderStatus,
     metricsAccounted: isMarkCompleted,
     customerNote: null,
-    adminNote: cleanNote
-      ? `[Contingencia manual] ${cleanNote}`
-      : '[Contingencia manual] Orden creada desde panel Admin.',
+    adminNote: composedAdminNote,
+    ...(overpaymentBs > 0 ? { sobranteBs: overpaymentBs } : {}),
     createdAt: ts,
     updatedAt: ts,
     expiresAt: ts,
   };
 
+  const lockSource = explicitSource ?? CONTINGENCY_SOURCE;
+  const allLockIdsToRead = [
+    ...new Set([...refSet.lookupIds, ...discoveredPriorLockIds]),
+  ];
+  const relinkLockIds: string[] = [];
+  const writtenLockIds: string[] = [];
+
   await database.runTransaction(async (tx) => {
-    const lockSnaps = await Promise.all(lookupIds.map((id) => tx.get(pRefs.doc(id))));
-    for (const snap of lockSnaps) {
-      if (!snap.exists) continue;
-      throw buildLockConflictError(snap.id, snap.data() as Record<string, unknown> | undefined);
+    let txPreviousOrderId: string | null = null;
+    if (existingLedgerRef) {
+      const ledgerSnap = await tx.get(existingLedgerRef);
+      if (!ledgerSnap.exists) {
+        throw notFound('El ingreso de Caja Bs seleccionado no existe.');
+      }
+      const ledgerData = (ledgerSnap.data() ?? {}) as Record<string, unknown>;
+      if (
+        !bankLedgerService.isLedgerEntryLinkable({
+          type: ledgerData.type as never,
+          orderId: (ledgerData.orderId as string | null) ?? null,
+          orderCode: (ledgerData.orderCode as string | null) ?? null,
+        })
+      ) {
+        const label =
+          typeof ledgerData.orderCode === 'string' && ledgerData.orderCode
+            ? ledgerData.orderCode
+            : String(ledgerData.orderId ?? existingLedgerId);
+        throw conflict(
+          `Ese movimiento de Caja Bs ya está vinculado a la orden ${label}.`,
+          {
+            source: 'bankLedger',
+            existingLedgerId,
+            existingOrderId: (ledgerData.orderId as string | null) ?? null,
+            existingOrderCode: (ledgerData.orderCode as string | null) ?? null,
+          }
+        );
+      }
+      txPreviousOrderId = String(ledgerData.orderId ?? '').trim() || null;
+      if (txPreviousOrderId !== prePreviousOrderId) {
+        throw conflict(
+          'El movimiento de Caja Bs cambió durante la operación. Recarga e intenta de nuevo.'
+        );
+      }
     }
 
-    for (const lockId of writeIds) {
+    const lockSnaps =
+      allLockIdsToRead.length > 0
+        ? await Promise.all(allLockIdsToRead.map((id) => tx.get(pRefs.doc(id))))
+        : [];
+
+    const relinkSet = new Set<string>();
+    for (const snap of lockSnaps) {
+      if (!snap.exists) continue;
+      const snapData = (snap.data() ?? {}) as Record<string, unknown>;
+      const lockOwnerId = String(snapData.orderId ?? '').trim();
+      if (
+        ledgerMode === 'link_existing' &&
+        txPreviousOrderId &&
+        lockOwnerId === txPreviousOrderId
+      ) {
+        relinkSet.add(snap.id);
+        relinkLockIds.push(snap.id);
+        continue;
+      }
+      throw buildLockConflictError(snap.id, snapData);
+    }
+
+    // Preservar candados existentes del mismo pago (pabilo_id_*, bank_ref_*, cleanRef)
+    // actualizando únicamente su apuntador hacia la nueva orden.
+    for (const lockId of relinkSet) {
+      tx.set(
+        pRefs.doc(lockId),
+        {
+          orderId: orderRef.id,
+          orderCode,
+          previousOrderId: txPreviousOrderId,
+          updatedAt: ts,
+        },
+        { merge: true }
+      );
+      writtenLockIds.push(lockId);
+    }
+
+    // Crear candados faltantes para referencia principal y todas las alternas.
+    for (const [lockId, meta] of refSet.writeIdMeta.entries()) {
+      if (relinkSet.has(lockId)) continue;
       const isCanonical = lockId.startsWith('bank_ref_');
       tx.create(pRefs.doc(lockId), {
         orderId: orderRef.id,
         orderCode,
         uid: orderUid,
-        reference: cleanRef,
-        rawReference,
-        source: CONTINGENCY_SOURCE,
-        kind: isCanonical ? 'pabilo_canonical' : CONTINGENCY_SOURCE,
+        reference: meta.cleanRef,
+        rawReference: meta.rawReference,
+        ...(meta.isAlternate
+          ? { primaryReference: refSet.primaryCleanRef, isAlternate: true }
+          : {}),
+        source: lockSource,
+        kind: isCanonical ? 'pabilo_canonical' : lockSource,
         burnedBy: actor.uid,
         burnedByEmail: actor.email ?? null,
         burnedAt: ts,
         createdAt: ts,
-        amountBs,
-        bankAccountId: bankAccount.accountKey,
+        amountBs: paidBs,
+        bankAccountId: ledgerMode === 'none' ? null : bankAccount.accountKey,
         note: cleanNote,
+      });
+      writtenLockIds.push(lockId);
+    }
+
+    // Vincular en sitio el movimiento existente de Caja Bs sin duplicar ni alterar su monto.
+    if (existingLedgerRef) {
+      tx.update(existingLedgerRef, {
+        orderId: orderRef.id,
+        orderCode,
+        previousOrderId: txPreviousOrderId,
+        updatedAt: ts,
       });
     }
 
@@ -1341,33 +1999,36 @@ export async function manualCreateOrder(
 
   const createdOrder: Order = { id: orderRef.id, ...orderData };
 
-  // Registro en Caja Bs (idempotente).
+  // Registro en Caja Bs (solo en modo `create_new`; en `link_existing` ya se actualizó en sitio).
   let bankLedgerRecorded = false;
-  try {
-    const recordInflow = deps?.recordInflowFn ?? bankLedgerService.recordInflow;
-    const inflowRes = await recordInflow({
-      bankSnapshot,
-      fallbackBank: config.bank,
-      paymentMethod: 'pagomovil_bdv',
-      amountBs,
-      source: isMatchedWebUser ? 'web' : 'whatsapp',
-      orderId: createdOrder.id,
-      orderCode,
-      reference: cleanRef,
-      note: cleanNote
-        ? `Orden manual (contingencia): ${cleanNote}`
-        : `Orden manual creada desde Admin (${game.name} · ${product.name})`,
-      bcvRateSnapshot: rate,
-      createdAt: ts,
-      createdBy: actor.email || actor.uid,
-    });
-    bankLedgerRecorded = Boolean(inflowRes.recorded || inflowRes.duplicate);
-  } catch (err) {
-    log.warn('No se pudo registrar orden manual en bankLedger', {
-      orderId: createdOrder.id,
-      orderCode,
-      error: err instanceof Error ? err.message : String(err),
-    });
+  const bankLedgerLinked = ledgerMode === 'link_existing';
+  if (ledgerMode === 'create_new') {
+    try {
+      const recordInflow = deps?.recordInflowFn ?? bankLedgerService.recordInflow;
+      const inflowRes = await recordInflow({
+        bankSnapshot,
+        fallbackBank: config.bank,
+        paymentMethod,
+        amountBs: paidBs,
+        source: ledgerSource,
+        orderId: createdOrder.id,
+        orderCode,
+        reference: refSet.primaryCleanRef,
+        note: cleanNote
+          ? `Orden manual (${orderSource}): ${cleanNote}`
+          : `Orden manual creada desde Admin (${resolvedGameName} · ${resolvedProductName})`,
+        bcvRateSnapshot: rate,
+        createdAt: ts,
+        createdBy: actor.email || actor.uid,
+      });
+      bankLedgerRecorded = Boolean(inflowRes.recorded || inflowRes.duplicate);
+    } catch (err) {
+      log.warn('No se pudo registrar orden manual en bankLedger', {
+        orderId: createdOrder.id,
+        orderCode,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
 
   const addEventFn = deps?.addEventFn ?? addEvent;
@@ -1380,27 +2041,47 @@ export async function manualCreateOrder(
   const notifyFn = deps?.notifyFn ?? notifications.notify;
   const sendPushFn = deps?.sendOrderPushFn ?? pushNotifications.sendOrderPush;
 
+  const eventMessage = isMarkCompleted
+    ? `Orden manual creada por admin y marcada como completada (${itemMode === 'custom' ? 'producto manual' : orderSource}).${refSet.primaryCleanRef ? ` Ref: ${refSet.primaryCleanRef}.` : ''}${bankLedgerLinked ? ` Vinculada a Caja Bs (${existingLedgerId}).` : ''}${overpaymentBs > 0 ? ` Sobrante: ${overpaymentBs.toFixed(2)} Bs.` : ''}`
+    : isAwaitingManual
+      ? `Orden manual creada por admin en espera de entrega manual (${itemMode === 'custom' ? 'producto manual' : orderSource}).${refSet.primaryCleanRef ? ` Ref: ${refSet.primaryCleanRef}.` : ''}`
+      : `Orden manual creada por admin (contingencia). Ref: ${refSet.primaryCleanRef}.`;
+
   await Promise.all([
     Promise.resolve(
       addEventFn({
         orderId: createdOrder.id,
         type: 'order_created',
-        message: isMarkCompleted
-          ? `Orden manual creada por admin y marcada como completada (contingencia). Ref: ${cleanRef}.`
-          : `Orden manual creada por admin (contingencia). Ref: ${cleanRef}.`,
+        message: eventMessage,
         status: createdOrder.status,
         actor: 'admin',
         actorUid: actor.uid,
         data: {
-          reference: cleanRef,
-          amountBs,
-          bankAccountId: bankAccount.accountKey,
-          dispatchMode: input.dispatchMode,
+          itemMode,
+          source: orderSource,
+          ledgerMode,
+          linkedLedgerId: bankLedgerLinked ? existingLedgerId : null,
+          reference: refSet.primaryCleanRef || null,
+          alternateReferences: refSet.alternateCleanRefs,
+          relinkedLockIds: relinkLockIds,
+          amountBs: paidBs,
+          saleAmountBs,
+          paidBs,
+          overpaymentBs,
+          pendingRefundBs,
+          priceUsd: totalUsd,
+          costUsd,
+          profitUsd,
+          bankAccountId: ledgerMode === 'none' ? null : bankAccount.accountKey,
+          initialStatus: resolvedInitialStatus,
+          dispatchMode: effectiveDispatchMode,
           verifiedBy: 'admin_manual',
         },
       })
     ).catch(() => {}),
-    decrementOrderStockSafe(createdOrder, decrementStockFn).catch(() => {}),
+    itemMode === 'catalog'
+      ? decrementOrderStockSafe(createdOrder, decrementStockFn).catch(() => {})
+      : Promise.resolve(),
     Promise.resolve(trackEventFn({ type: 'order_created', order: createdOrder })).catch(() => {}),
     isMatchedWebUser
       ? Promise.resolve(registerCreatedFn(customer.uid!)).catch(() => {})
@@ -1415,25 +2096,30 @@ export async function manualCreateOrder(
       isMatchedWebUser
         ? Promise.resolve(registerPurchaseFn(customer.uid!, createdOrder.pricing.totalUsd)).catch(() => {})
         : Promise.resolve(),
-      incrementOrderGameSalesSafe(createdOrder, incrementGameSalesFn).catch(() => {}),
+      itemMode === 'catalog' || matchedCatalogGame
+        ? incrementOrderGameSalesSafe(createdOrder, incrementGameSalesFn).catch(() => {})
+        : Promise.resolve(),
       Promise.resolve(trackEventFn({ type: 'order_completed', order: createdOrder })).catch(() => {}),
-      Promise.resolve(sendEmailFn('delivered', createdOrder.id)).catch(() => {}),
-      isMatchedWebUser
+      // En ventas manuales nuevas (`custom` o `initialStatus` explícito) NO enviamos mensajes a clientes.
+      isLegacyContingencyCall
+        ? Promise.resolve(sendEmailFn('delivered', createdOrder.id)).catch(() => {})
+        : Promise.resolve(),
+      isLegacyContingencyCall && isMatchedWebUser
         ? Promise.resolve(
             notifyFn({
               uid: customer.uid!,
               title: '✅ ¡Tu recarga fue entregada!',
-              body: `Tu orden ${orderCode} (${product.name}) ya fue completada.`,
+              body: `Tu orden ${orderCode} (${resolvedProductName}) ya fue completada.`,
               type: 'order',
               link: `/orden/${createdOrder.id}`,
             })
           ).catch(() => {})
         : Promise.resolve(),
-      isMatchedWebUser
+      isLegacyContingencyCall && isMatchedWebUser
         ? Promise.resolve(
             sendPushFn(createdOrder, 'completed', {
               title: '✅ ¡Recarga completada!',
-              body: `Tu orden ${orderCode} (${product.name}) ya fue entregada.`,
+              body: `Tu orden ${orderCode} (${resolvedProductName}) ya fue entregada.`,
               type: 'order_completed',
               orderId: createdOrder.id,
               orderCode,
@@ -1442,7 +2128,7 @@ export async function manualCreateOrder(
           ).catch(() => {})
         : Promise.resolve(),
     ]);
-  } else {
+  } else if (isLegacyContingencyCall) {
     if (hasAutoItems(createdOrder)) {
       const dispatchFn = deps?.dispatchOrderFn ?? dispatchService.dispatchOrder;
       await dispatchFn(createdOrder.id, { actorUid: actor.uid });
@@ -1461,15 +2147,31 @@ export async function manualCreateOrder(
 
   return {
     order: finalOrder,
-    reference: cleanRef,
-    lockIds: writeIds,
-    amountBs,
-    bankAccountId: bankAccount.accountKey,
-    bankLabel: bankAccount.label,
-    dispatchMode: input.dispatchMode,
+    itemMode,
+    source: orderSource,
+    ledgerMode,
+    reference: refSet.primaryCleanRef,
+    alternateReferences: refSet.alternateCleanRefs,
+    lockIds: writtenLockIds,
+    relinkedLockIds: relinkLockIds,
+    amountBs: paidBs,
+    saleAmountBs,
+    paidBs,
+    overpaymentBs,
+    pendingRefundBs,
+    priceUsd: totalUsd,
+    costUsd,
+    profitUsd,
+    bankAccountId: ledgerMode === 'none' ? '' : bankAccount.accountKey,
+    bankLabel: ledgerMode === 'none' ? 'Sin Caja Bs' : bankAccount.label,
+    initialStatus: resolvedInitialStatus,
+    dispatchMode: effectiveDispatchMode,
     bankLedgerRecorded,
+    bankLedgerLinked,
+    linkedLedgerId: bankLedgerLinked ? existingLedgerId : null,
     dispatched,
     customerMatched: customer.matched,
     customerMatchedBy: customer.matchedBy,
+    matchedCatalogGame,
   };
 }
