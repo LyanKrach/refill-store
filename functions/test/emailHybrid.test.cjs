@@ -444,11 +444,14 @@ test('Unified Email dispatcher (Resend + Mailtrap Live + Mailgun + Gmail)', asyn
     assert.equal(emailService.isMailtrapAllowed(), false);
   });
 
-  await t.test('5. Prioridad configurable con MAIL_PROVIDERS_ORDER (mailgun -> resend -> gmail)', async () => {
+  await t.test('5. Prioridad configurable con MAIL_PROVIDERS_ORDER, default soporte.recargasrefillstore.com y alineación From/Reply-To', async () => {
+    delete process.env.MAILGUN_DOMAIN;
+    delete process.env.MAILGUN_BASE_URL;
     process.env.MAIL_PROVIDERS_ORDER = 'mailgun, resend, gmail';
     const res = await emailService.send(
       {
         to: 'cliente@gmail.com',
+        from: emailService.SALES_FROM,
         subject: 'Prueba orden',
         text: 'Hola',
         html: '<p>Hola</p>',
@@ -459,14 +462,34 @@ test('Unified Email dispatcher (Resend + Mailtrap Live + Mailgun + Gmail)', asyn
     assert.equal(res.provider, 'mailgun');
     assert.equal(res.fallbackUsed, false);
     assert.equal(fetchLog.length, 1);
+    assert.equal(
+      fetchLog[0].url,
+      'https://api.mailgun.net/v3/soporte.recargasrefillstore.com/messages'
+    );
+    const bodyParams = new URLSearchParams(fetchLog[0].body);
+    assert.equal(
+      bodyParams.get('from'),
+      'Refill Store <notificaciones@soporte.recargasrefillstore.com>'
+    );
+    assert.equal(bodyParams.get('h:Reply-To'), 'soporte@recargasrefillstore.com');
     assert.equal(transportLog.length, 0);
 
-    delete process.env.MAILGUN_DOMAIN;
+    // Si el From ya pertenece al subdominio de Mailgun, se preserva tal cual
+    assert.equal(
+      emailService.resolveMailgunFrom(
+        'Refill Store <alertas@soporte.recargasrefillstore.com>',
+        'soporte.recargasrefillstore.com'
+      ),
+      'Refill Store <alertas@soporte.recargasrefillstore.com>'
+    );
+
+    // Si MAILGUN_API_KEY es PENDIENTE, salta limpiamente a Resend
+    process.env.MAILGUN_API_KEY = 'PENDIENTE';
     fetchLog.length = 0;
     const resSkip = await emailService.send(
       {
         to: 'cliente@gmail.com',
-        subject: 'Prueba sin dominio',
+        subject: 'Prueba placeholder',
         text: 'Hola',
         html: '<p>Hola</p>',
       },
@@ -476,6 +499,19 @@ test('Unified Email dispatcher (Resend + Mailtrap Live + Mailgun + Gmail)', asyn
     assert.equal(resSkip.provider, 'resend');
     assert.equal(resSkip.fallbackUsed, true);
     assert.equal(fetchLog.length, 0);
+
+    // verifyConnection() en producción reporta los 4 proveedores activos
+    process.env.NODE_ENV = 'production';
+    delete process.env.MAIL_PROVIDERS_ORDER;
+    process.env.MAILGUN_API_KEY = 'mg_secret_test_key_1234';
+    const status = await emailService.verifyConnection();
+    assert.equal(status.ok, true);
+    assert.equal(status.message, null);
+    assert.deepEqual(status.activeProviders, ['resend', 'mailtrap', 'mailgun', 'gmail']);
+    assert.equal(
+      fetchLog[0].url,
+      'https://api.mailgun.net/v3/domains/soporte.recargasrefillstore.com'
+    );
   });
 
   await t.test('6. Error permanente de destinatario inválido (550 Invalid to) NO dispara failover', async () => {

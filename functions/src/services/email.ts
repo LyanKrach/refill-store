@@ -20,6 +20,8 @@ import {
   MAILGUN_API_KEY,
   MAILTRAP_SMTP_PASS,
   RESEND_API_KEY,
+  mailgunBaseUrl,
+  mailgunDomain,
 } from '../config/env';
 import { log } from '../lib/logger';
 import { getConfig } from './settings';
@@ -177,16 +179,37 @@ function getResendApiKey(): string {
   return readSecretOrEnv(RESEND_API_KEY, ['RESEND_API_KEY', 'SMTP_PASS']);
 }
 
+function extractEmailAddress(header: string): string {
+  const match = header.match(/<([^>]+)>/);
+  return (match ? match[1] : header).trim();
+}
+
+/**
+ * Alinea el remitente `From` de Mailgun con el dominio verificado en `MAILGUN_DOMAIN`
+ * (ej. `Refill Store <notificaciones@soporte.recargasrefillstore.com>`) para SPF/DKIM.
+ */
+export function resolveMailgunFrom(requestedFrom: string, domain: string): string {
+  const cleanDomain = domain.trim().toLowerCase();
+  const address = extractEmailAddress(requestedFrom).toLowerCase();
+  if (cleanDomain && address.endsWith(`@${cleanDomain}`)) {
+    return requestedFrom;
+  }
+  const displayNameMatch = requestedFrom.match(/^([^<]+)</);
+  const displayName =
+    (displayNameMatch ? displayNameMatch[1] : 'Refill Store').trim() || 'Refill Store';
+  return `${displayName} <notificaciones@${cleanDomain}>`;
+}
+
 function getMailgunApiKey(): string {
   return readSecretOrEnv(MAILGUN_API_KEY, ['MAILGUN_API_KEY']);
 }
 
 function getMailgunConfig(): { apiKey: string; domain: string; baseUrl: string } | null {
   const apiKey = getMailgunApiKey();
-  const domain = (process.env.MAILGUN_DOMAIN || '').trim();
+  const domain = mailgunDomain();
   if (!apiKey || !domain) return null;
 
-  const rawBase = (process.env.MAILGUN_BASE_URL || DEFAULT_MAILGUN_BASE_URL).trim();
+  const rawBase = mailgunBaseUrl();
   const normalizedBase = /^https?:\/\//i.test(rawBase)
     ? rawBase.replace(/\/+$/, '')
     : DEFAULT_MAILGUN_BASE_URL;
@@ -574,8 +597,13 @@ export async function send(
       continue;
     }
 
+    const mgConfig = provider === 'mailgun' ? getMailgunConfig() : null;
     const effectiveFrom =
-      provider === 'gmail' ? `Refill Store <${resolveGmailUser(config)}>` : from;
+      provider === 'gmail'
+        ? `Refill Store <${resolveGmailUser(config)}>`
+        : provider === 'mailgun' && mgConfig
+          ? resolveMailgunFrom(from, mgConfig.domain)
+          : from;
 
     const mailOptions = {
       from: effectiveFrom,
@@ -715,7 +743,11 @@ export async function send(
 }
 
 /** Comprueba conectividad de los proveedores elegibles y configurados, para el panel. */
-export async function verifyConnection(): Promise<{ ok: boolean; message: string | null }> {
+export async function verifyConnection(): Promise<{
+  ok: boolean;
+  message: string | null;
+  activeProviders: EmailProvider[];
+}> {
   const mailtrapAllowed = isMailtrapAllowed();
   const candidates = Array.from(
     new Set<EmailProvider>([
@@ -730,6 +762,7 @@ export async function verifyConnection(): Promise<{ ok: boolean; message: string
     return {
       ok: false,
       message: `Sin proveedores de correo configurados (${eligible.map(missingCredentialReason).join(', ')}).`,
+      activeProviders: [],
     };
   }
 
@@ -767,11 +800,13 @@ export async function verifyConnection(): Promise<{ ok: boolean; message: string
         failures.length > 0
           ? `Activos: ${successes.join(', ')}. Alertas: ${failures.join(' | ')}`
           : null,
+      activeProviders: successes,
     };
   }
 
   return {
     ok: false,
     message: `Ningún proveedor de correo aceptó la conexión (${failures.join(' | ')}).`,
+    activeProviders: [],
   };
 }

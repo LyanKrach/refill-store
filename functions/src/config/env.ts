@@ -76,8 +76,7 @@ export const RESEND_API_KEY = defineSecret('RESEND_API_KEY');
 
 /**
  * API Key de Mailgun para envío HTTP transaccional (`POST /v3/{domain}/messages`).
- * Variables no secretas opcionales: `MAILGUN_DOMAIN` (requerida para activar)
- * y `MAILGUN_BASE_URL` (`https://api.mailgun.net` US por defecto, o `https://api.eu.mailgun.net` EU).
+ * Valores no secretos con default seguro en `mailgunDomain()` / `mailgunBaseUrl()`.
  *
  *   firebase functions:secrets:set MAILGUN_API_KEY --project refill-e254f
  */
@@ -151,6 +150,14 @@ const fromEnv = (name: string, fallback: string): string => {
 };
 
 export const pabiloBaseUrl = () => fromEnv('PABILO_BASE_URL', 'https://api.pabilo.app');
+
+/** Dominio verificado en Mailgun (no secreto). */
+export const mailgunDomain = () =>
+  fromEnv('MAILGUN_DOMAIN', 'soporte.recargasrefillstore.com');
+
+/** URL base de la API HTTP de Mailgun (US por defecto; EU: `https://api.eu.mailgun.net`). */
+export const mailgunBaseUrl = () =>
+  fromEnv('MAILGUN_BASE_URL', 'https://api.mailgun.net');
 
 /** Token para el segundo bot de Telegram (Soporte al cliente y administración rápida). */
 export const telegramSupportBotToken = (): string => {

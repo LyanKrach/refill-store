@@ -2486,6 +2486,7 @@ adminRouter.get(
       fromAddress: config.email?.fromAddress ?? '',
       reachable: conexion.ok,
       message: conexion.message,
+      activeProviders: conexion.activeProviders,
     });
   })
 );
