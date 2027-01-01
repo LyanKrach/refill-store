@@ -75,15 +75,26 @@ export const TELEGRAM_SUPPORT_WEBHOOK_SECRET = defineSecret('TELEGRAM_SUPPORT_WE
 export const RESEND_API_KEY = defineSecret('RESEND_API_KEY');
 
 /**
- * Token/Password SMTP de Mailtrap (`live.smtp.mailtrap.io`) para envíos masivos
- * y failover automático junto a Resend.
+ * API Key de Mailgun para envío HTTP transaccional (`POST /v3/{domain}/messages`).
+ * Variables no secretas opcionales: `MAILGUN_DOMAIN` (requerida para activar)
+ * y `MAILGUN_BASE_URL` (`https://api.mailgun.net` US por defecto, o `https://api.eu.mailgun.net` EU).
+ *
+ *   firebase functions:secrets:set MAILGUN_API_KEY --project refill-e254f
+ */
+export const MAILGUN_API_KEY = defineSecret('MAILGUN_API_KEY');
+
+/**
+ * Token/Password SMTP de Mailtrap (`live.smtp.mailtrap.io`).
+ * En producción solo permite `live.smtp.mailtrap.io` (hosts sandbox quedan bloqueados).
+ * Fuera de producción requiere `MAILTRAP_ENABLED=true`.
  *
  *   firebase functions:secrets:set MAILTRAP_SMTP_PASS
  */
 export const MAILTRAP_SMTP_PASS = defineSecret('MAILTRAP_SMTP_PASS');
 
 /**
- * Contraseña de aplicación de Gmail (legado).
+ * Contraseña de aplicación de Gmail (`smtp.gmail.com:465`) usada como fallback.
+ * Usuario SMTP configurable vía `GMAIL_USER` (por defecto `soporterefillstore@gmail.com`).
  *
  *   firebase functions:secrets:set GMAIL_APP_PASSWORD
  */
@@ -122,6 +133,7 @@ export const API_SECRETS = [
   FF_PROFILE_API_KEY,
   TELEGRAM_BOT_TOKEN,
   RESEND_API_KEY,
+  MAILGUN_API_KEY,
   MAILTRAP_SMTP_PASS,
   GMAIL_APP_PASSWORD,
   SYNC_SECRET_KEY,

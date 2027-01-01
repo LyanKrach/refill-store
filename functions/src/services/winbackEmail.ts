@@ -179,7 +179,10 @@ export async function runWinbackEmails(): Promise<WinbackResult> {
         result.failed += 1;
         // Sin credenciales o con el correo apagado, insistir con el resto es inútil.
         if (
+          sent.reason?.includes('sin proveedores de correo') ||
           sent.reason?.includes('RESEND_API_KEY') ||
+          sent.reason?.includes('MAILGUN_API_KEY') ||
+          sent.reason?.includes('GMAIL_APP_PASSWORD') ||
           sent.reason?.includes('MAILTRAP_SMTP_PASS') ||
           sent.reason?.includes('desactivado')
         ) {

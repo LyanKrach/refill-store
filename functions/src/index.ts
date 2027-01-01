@@ -18,6 +18,7 @@ import {
   CENTRAL_ONE_API_KEY,
   FF_PROFILE_API_KEY,
   GMAIL_APP_PASSWORD,
+  MAILGUN_API_KEY,
   MAILTRAP_SMTP_PASS,
   PABILO_API_KEY,
   REGION,
@@ -85,6 +86,7 @@ export const expireOrders = onSchedule(
       FF_PROFILE_API_KEY,
       TELEGRAM_BOT_TOKEN,
       RESEND_API_KEY,
+      MAILGUN_API_KEY,
       MAILTRAP_SMTP_PASS,
       GMAIL_APP_PASSWORD,
     ],
@@ -110,7 +112,7 @@ export const sendWinbackEmails = onSchedule(
     schedule: 'every day 11:00',
     timeZone: STORE_TIMEZONE,
     timeoutSeconds: 300,
-    secrets: [RESEND_API_KEY, MAILTRAP_SMTP_PASS, GMAIL_APP_PASSWORD],
+    secrets: [RESEND_API_KEY, MAILGUN_API_KEY, MAILTRAP_SMTP_PASS, GMAIL_APP_PASSWORD],
   },
   async () => {
     await runWinbackEmails();
@@ -136,6 +138,7 @@ export const resolveDispatches = onSchedule(
       FF_PROFILE_API_KEY,
       TELEGRAM_BOT_TOKEN,
       RESEND_API_KEY,
+      MAILGUN_API_KEY,
       MAILTRAP_SMTP_PASS,
       GMAIL_APP_PASSWORD,
     ],

@@ -2435,7 +2435,7 @@ adminRouter.post(
     if (!targetEmail) throw failedPrecondition('Tu usuario no tiene correo al que enviar.');
 
     const conexion = await emailService.verifyConnection();
-    if (!conexion.ok) throw failedPrecondition(conexion.message ?? 'Resend rechazó la conexión.');
+    if (!conexion.ok) throw failedPrecondition(conexion.message ?? 'Ningún proveedor de correo aceptó la conexión.');
 
     const order = body.orderId
       ? await ordersService.getOrder(body.orderId)
