@@ -833,13 +833,81 @@ export async function syncWhatsappOrder(rawInput: unknown): Promise<SyncWhatsapp
     for (const id of providerLockIds) lockIds.add(id);
     const lockRefs = [...lockIds].filter(Boolean).map((id) => paymentRefs().doc(id));
     const lockSnaps = await Promise.all(lockRefs.map((lockRef) => tx.get(lockRef)));
+    const cmpOrderIdsToCheck = new Set<string>();
+    const parsedLockMeta: Array<{
+      lockId: string;
+      existingOrderId: string;
+      isEphemeralCmpCandidate: boolean;
+    }> = [];
     for (const snap of lockSnaps) {
       if (!snap.exists) continue;
-      const data = snap.data() as { orderId?: string } | undefined;
-      if (data?.orderId !== orderId) {
-        throw failedPrecondition(
-          'La referencia bancaria ya está asociada a otra orden. Contacta al soporte.'
-        );
+      const data = snap.data() as {
+        orderId?: string;
+        canal?: string;
+        source?: string;
+        reference?: string;
+        pabiloId?: string;
+        bankReferenceId?: string;
+      } | undefined;
+      const existingOrderId = typeof data?.orderId === 'string' ? data.orderId.trim() : '';
+      if (existingOrderId === orderId) continue;
+
+      const normalizedLockRef =
+        typeof data?.reference === 'string' && data.reference.trim()
+          ? normalizeReference(data.reference)
+          : '';
+      const lockPabiloDocId =
+        typeof data?.pabiloId === 'string' && data.pabiloId.trim()
+          ? `pabilo_id_${data.pabiloId.trim()}`
+          : '';
+      const lockBankDocId =
+        typeof data?.bankReferenceId === 'string' && data.bankReferenceId.trim()
+          ? `bank_ref_${normalizeReference(data.bankReferenceId)}`
+          : '';
+      const samePaymentIdentity = Boolean(
+        (normalizedLockRef && (normalizedLockRef === cleanRef || normalizedLockRef === normalizeReference(effectiveRef))) ||
+        (lockPabiloDocId && providerLockIds.has(lockPabiloDocId)) ||
+        (lockBankDocId && (providerLockIds.has(lockBankDocId) || lockIds.has(lockBankDocId)))
+      );
+      const isWhatsappEphemeralCmp = Boolean(
+        existingOrderId.startsWith('cmp_') &&
+        data?.canal === 'WHATSAPP' &&
+        (!data?.source || data.source === 'whatsapp_pabilo' || data.source === 'whatsapp_pabilo_partial') &&
+        samePaymentIdentity
+      );
+      const isSameWhatsappCanonical = Boolean(
+        existingOrderId.startsWith('wa_') &&
+        data?.canal === 'WHATSAPP' &&
+        normalizeReference(existingOrderId.slice(3)) === cleanRef &&
+        samePaymentIdentity
+      );
+
+      if (isWhatsappEphemeralCmp || isSameWhatsappCanonical) {
+        if (isWhatsappEphemeralCmp) {
+          cmpOrderIdsToCheck.add(existingOrderId);
+        }
+        parsedLockMeta.push({
+          lockId: snap.id,
+          existingOrderId,
+          isEphemeralCmpCandidate: isWhatsappEphemeralCmp,
+        });
+        continue;
+      }
+
+      throw failedPrecondition(
+        'La referencia bancaria ya está asociada a otra orden. Contacta al soporte.'
+      );
+    }
+    if (cmpOrderIdsToCheck.size > 0) {
+      const cmpIds = [...cmpOrderIdsToCheck];
+      const cmpSnaps = await Promise.all(cmpIds.map((id) => tx.get(orders().doc(id))));
+      const existingRealCmpIds = new Set(cmpSnaps.filter((s) => s.exists).map((s) => s.id));
+      for (const meta of parsedLockMeta) {
+        if (meta.isEphemeralCmpCandidate && existingRealCmpIds.has(meta.existingOrderId)) {
+          throw failedPrecondition(
+            'La referencia bancaria ya está asociada a otra orden. Contacta al soporte.'
+          );
+        }
       }
     }
 

@@ -1221,6 +1221,92 @@ test('syncWhatsappOrder enlaza orderId y orderCode en bankLedger cmp_* existente
   assert.ok(updated.updatedAt);
 });
 
+test('syncWhatsappOrder promueve candados efímeros cmp_* de WhatsApp a wa_* sin devolver 409 y sigue bloqueando conflictos reales', async () => {
+  const ref = '008597048661';
+  const cleanRef = '8597048661';
+  const cmpId = 'cmp_1798810040804_z893i6';
+  const pabiloId = '6b37a9b6a89763f959b0322c';
+  const bankRef = '677297048661';
+
+  for (const [docId, extra] of [
+    [cleanRef, { reference: cleanRef }],
+    [`bank_ref_${cleanRef}`, { reference: cleanRef }],
+    [`pabilo_id_${pabiloId}`, { reference: cleanRef, pabiloId }],
+    [`bank_ref_${bankRef}`, { reference: cleanRef, bankReferenceId: bankRef }],
+  ]) {
+    store.set(`paymentRefs/${docId}`, {
+      orderId: cmpId,
+      orderCode: cmpId,
+      canal: 'WHATSAPP',
+      source: 'whatsapp_pabilo',
+      amountBs: 3899.23,
+      createdAt: Timestamp.now(),
+      ...extra,
+    });
+  }
+
+  const res = await syncWhatsappOrder({
+    referencia: ref,
+    canal: 'WHATSAPP',
+    origen: 'WHATSAPP',
+    clienteContacto: '584122810655@s.whatsapp.net',
+    clienteNombre: 'Kzz',
+    juego: 'Blood Strike',
+    gameId: 'blood-strike',
+    paqueteNombre: '425 Oro',
+    playerId: '825204016367',
+    montoBs: 3899.23,
+    tasaBcv: 1036.34,
+    montoUsd: 3.76,
+    costoProveedorUsd: 2.82,
+    tipoDespacho: 'AUTOMATICO',
+    estado: 'COMPLETADO',
+    subOrdenes: [],
+    providerResponse: {
+      data: {
+        user_bank_payment: {
+          id: pabiloId,
+          bank_reference_id: `0${bankRef}`,
+        },
+      },
+    },
+  });
+
+  assert.equal(res.orderId, `wa_${cleanRef}`);
+  assert.equal(store.get(`paymentRefs/${cleanRef}`).orderId, `wa_${cleanRef}`);
+  assert.equal(store.get(`paymentRefs/pabilo_id_${pabiloId}`).orderId, `wa_${cleanRef}`);
+
+  // Conflicto real con orden web existente DEBE seguir rechazando con failed-precondition
+  const conflictRef = '009988776655';
+  const conflictClean = '9988776655';
+  store.set(`paymentRefs/${conflictClean}`, {
+    orderId: 'web_order_real_1',
+    orderCode: 'RF-123456',
+    canal: 'WEB',
+    reference: conflictClean,
+    createdAt: Timestamp.now(),
+  });
+  await assert.rejects(
+    () =>
+      syncWhatsappOrder({
+        referencia: conflictRef,
+        canal: 'WHATSAPP',
+        origen: 'WHATSAPP',
+        clienteContacto: '584122810655@s.whatsapp.net',
+        juego: 'Blood Strike',
+        paqueteNombre: '105 Oro',
+        playerId: '825204016367',
+        montoBs: 950,
+        tasaBcv: 1036.34,
+        montoUsd: 0.92,
+        tipoDespacho: 'AUTOMATICO',
+        estado: 'COMPLETADO',
+        subOrdenes: [],
+      }),
+    /asociada a otra orden/i
+  );
+});
+
 function round2(n) {
   return Math.round(n * 100) / 100;
 }
