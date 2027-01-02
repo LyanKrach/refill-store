@@ -204,6 +204,8 @@ export interface Product {
   bonus: number;
   costUsd: number;
   priceUsd: number;
+  pricingMode?: ProductPricingMode | null;
+  fixedProfitUsd?: number | null;
   compareAtUsd: number | null;
   calls: DispatchCall[];
   imageUrl: string;

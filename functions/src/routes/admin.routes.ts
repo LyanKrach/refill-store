@@ -35,7 +35,13 @@ import {
 import { slugify } from '../lib/ids';
 import { normalizeExtraCurrencies } from '../lib/currencyVisual';
 import type { NonDirectPricingRule, ProductPricingMode } from '../types/models';
-import { MAX_DISCOUNT_PERCENT, TIER_ORDER, isDirectRechargeGame, normalizeLadder } from '../lib/tiers';
+import {
+  MAX_DISCOUNT_PERCENT,
+  TIER_ORDER,
+  appliesNonDirectTieredPricing,
+  isStreamingOrAiProduct,
+  normalizeLadder,
+} from '../lib/tiers';
 import { requireAuth, requireStaff, requireAdmin, currentUser } from '../middleware/auth';
 import { rateLimit } from '../middleware/rateLimit';
 import * as ordersService from '../services/orders';
@@ -1478,11 +1484,16 @@ adminRouter.post(
 
     const game = await catalog.getGame(body.gameId);
     const config = await getConfig();
-    const isDirect = isDirectRechargeGame(game, {
+    const productCtx = {
+      gameId: body.gameId,
       fulfillment: effectiveProductFulfillment,
       loyaltyDiscountGroup: body.loyaltyDiscountGroup ?? null,
-    });
+    };
+    const isManualStreamingOrAi = isStreamingOrAiProduct(game, productCtx);
+    const appliesTiered = appliesNonDirectTieredPricing(game, productCtx);
     const nonDirectRule = normalizeNonDirectPricing(config.nonDirectPricing);
+    const requestedPriceUsd = round(body.priceUsd, 2);
+    const requestedCostUsd = round(body.costUsd, 4);
     const resolvedPrice = resolveProductPriceWithRule({
       costUsd: body.costUsd,
       marginPercent: config.pricing.defaultMarginPercent,
@@ -1490,9 +1501,42 @@ adminRouter.post(
       pricingMode: body.pricingMode,
       fixedProfitUsd: body.fixedProfitUsd,
       priceLocked: body.priceLocked === true,
-      isDirectGame: isDirect,
+      isDirectGame: !appliesTiered,
       nonDirectPricing: nonDirectRule,
     });
+    const explicitNonDirectOverride =
+      !isManualStreamingOrAi &&
+      appliesTiered &&
+      nonDirectRule.enabled &&
+      body.pricingMode !== 'non_direct_tiered_profit' &&
+      !(body.pricingMode === 'fixed_profit_usd' && (body.fixedProfitUsd ?? 0) > 0 && body.priceLocked === true) &&
+      requestedPriceUsd !== resolvedPrice.priceUsd;
+
+    let finalPriceUsd: number;
+    let finalPricingMode: ProductPricingMode | undefined;
+    let finalFixedProfitUsd: number | null | undefined =
+      body.fixedProfitUsd !== undefined
+        ? body.fixedProfitUsd === null
+          ? null
+          : round(body.fixedProfitUsd, 4)
+        : undefined;
+    let finalPriceLocked: boolean | undefined;
+
+    if (isManualStreamingOrAi || explicitNonDirectOverride) {
+      finalPriceUsd = requestedPriceUsd;
+      finalPricingMode = 'fixed_profit_usd';
+      finalFixedProfitUsd = requestedCostUsd > 0 ? round(requestedPriceUsd - requestedCostUsd, 4) : null;
+      finalPriceLocked = true;
+    } else if (
+      resolvedPrice.pricingModeUsed === 'fixed_profit_usd' ||
+      resolvedPrice.pricingModeUsed === 'non_direct_tiered_profit'
+    ) {
+      finalPriceUsd = resolvedPrice.priceUsd;
+      finalPricingMode = body.pricingMode ?? resolvedPrice.pricingModeUsed;
+    } else {
+      finalPriceUsd = requestedPriceUsd;
+      finalPricingMode = body.pricingMode;
+    }
 
     const id = slugify(body.id || body.sku);
     const existing = await products().doc(id).get();
@@ -1514,20 +1558,11 @@ adminRouter.post(
       ...(targetFields !== undefined ? { targetFields } : {}),
       amount: body.amount,
       bonus: body.bonus,
-      costUsd: round(body.costUsd, 4),
-      priceUsd:
-        resolvedPrice.pricingModeUsed === 'fixed_profit_usd' ||
-        resolvedPrice.pricingModeUsed === 'non_direct_tiered_profit'
-          ? resolvedPrice.priceUsd
-          : round(body.priceUsd, 2),
-      ...(body.pricingMode !== undefined
-        ? { pricingMode: body.pricingMode }
-        : resolvedPrice.pricingModeUsed === 'non_direct_tiered_profit'
-          ? { pricingMode: 'non_direct_tiered_profit' }
-          : {}),
-      ...(body.fixedProfitUsd !== undefined
-        ? { fixedProfitUsd: body.fixedProfitUsd === null ? null : round(body.fixedProfitUsd, 4) }
-        : {}),
+      costUsd: requestedCostUsd,
+      priceUsd: finalPriceUsd,
+      ...(finalPricingMode !== undefined ? { pricingMode: finalPricingMode } : {}),
+      ...(finalFixedProfitUsd !== undefined ? { fixedProfitUsd: finalFixedProfitUsd } : {}),
+      ...(finalPriceLocked !== undefined ? { priceLocked: finalPriceLocked } : {}),
       ...(body.loyaltyDiscountGroup !== undefined
         ? { loyaltyDiscountGroup: body.loyaltyDiscountGroup }
         : {}),
@@ -1608,36 +1643,71 @@ adminRouter.patch(
     const nextPricingMode: ProductPricingMode = body.pricingMode ?? current.pricingMode ?? 'markup_pct';
     const nextFixedProfit =
       body.fixedProfitUsd !== undefined ? body.fixedProfitUsd : (current.fixedProfitUsd ?? null);
-    const effectiveCostForFixed = body.costUsd ?? current.costUsd;
+    const effectiveCostForFixed = round(body.costUsd ?? current.costUsd, 4);
     const decisions = centralOneAdminDecisions(current, body);
     const nextPriceLocked =
       decisions.priceLocked !== undefined ? decisions.priceLocked : current.priceLocked === true;
     const targetGame = await catalog.getGame(body.gameId ?? current.gameId);
     const configForPrice = await getConfig();
-    const isDirect = isDirectRechargeGame(targetGame, {
+    const productCtx = {
+      gameId: targetGame.id,
       fulfillment: body.fulfillment ?? current.fulfillment,
       requiresDeliveryEmail: current.requiresDeliveryEmail,
       loyaltyDiscountGroup:
         body.loyaltyDiscountGroup !== undefined
           ? body.loyaltyDiscountGroup
           : (current.loyaltyDiscountGroup ?? null),
-    });
+    };
+    const isManualStreamingOrAi = isStreamingOrAiProduct(targetGame, productCtx);
+    const appliesTiered = appliesNonDirectTieredPricing(targetGame, productCtx);
     const nonDirectRule = normalizeNonDirectPricing(configForPrice.nonDirectPricing);
-    if (
+    const requestedPriceUsd = body.priceUsd !== undefined ? round(body.priceUsd, 2) : undefined;
+    const explicitPriceChanged =
+      requestedPriceUsd !== undefined && requestedPriceUsd !== round(current.priceUsd, 2);
+    let explicitPriceLock: boolean | undefined;
+
+    if (isManualStreamingOrAi) {
+      const finalPriceUsd = requestedPriceUsd ?? round(current.priceUsd, 2);
+      patch.priceUsd = finalPriceUsd;
+      patch.pricingMode = 'fixed_profit_usd';
+      patch.fixedProfitUsd =
+        effectiveCostForFixed > 0 ? round(finalPriceUsd - effectiveCostForFixed, 4) : null;
+      explicitPriceLock = true;
+    } else if (
+      appliesTiered &&
+      nonDirectRule.enabled &&
+      explicitPriceChanged &&
+      body.pricingMode !== 'non_direct_tiered_profit' &&
+      decisions.priceLocked !== false
+    ) {
+      // En no-directos con regla por tramos (ej. Gift Cards), un cambio explícito de
+      // `priceUsd` se respeta y se convierte en override bloqueado `fixed_profit_usd`.
+      patch.priceUsd = requestedPriceUsd;
+      patch.pricingMode = 'fixed_profit_usd';
+      patch.fixedProfitUsd =
+        effectiveCostForFixed > 0 ? round(requestedPriceUsd - effectiveCostForFixed, 4) : null;
+      explicitPriceLock = true;
+    } else if (
       body.costUsd !== undefined ||
       body.pricingMode !== undefined ||
       body.fixedProfitUsd !== undefined ||
       body.loyaltyDiscountGroup !== undefined ||
       decisions.priceLocked === false
     ) {
+      const unlockedMode: ProductPricingMode =
+        decisions.priceLocked === false && body.pricingMode === undefined && appliesTiered && nonDirectRule.enabled
+          ? 'non_direct_tiered_profit'
+          : nextPricingMode;
+      const unlockedFixedProfit =
+        decisions.priceLocked === false && body.fixedProfitUsd === undefined ? null : nextFixedProfit;
       const ruleResult = resolveProductPriceWithRule({
         costUsd: effectiveCostForFixed,
         marginPercent: configForPrice.pricing.defaultMarginPercent,
         roundToUsd: configForPrice.pricing.roundToUsd,
-        pricingMode: nextPricingMode,
-        fixedProfitUsd: nextFixedProfit,
+        pricingMode: unlockedMode,
+        fixedProfitUsd: unlockedFixedProfit,
         priceLocked: nextPriceLocked === true,
-        isDirectGame: isDirect,
+        isDirectGame: !appliesTiered,
         nonDirectPricing: nonDirectRule,
       });
       if (
@@ -1646,6 +1716,9 @@ adminRouter.patch(
       ) {
         patch.priceUsd = ruleResult.priceUsd;
         patch.pricingMode = ruleResult.pricingModeUsed;
+        if (decisions.priceLocked === false && ruleResult.pricingModeUsed === 'non_direct_tiered_profit') {
+          patch.fixedProfitUsd = null;
+        }
       } else if (decisions.priceLocked === false && effectiveCostForFixed > 0) {
         patch.priceUsd = ruleResult.priceUsd;
       }
@@ -1655,6 +1728,9 @@ adminRouter.patch(
     delete patch.priceLocked;
     delete patch.adminDisabled;
     Object.assign(patch, decisions);
+    if (explicitPriceLock !== undefined) {
+      patch.priceLocked = explicitPriceLock;
+    }
 
     await products().doc(id).set(patch, { merge: true });
     if (decisions.adminDisabled !== undefined) {
@@ -1818,16 +1894,18 @@ adminRouter.post(
             id: product.id,
             name: product.name,
             from: product.priceUsd,
-            to: resolveProductPriceWithRule({
-              costUsd: product.costUsd,
-              marginPercent: body.marginPercent,
-              roundToUsd: config.pricing.roundToUsd,
-              pricingMode: product.pricingMode,
-              fixedProfitUsd: product.fixedProfitUsd,
-              priceLocked: product.priceLocked === true,
-              isDirectGame: isDirectRechargeGame(game, product),
-              nonDirectPricing: nonDirectRule,
-            }).priceUsd,
+            to: isStreamingOrAiProduct(game, product)
+              ? product.priceUsd
+              : resolveProductPriceWithRule({
+                  costUsd: product.costUsd,
+                  marginPercent: body.marginPercent,
+                  roundToUsd: config.pricing.roundToUsd,
+                  pricingMode: product.pricingMode,
+                  fixedProfitUsd: product.fixedProfitUsd,
+                  priceLocked: product.priceLocked === true,
+                  isDirectGame: !appliesNonDirectTieredPricing(game, product),
+                  nonDirectPricing: nonDirectRule,
+                }).priceUsd,
           };
         }),
       });

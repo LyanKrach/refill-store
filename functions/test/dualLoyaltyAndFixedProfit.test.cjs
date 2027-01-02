@@ -681,6 +681,27 @@ test('8) Endpoints admin non-direct-pricing validan, guardan y ejecutan reprice 
     priceLocked: false,
     priceUsd: 67.07,
   });
+  // Agregar Gift Card con override manual bloqueado para validar skippedLocked
+  store.set('products/steam-us-100-locked', {
+    id: 'steam-us-100-locked',
+    gameId: 'steam-us',
+    sku: 'STEAM-US-100',
+    name: '100 USD Locked',
+    fulfillment: 'auto',
+    manualFlow: 'notify',
+    kind: 'package',
+    amount: 100,
+    bonus: 0,
+    costUsd: 100.0,
+    priceUsd: 110.0,
+    pricingMode: 'fixed_profit_usd',
+    fixedProfitUsd: 10.0,
+    priceLocked: true,
+    active: true,
+    calls: [{ packageId: 'steam-offer-100', quantity: 1, provider: 'centralone', targetFields: [] }],
+    createdAt: Timestamp.now(),
+    updatedAt: Timestamp.now(),
+  });
   // Agregar producto con override manual bloqueado en Netflix
   store.set('products/netflix-vip-locked', {
     id: 'netflix-vip-locked',
@@ -786,10 +807,15 @@ test('8) Endpoints admin non-direct-pricing validan, guardan y ejecutan reprice 
     assert.equal(steam.priceBs, 56590);
     assert.equal(store.get('games/steam-us').minPriceUsd, 56.59);
 
-    // Netflix 1M ($3 cost) -> +$0.25 = $3.25
+    // Gift Card con override bloqueado se mantiene intacta
+    const steamLocked = store.get('products/steam-us-100-locked');
+    assert.equal(steamLocked.priceUsd, 110.0);
+    assert.equal(steamLocked.pricingMode, 'fixed_profit_usd');
+
+    // Netflix (Streaming) queda excluido de non_direct_tiered_profit y no se pisa
     const nf = store.get('products/netflix-1m');
-    assert.equal(nf.priceUsd, 3.25);
-    assert.equal(nf.pricingMode, 'non_direct_tiered_profit');
+    assert.equal(nf.priceUsd, 10.0);
+    assert.equal(nf.pricingMode, undefined);
 
     // Netflix VIP locked ($8 cost, fixed $7) se mantuvo en $15.00
     const nfLocked = store.get('products/netflix-vip-locked');
@@ -803,5 +829,320 @@ test('8) Endpoints admin non-direct-pricing validan, guardan y ejecutan reprice 
     server.close();
     firebaseModule.auth = origAuth;
     settings.updateConfig = origUpdateConfig;
+  }
+});
+
+test('9) Streaming e IA se editan/crean sin sobrescritura, reprice los omite y Gift Cards pasan a fixed_profit_usd solo con priceUsd explícito', async () => {
+  seedBaseCatalog();
+  defaultConfig.nonDirectPricing = { ...moneyLib.DEFAULT_NON_DIRECT_PRICING };
+  store.set('config/app', defaultConfig);
+
+  store.set('games/streaming-netflix', {
+    id: 'streaming-netflix',
+    name: 'Netflix',
+    shortName: 'Netflix',
+    apiGameId: 'streaming-netflix',
+    apiGameType: 'streaming',
+    provider: 'manual',
+    providerFamily: 'streaming',
+    requiresPlayerData: false,
+    playerFields: [],
+    active: true,
+    createdAt: Timestamp.now(),
+    updatedAt: Timestamp.now(),
+  });
+  store.set('games/ia-muse', {
+    id: 'ia-muse',
+    name: 'Muse',
+    shortName: 'Muse',
+    apiGameId: 'ia-muse',
+    apiGameType: 'ia',
+    provider: 'manual',
+    providerFamily: 'ia',
+    requiresPlayerData: true,
+    playerFields: [],
+    active: true,
+    createdAt: Timestamp.now(),
+    updatedAt: Timestamp.now(),
+  });
+  store.set('products/streaming-netflix-pantalla', {
+    id: 'streaming-netflix-pantalla',
+    gameId: 'streaming-netflix',
+    sku: 'STR-NFLX-1P',
+    name: 'Netflix Pantalla Individual',
+    description: '',
+    fulfillment: 'manual',
+    manualFlow: 'notify',
+    kind: 'special',
+    amount: 1,
+    bonus: 0,
+    costUsd: 2.5,
+    priceUsd: 2.75,
+    pricingMode: 'non_direct_tiered_profit',
+    fixedProfitUsd: null,
+    priceLocked: true,
+    compareAtUsd: null,
+    calls: [],
+    imageUrl: '',
+    badge: null,
+    active: true,
+    featured: false,
+    sortOrder: 1,
+    stock: null,
+    deliveryEtaMinutes: 15,
+    provider: 'manual',
+    createdAt: Timestamp.now(),
+    updatedAt: Timestamp.now(),
+  });
+  store.set('products/streaming-disney-legacy', {
+    id: 'streaming-disney-legacy',
+    gameId: 'streaming-netflix',
+    sku: 'STR-DSNY-1P',
+    name: 'Disney+ Legado Tramo',
+    description: '',
+    fulfillment: 'manual',
+    manualFlow: 'notify',
+    kind: 'special',
+    amount: 1,
+    bonus: 0,
+    costUsd: 1.8,
+    priceUsd: 2.05,
+    pricingMode: 'non_direct_tiered_profit',
+    fixedProfitUsd: null,
+    priceLocked: true,
+    compareAtUsd: null,
+    calls: [],
+    imageUrl: '',
+    badge: null,
+    active: true,
+    featured: false,
+    sortOrder: 2,
+    stock: null,
+    deliveryEtaMinutes: 15,
+    provider: 'manual',
+    createdAt: Timestamp.now(),
+    updatedAt: Timestamp.now(),
+  });
+  store.set('products/ia-cuenta-muse', {
+    id: 'ia-cuenta-muse',
+    gameId: 'ia-muse',
+    sku: 'IA-MUSE-EMAIL',
+    name: 'Cuenta Muse (A tu correo)',
+    description: '',
+    fulfillment: 'manual',
+    manualFlow: 'notify',
+    kind: 'special',
+    amount: 1,
+    bonus: 0,
+    costUsd: 0,
+    priceUsd: 3.0,
+    pricingMode: null,
+    fixedProfitUsd: null,
+    priceLocked: true,
+    compareAtUsd: null,
+    calls: [],
+    imageUrl: '',
+    badge: null,
+    active: true,
+    featured: false,
+    sortOrder: 1,
+    stock: null,
+    deliveryEtaMinutes: 15,
+    provider: 'manual',
+    createdAt: Timestamp.now(),
+    updatedAt: Timestamp.now(),
+  });
+  store.set('products/steam-us-10', {
+    id: 'steam-us-10',
+    gameId: 'steam-us',
+    sku: 'STEAM-US-10',
+    name: '10 USD',
+    description: '',
+    fulfillment: 'auto',
+    manualFlow: 'notify',
+    kind: 'special',
+    amount: 10,
+    bonus: 0,
+    costUsd: 10.0,
+    priceUsd: 11.5,
+    pricingMode: 'non_direct_tiered_profit',
+    fixedProfitUsd: null,
+    priceLocked: false,
+    compareAtUsd: null,
+    calls: [{ packageId: 'steam-offer-10', quantity: 1, provider: 'centralone', targetFields: [] }],
+    imageUrl: '',
+    badge: null,
+    active: true,
+    featured: false,
+    sortOrder: 2,
+    stock: null,
+    deliveryEtaMinutes: 2,
+    provider: 'centralone',
+    providerSyncedAt: Timestamp.now(),
+    createdAt: Timestamp.now(),
+    updatedAt: Timestamp.now(),
+  });
+
+  // isDirectRechargeGame NO cambia (descuentos de fidelidad intactos), pero appliesNonDirectTieredPricing excluye Streaming e IA
+  assert.equal(tiersLib.isDirectRechargeGame({ providerFamily: 'streaming', requiresPlayerData: false }), false);
+  assert.equal(tiersLib.isDirectRechargeGame({ providerFamily: 'ia', requiresPlayerData: true }), false);
+  assert.equal(tiersLib.appliesNonDirectTieredPricing({ id: 'streaming-netflix', providerFamily: 'streaming' }), false);
+  assert.equal(tiersLib.appliesNonDirectTieredPricing({ id: 'ia-muse', providerFamily: 'ia' }), false);
+  assert.equal(tiersLib.appliesNonDirectTieredPricing({ id: 'steam-us', providerFamily: 'gift_card' }), true);
+
+  const origAuth = firebaseModule.auth;
+  firebaseModule.auth = {
+    ...(origAuth || {}),
+    verifyIdToken: async () => ({
+      uid: 'admin-1',
+      email: 'admin@gmail.com',
+      role: 'admin',
+      admin: true,
+    }),
+  };
+  firebaseModule.rateLimits = () => fakeDb.collection('rateLimits');
+
+  const { createApp } = require(lib('app.js'));
+  const app = createApp();
+  const server = app.listen(0);
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}/api`;
+  const headers = {
+    'content-type': 'application/json',
+    authorization: 'Bearer fake-admin-token',
+    'user-agent': 'node-test-admin',
+  };
+
+  try {
+    // 1) PATCH Streaming STR-NFLX-1P: $2.50 costo, $3.50 venta -> guarda $3.50 (NO $2.75)
+    const nfRes = await fetch(`${baseUrl}/admin/products/streaming-netflix-pantalla`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ costUsd: 2.5, priceUsd: 3.5, active: true }),
+    });
+    assert.equal(nfRes.status, 200);
+    const nfSaved = store.get('products/streaming-netflix-pantalla');
+    assert.equal(nfSaved.priceUsd, 3.5);
+    assert.equal(nfSaved.pricingMode, 'fixed_profit_usd');
+    assert.equal(nfSaved.fixedProfitUsd, 1.0);
+    assert.equal(nfSaved.priceLocked, true);
+
+    // 2) PATCH IA con costo > 0 -> respeta priceUsd elegido
+    const iaRes = await fetch(`${baseUrl}/admin/products/ia-cuenta-muse`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ costUsd: 1.5, priceUsd: 3.0, active: true }),
+    });
+    assert.equal(iaRes.status, 200);
+    const iaSaved = store.get('products/ia-cuenta-muse');
+    assert.equal(iaSaved.priceUsd, 3.0);
+    assert.equal(iaSaved.pricingMode, 'fixed_profit_usd');
+    assert.equal(iaSaved.fixedProfitUsd, 1.5);
+    assert.equal(iaSaved.priceLocked, true);
+
+    // 3) POST Streaming -> guarda priceUsd exacto, fixed_profit_usd y priceLocked: true
+    const postRes = await fetch(`${baseUrl}/admin/products`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        gameId: 'streaming-netflix',
+        sku: 'STR-NFLX-TEST',
+        name: 'Netflix Test Manual',
+        fulfillment: 'manual',
+        kind: 'special',
+        amount: 1,
+        bonus: 0,
+        costUsd: 1.8,
+        priceUsd: 2.8,
+      }),
+    });
+    assert.equal(postRes.status, 201);
+    const postSaved = store.get('products/str-nflx-test');
+    assert.equal(postSaved.priceUsd, 2.8);
+    assert.equal(postSaved.pricingMode, 'fixed_profit_usd');
+    assert.equal(postSaved.fixedProfitUsd, 1.0);
+    assert.equal(postSaved.priceLocked, true);
+
+    // 4) POST /admin/products/reprice (dryRun y real) NO pisa Streaming ni IA
+    const dryRes = await fetch(`${baseUrl}/admin/products/reprice`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        marginPercent: 50,
+        productIds: ['streaming-netflix-pantalla', 'streaming-disney-legacy', 'ia-cuenta-muse'],
+        dryRun: true,
+      }),
+    });
+    assert.equal(dryRes.status, 200);
+    const dryJson = await dryRes.json();
+    for (const c of dryJson.data.changes) {
+      assert.equal(c.to, c.from, `dryRun no debe alterar ${c.id}`);
+    }
+
+    const repRes = await fetch(`${baseUrl}/admin/products/reprice`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        marginPercent: 50,
+        productIds: ['streaming-netflix-pantalla', 'streaming-disney-legacy', 'ia-cuenta-muse'],
+        dryRun: false,
+      }),
+    });
+    assert.equal(repRes.status, 200);
+    assert.equal(store.get('products/streaming-netflix-pantalla').priceUsd, 3.5);
+    assert.equal(store.get('products/streaming-disney-legacy').priceUsd, 2.05);
+    assert.equal(store.get('products/ia-cuenta-muse').priceUsd, 3.0);
+
+    // 5) POST /admin/non-direct-pricing/reprice NO pisa Streaming ni IA
+    const ndRepRes = await fetch(`${baseUrl}/admin/non-direct-pricing/reprice`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ dryRun: false }),
+    });
+    assert.equal(ndRepRes.status, 200);
+    assert.equal(store.get('products/streaming-netflix-pantalla').priceUsd, 3.5);
+    assert.equal(store.get('products/streaming-disney-legacy').priceUsd, 2.05);
+    assert.equal(store.get('products/ia-cuenta-muse').priceUsd, 3.0);
+    assert.equal(store.get('products/steam-us-10').priceUsd, 11.5);
+    assert.equal(store.get('products/steam-us-10').pricingMode, 'non_direct_tiered_profit');
+
+    // 6) Gift Card: cambiar solo costUsd mantiene non_direct_tiered_profit ($12 + $1.50 = $13.50)
+    const gcCostRes = await fetch(`${baseUrl}/admin/products/steam-us-10`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ costUsd: 12.0 }),
+    });
+    assert.equal(gcCostRes.status, 200);
+    assert.equal(store.get('products/steam-us-10').priceUsd, 13.5);
+    assert.equal(store.get('products/steam-us-10').pricingMode, 'non_direct_tiered_profit');
+
+    // 7) Gift Card: enviar priceUsd explícito distinto ($15.00) pasa a fixed_profit_usd + priceLocked: true
+    const gcManualRes = await fetch(`${baseUrl}/admin/products/steam-us-10`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ costUsd: 12.0, priceUsd: 15.0 }),
+    });
+    assert.equal(gcManualRes.status, 200);
+    const gcManual = store.get('products/steam-us-10');
+    assert.equal(gcManual.priceUsd, 15.0);
+    assert.equal(gcManual.pricingMode, 'fixed_profit_usd');
+    assert.equal(gcManual.fixedProfitUsd, 3.0);
+    assert.equal(gcManual.priceLocked, true);
+
+    // 8) Gift Card: liberar priceLocked: false vuelve a non_direct_tiered_profit ($12 + $1.50 = $13.50)
+    const gcUnlockRes = await fetch(`${baseUrl}/admin/products/steam-us-10`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ priceLocked: false }),
+    });
+    assert.equal(gcUnlockRes.status, 200);
+    const gcUnlocked = store.get('products/steam-us-10');
+    assert.equal(gcUnlocked.priceUsd, 13.5);
+    assert.equal(gcUnlocked.pricingMode, 'non_direct_tiered_profit');
+    assert.equal(gcUnlocked.fixedProfitUsd, null);
+    assert.equal(gcUnlocked.priceLocked, false);
+  } finally {
+    server.close();
+    firebaseModule.auth = origAuth;
   }
 });

@@ -30,7 +30,7 @@ import {
 } from '@/lib/providers';
 import { formatBs, formatUsd } from '@/lib/format';
 import { cn, errorMessage } from '@/lib/utils';
-import type { DispatchCall, ManualFlow, Product } from '@/types/models';
+import type { DispatchCall, Game, ManualFlow, Product } from '@/types/models';
 
 interface ProductFormState {
   gameId: string;
@@ -94,6 +94,28 @@ const EMPTY_FORM: ProductFormState = {
 
 function isSyncedCentralOne(product: Product | null): boolean {
   return Boolean(product && isCentralOneProvider(product.provider) && product.providerSyncedAt);
+}
+
+function isStreamingOrAiProduct(product: Product | null, game?: Game): boolean {
+  if (!product) return false;
+  const family = String(game?.providerFamily ?? '').toLowerCase();
+  if (family === 'streaming' || family === 'ia') return true;
+  const gameId = String(product.gameId ?? '').toLowerCase();
+  return gameId.startsWith('streaming-') || gameId.startsWith('ia-') || gameId === 'ia';
+}
+
+function formatProfitSummary(priceUsd: number, costUsd: number): string {
+  const safePrice = Number.isFinite(priceUsd) ? priceUsd : 0;
+  const safeCost = Number.isFinite(costUsd) ? costUsd : 0;
+  const profit = safePrice - safeCost;
+  const sign = profit >= 0 ? '+' : '-';
+  const absProfit = formatUsd(Math.abs(profit));
+  if (safeCost > 0) {
+    const pct = Math.round((profit / safeCost) * 100);
+    const pctSign = pct >= 0 ? '+' : '';
+    return `${sign}${absProfit} (${pctSign}${pct}%)`;
+  }
+  return `${sign}${absProfit}`;
 }
 
 function toForm(product: Product): ProductFormState {
@@ -255,6 +277,11 @@ export function AdminProducts() {
   const deleteProduct = useDeleteProduct();
   const reprice = useReprice();
   const seed = useSeedCatalog();
+
+  const gamesById = useMemo(
+    () => new Map((games.data?.games ?? []).map((game) => [game.id, game])),
+    [games.data]
+  );
 
   const gameOptions = useMemo(
     () =>
@@ -469,11 +496,23 @@ export function AdminProducts() {
                       <Badge variant="warning">Apagado a mano</Badge>
                     </span>
                   )}
-                  {product.priceLocked && (
-                    <span title="Precio fijado a mano: la sincronización sólo actualiza el costo.">
-                      <Badge variant="warning">Precio fijo</Badge>
+                  {product.pricingMode === 'non_direct_tiered_profit' ? (
+                    <span title="Regla automática de ganancia fija por tramos. Al editar el precio pasará a precio manual.">
+                      <Badge variant="info">Tramo auto</Badge>
                     </span>
-                  )}
+                  ) : product.pricingMode === 'fixed_profit_usd' || product.priceLocked ? (
+                    <span
+                      title={
+                        isSyncedCentralOne(product)
+                          ? 'Precio fijado a mano: la sincronización sólo actualiza el costo.'
+                          : 'Precio manual: protegido contra recálculos automáticos.'
+                      }
+                    >
+                      <Badge variant="warning">
+                        {isSyncedCentralOne(product) ? 'Precio fijo' : 'Precio manual'}
+                      </Badge>
+                    </span>
+                  ) : null}
                   {product.providerRemoved && <Badge variant="danger">Retirado del proveedor</Badge>}
                   {product.featured && <Badge variant="brand">Destacado</Badge>}
                   {product.badge && <Badge>{product.badge}</Badge>}
@@ -497,10 +536,17 @@ export function AdminProducts() {
                 <p
                   className={cn(
                     'text-xs tabular',
-                    marginOf(product) >= 15 ? 'text-emerald-400' : 'text-amber-400'
+                    product.costUsd <= 0
+                      ? 'text-slate-400'
+                      : marginOf(product) < 0
+                        ? 'text-red-400'
+                        : marginOf(product) >= 15
+                          ? 'text-emerald-400'
+                          : 'text-amber-400'
                   )}
                 >
-                  costo {formatUsd(product.costUsd)} · +{marginOf(product)}%
+                  costo {formatUsd(product.costUsd)} ·{' '}
+                  {formatProfitSummary(product.priceUsd, product.costUsd)}
                 </p>
               </div>
 
@@ -605,13 +651,24 @@ export function AdminProducts() {
           />
 
           {isSyncedCentralOne(editing) && (
-            <p className="rounded-xl bg-sky-500/10 px-3 py-2 text-xs text-sky-200">
+            <p className="min-w-0 break-words rounded-xl bg-sky-500/10 px-3 py-2 text-xs text-sky-200">
               Este producto lo mantiene la sincronización con Central One (cada hora): costo, stock y
               disponibilidad se actualizan solos. Si lo <strong>apagas</strong> aquí, queda apagado aunque
               Central One lo tenga. Si cambias el <strong>precio</strong>, queda fijo y la sync sólo
               actualiza el costo (si el costo llega a superarlo, se recalcula con tu margen).
             </p>
           )}
+
+          {editing &&
+            !isStreamingOrAiProduct(editing, gamesById.get(editing.gameId)) &&
+            editing.pricingMode === 'non_direct_tiered_profit' && (
+              <p className="min-w-0 break-words rounded-xl bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                Este producto usa <strong>Tramo auto</strong> (ganancia fija por tramos). Si cambias el{' '}
+                <strong>Precio (USD)</strong> y guardas, pasará a precio manual{' '}
+                <code className="text-amber-100">fixed_profit_usd</code> y quedará protegido contra
+                recálculos automáticos.
+              </p>
+            )}
 
           <Select
             label="Proveedor del despacho"
@@ -686,13 +743,10 @@ export function AdminProducts() {
               step="0.01"
               value={form.priceUsd}
               onChange={(event) => setForm({ ...form, priceUsd: event.target.value })}
-              hint={
-                Number(form.costUsd) > 0
-                  ? `Margen ${Math.round(
-                      ((Number(form.priceUsd) - Number(form.costUsd)) / Number(form.costUsd)) * 100
-                    )}%`
-                  : undefined
-              }
+              hint={`Ganancia ${formatProfitSummary(
+                Number(form.priceUsd) || 0,
+                Number(form.costUsd) || 0
+              )}`}
             />
             <Input
               label="Precio tachado"
@@ -818,7 +872,7 @@ export function AdminProducts() {
           reprice.reset();
         }}
         title="Recalcular precios por margen"
-        description="Aplica un margen sobre el costo de cada producto. En los de Central One el precio nuevo queda fijo (la sincronización ya no lo recalcula)."
+        description="Aplica un margen sobre el costo de cada producto (omite Streaming e IA). En los de Central One el precio nuevo queda fijo (la sincronización ya no lo recalcula)."
         size="md"
       >
         <div className="space-y-4">

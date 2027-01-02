@@ -87,6 +87,36 @@ export function isDirectRechargeGame(
 }
 
 /**
+ * Identifica productos de las familias Streaming o IA (tanto por `providerFamily`
+ * como por prefijo de `gameId` de respaldo), cuyos precios y márgenes los define
+ * el admin manualmente fuera de la tabla global `non_direct_tiered_profit`.
+ */
+export function isStreamingOrAiProduct(
+  game: Pick<Game, 'id' | 'providerFamily'> | null | undefined,
+  product?: Pick<Product, 'gameId'> | null
+): boolean {
+  const family = String(game?.providerFamily ?? '').toLowerCase();
+  if (family === 'streaming' || family === 'ia') return true;
+  const gameId = String(game?.id ?? product?.gameId ?? '').toLowerCase();
+  return gameId.startsWith('streaming-') || gameId.startsWith('ia-') || gameId === 'ia';
+}
+
+/**
+ * Indica si un producto debe usar la regla global de ganancia fija por tramos
+ * (`non_direct_tiered_profit`). Excluye recargas directas (`isDirectRechargeGame`)
+ * y excluye explícitamente Streaming e IA (deja la regla activa para Gift Cards,
+ * game keys y otros no-directos). No altera `isDirectRechargeGame`, que sigue
+ * gobernando los descuentos de nivel de fidelidad.
+ */
+export function appliesNonDirectTieredPricing(
+  game: Pick<Game, 'id' | 'providerFamily' | 'requiresPlayerData' | 'loyaltyDiscountGroup'> | null | undefined,
+  product?: Pick<Product, 'gameId' | 'fulfillment' | 'requiresDeliveryEmail' | 'loyaltyDiscountGroup'> | null
+): boolean {
+  if (isStreamingOrAiProduct(game, product)) return false;
+  return !isDirectRechargeGame(game, product);
+}
+
+/**
  * Devuelve una escalera utilizable a partir de lo que haya guardado.
  *
  * Repara en vez de fallar, porque esto corre en el camino de cada compra: un

@@ -9,7 +9,7 @@ import {
   round,
   usdToBs,
 } from '../lib/money';
-import { isDirectRechargeGame } from '../lib/tiers';
+import { appliesNonDirectTieredPricing, isStreamingOrAiProduct } from '../lib/tiers';
 import { getConfig } from './settings';
 import type { NonDirectPricingRule } from '../types/models';
 import { DEFAULT_PLAYER_FIELD } from '../types/models';
@@ -1052,6 +1052,7 @@ export async function repriceProducts(options: {
 
   for (const product of target) {
     const game = gameMap.get(product.gameId);
+    if (isStreamingOrAiProduct(game, product)) continue;
     const resolved = resolveProductPriceWithRule({
       costUsd: product.costUsd,
       marginPercent: options.marginPercent,
@@ -1059,7 +1060,7 @@ export async function repriceProducts(options: {
       pricingMode: product.pricingMode,
       fixedProfitUsd: product.fixedProfitUsd,
       priceLocked: product.priceLocked === true,
-      isDirectGame: isDirectRechargeGame(game, product),
+      isDirectGame: !appliesNonDirectTieredPricing(game, product),
       nonDirectPricing: nonDirectRule,
     });
     const next = resolved.priceUsd;
@@ -1117,9 +1118,10 @@ export interface NonDirectRepriceResult {
 }
 
 /**
- * Recalcula en lote todos los productos activos no-directos (`!isDirectRechargeGame`)
- * con `costUsd > 0`, actualizando `priceUsd`, `priceBs`, `pricingMode` y el
- * `minPriceUsd` de cada juego afectado. Respeta overrides manuales bloqueados
+ * Recalcula en lote todos los productos activos no-directos con regla por tramos
+ * (`appliesNonDirectTieredPricing`, excluyendo Streaming e IA) y `costUsd > 0`,
+ * actualizando `priceUsd`, `priceBs`, `pricingMode` y el `minPriceUsd` de cada juego
+ * afectado. Respeta overrides manuales bloqueados
  * (`pricingMode === 'fixed_profit_usd' && fixedProfitUsd > 0 && priceLocked === true`).
  */
 export async function repriceNonDirectProducts(options: {
@@ -1166,7 +1168,7 @@ export async function repriceNonDirectProducts(options: {
     const product = { id: doc.id, ...doc.data() } as Product & { priceBs?: number };
     const game = gameMap.get(product.gameId);
     if (!game) continue;
-    if (isDirectRechargeGame(game, product)) continue;
+    if (!appliesNonDirectTieredPricing(game, product)) continue;
     if (!(Number(product.costUsd) > 0)) continue;
 
     evaluated += 1;
