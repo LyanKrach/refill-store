@@ -110,3 +110,8 @@ export function toEmbedUrl(raw: string): string {
   // que es como se cuela contenido de terceros en la tienda.
   return '';
 }
+
+/** Detecta si la URL original de YouTube corresponde a un Short vertical (9:16). */
+export function isShortUrl(raw: string): boolean {
+  return /youtube\.com\/shorts\/([\w-]{6,})/i.test(raw.trim());
+}

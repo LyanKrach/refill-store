@@ -1226,6 +1226,8 @@ export interface StoreModal {
   body: string;
   /** Vídeo de YouTube (acepta enlace normal, `youtu.be` o Short). */
   videoUrl: string;
+  /** Derivado en lectura (`GET /api/modals`): `true` si la URL original es un Short vertical (9:16). */
+  videoIsShort?: boolean;
   imageUrl: string;
   ctaLabel: string;
   ctaUrl: string;

@@ -973,3 +973,24 @@
     display: none;
   }
 }
+
+/* Shorts verticales (9:16) en modales: solo móvil (< 640px). Escritorio conserva aspect-video intacto. */
+@media (max-width: 639px) {
+  .modal-short-sheet {
+    max-height: 92vh;
+    max-height: 92dvh;
+  }
+
+  .modal-short-video {
+    aspect-ratio: 9 / 16;
+    width: 100%;
+    max-width: min(100%, calc(max(200px, 92vh - 272px) * 0.5625));
+    max-width: min(100%, calc(max(200px, 92dvh - 272px) * 0.5625));
+    margin-inline: auto;
+  }
+
+  .modal-short-video--single {
+    max-width: min(100%, calc(max(200px, 92vh - 184px) * 0.5625));
+    max-width: min(100%, calc(max(200px, 92dvh - 184px) * 0.5625));
+  }
+}

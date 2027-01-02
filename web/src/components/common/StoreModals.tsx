@@ -27,6 +27,12 @@ import type { StoreModal } from '@/types/models';
 /** Marca de «ya lo vio» para el popup automático inicial, por modal. */
 const KEY = (id: string) => `refill.modal.${id}`;
 
+const YOUTUBE_SHORT_RE = /youtube\.com\/shorts\/([\w-]{6,})/i;
+
+function isYouTubeShort(modal: StoreModal): boolean {
+  return Boolean(modal.videoIsShort) || YOUTUBE_SHORT_RE.test(modal.videoUrl || '');
+}
+
 const LEADING_EMOJI_RE =
   /^(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)\s*/u;
 
@@ -118,6 +124,7 @@ function ModalCard({
   const total = stack.length;
   const hasMultiple = total > 1;
   const activeMeta = getModalDisplayMeta(modal);
+  const isShortVideo = Boolean(modal.videoUrl) && isYouTubeShort(modal);
 
   // Cada línea del cuerpo es un paso: es como lo escribe quien lo redacta y
   // ahorra tener que meter un editor con formato.
@@ -138,6 +145,38 @@ function ModalCard({
     onSelectModal(stack[nextIndex].id);
   };
 
+  const footerControls = (
+    <>
+      {hasMultiple && (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-base-600/80 bg-base-900/60 p-1.5">
+          <button
+            type="button"
+            onClick={goPrev}
+            className="inline-flex h-9 items-center gap-1 rounded-lg px-2.5 text-xs font-bold text-slate-300 transition hover:bg-base-700 hover:text-white active:scale-95"
+          >
+            <ChevronLeft className="h-4 w-4" aria-hidden />
+            Anterior
+          </button>
+          <span className="text-xs font-bold tabular text-slate-400">
+            {currentIndex + 1} / {total}
+          </span>
+          <button
+            type="button"
+            onClick={goNext}
+            className="inline-flex h-9 items-center gap-1 rounded-lg px-2.5 text-xs font-bold text-slate-300 transition hover:bg-base-700 hover:text-white active:scale-95"
+          >
+            Siguiente
+            <ChevronRight className="h-4 w-4" aria-hidden />
+          </button>
+        </div>
+      )}
+
+      <Button variant="secondary" fullWidth onClick={onClose}>
+        Entendido
+      </Button>
+    </>
+  );
+
   return (
     <div
       className="fixed inset-0 z-[60] flex items-end justify-center overflow-x-hidden bg-black/75 p-3 backdrop-blur-sm sm:items-center sm:p-4"
@@ -151,7 +190,10 @@ function ModalCard({
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{ opacity: 0, y: 20, scale: 0.98 }}
         transition={{ duration: 0.2 }}
-        className="mx-auto box-border flex max-h-[82vh] w-full max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-2xl border border-base-600 bg-base-800 shadow-2xl sm:max-h-[88vh] sm:max-w-lg"
+        className={cn(
+          'mx-auto box-border flex max-h-[82vh] w-full max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-2xl border border-base-600 bg-base-800 shadow-2xl sm:max-h-[88vh] sm:max-w-lg',
+          isShortVideo && 'modal-short-sheet'
+        )}
         onClick={(event) => event.stopPropagation()}
       >
         <div className="w-full min-w-0 shrink-0 border-b border-base-600 bg-base-800/95 px-4 py-3 backdrop-blur">
@@ -209,9 +251,22 @@ function ModalCard({
           )}
         </div>
 
-        <div className="min-w-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden p-4">
+        <div
+          className={cn(
+            'min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto overflow-x-hidden',
+            isShortVideo ? 'p-3 sm:p-4' : 'p-4'
+          )}
+        >
           {modal.videoUrl && (
-            <div className="aspect-video overflow-hidden rounded-2xl bg-black">
+            <div
+              className={cn(
+                'aspect-video overflow-hidden rounded-2xl bg-black',
+                isShortVideo &&
+                  (hasMultiple
+                    ? 'modal-short-video'
+                    : 'modal-short-video modal-short-video--single')
+              )}
+            >
               <iframe
                 src={modal.videoUrl}
                 title={modal.title}
@@ -267,34 +322,14 @@ function ModalCard({
             )
           )}
 
-          {hasMultiple && (
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-base-600/80 bg-base-900/60 p-1.5">
-              <button
-                type="button"
-                onClick={goPrev}
-                className="inline-flex h-9 items-center gap-1 rounded-lg px-2.5 text-xs font-bold text-slate-300 transition hover:bg-base-700 hover:text-white active:scale-95"
-              >
-                <ChevronLeft className="h-4 w-4" aria-hidden />
-                Anterior
-              </button>
-              <span className="text-xs font-bold tabular text-slate-400">
-                {currentIndex + 1} / {total}
-              </span>
-              <button
-                type="button"
-                onClick={goNext}
-                className="inline-flex h-9 items-center gap-1 rounded-lg px-2.5 text-xs font-bold text-slate-300 transition hover:bg-base-700 hover:text-white active:scale-95"
-              >
-                Siguiente
-                <ChevronRight className="h-4 w-4" aria-hidden />
-              </button>
-            </div>
-          )}
-
-          <Button variant="secondary" fullWidth onClick={onClose}>
-            Entendido
-          </Button>
+          {!isShortVideo && footerControls}
         </div>
+
+        {isShortVideo && (
+          <div className="shrink-0 space-y-2.5 border-t border-base-600/80 bg-base-800/95 px-3 py-3 sm:space-y-4 sm:border-t-0 sm:bg-transparent sm:px-4 sm:pb-4 sm:pt-0">
+            {footerControls}
+          </div>
+        )}
       </motion.div>
     </div>
   );

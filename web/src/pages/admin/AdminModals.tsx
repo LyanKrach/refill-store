@@ -29,7 +29,7 @@ import {
   resolveEffectiveScrollTarget,
   resolveNavigationTarget,
 } from '@/lib/scrollTargets';
-import { errorMessage } from '@/lib/utils';
+import { cn, errorMessage } from '@/lib/utils';
 import type { StoreModal } from '@/types/models';
 
 const VACIO = {
@@ -76,6 +76,10 @@ function embedUrl(raw: string): string {
     if (m) return `https://www.youtube.com/embed/${m[1]}`;
   }
   return '';
+}
+
+function isShortUrl(raw: string): boolean {
+  return /youtube\.com\/shorts\/([\w-]{6,})/i.test(raw.trim());
 }
 
 export function AdminModals() {
@@ -155,6 +159,7 @@ export function AdminModals() {
     .filter(Boolean);
 
   const videoListo = embedUrl(form.videoUrl);
+  const isShortListo = Boolean(videoListo) && isShortUrl(form.videoUrl);
   const formNavTarget = resolveNavigationTarget(form.ctaUrl, form.scrollTarget);
 
   if (modals.error) return <ErrorState message="No pudimos cargar los modales." />;
@@ -383,7 +388,12 @@ export function AdminModals() {
             <div className="space-y-3 rounded-2xl border border-base-600 bg-base-900 p-3">
               <p className="text-sm font-bold text-white">{form.title || 'Sin título'}</p>
               {videoListo && (
-                <div className="aspect-video overflow-hidden rounded-xl bg-black">
+                <div
+                  className={cn(
+                    'aspect-video overflow-hidden rounded-xl bg-black',
+                    isShortListo && 'modal-short-video modal-short-video--single'
+                  )}
+                >
                   <iframe src={videoListo} title="Vista previa" className="h-full w-full" />
                 </div>
               )}

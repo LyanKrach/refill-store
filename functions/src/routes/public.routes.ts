@@ -939,6 +939,7 @@ publicRouter.get(
     ok(res, {
       modals: list.map((modal) => ({
         ...modal,
+        videoIsShort: modalsService.isShortUrl(modal.videoUrl),
         videoUrl: modalsService.toEmbedUrl(modal.videoUrl),
       })),
     });
