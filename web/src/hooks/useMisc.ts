@@ -97,7 +97,7 @@ export function useDocumentTitle(title: string) {
 export function useStoreModals() {
   return useQuery({
     queryKey: QUERY_KEYS.modals,
-    queryFn: () => api.get<{ modals: StoreModal[] }>('/modals', { anonymous: true }),
+    queryFn: () => api.get<{ modals: StoreModal[] }>('/modals?platform=web', { anonymous: true }),
     // Cambian poco y los pide cada visita: media hora de caché sobra.
     staleTime: 30 * 60_000,
   });

@@ -11,9 +11,62 @@ import { notFound } from '../lib/errors';
 import { slugify } from '../lib/ids';
 import type { StoreModal } from '../types/models';
 
+export type ModalClientPlatform = 'web' | 'app';
+
+/**
+ * Normaliza el campo `audience` guardado en Firestore.
+ * Documentos legados sin valor (o vacío) se interpretan como `'both'`.
+ * Valores desconocidos se conservan normalizados para fallar cerrado.
+ */
+export function normalizeAudience(raw: unknown): string {
+  if (typeof raw !== 'string') return 'both';
+  const cleaned = raw.trim().toLowerCase();
+  return cleaned || 'both';
+}
+
+/**
+ * Determina si un modal es visible en la plataforma solicitada (`web` o `app`).
+ * - Sin plataforma: visible (ej. ruta sin filtro explícito o admin).
+ * - `'both'` (o vacío/ausente legado): visible en ambas plataformas.
+ * - `'web'`: sólo web.
+ * - `'app'`: sólo app.
+ * - Cualquier otro valor desconocido: oculto (fail-closed).
+ */
+export function isVisibleOnPlatform(
+  audience: unknown,
+  platform?: ModalClientPlatform
+): boolean {
+  if (!platform) return true;
+  const normalized = normalizeAudience(audience);
+  return normalized === 'both' || normalized === platform;
+}
+
+/**
+ * Resuelve la plataforma cliente para `GET /api/modals`:
+ * 1. Query `?platform=web|app`
+ * 2. Header `x-client-platform: web|app`
+ * 3. Fallback `User-Agent: Dart/...` para builds instalados de `refill-app`
+ *    que aún no envían `?platform=app`.
+ */
+export function resolveClientPlatform(input: {
+  queryPlatform?: unknown;
+  headerPlatform?: unknown;
+  userAgent?: unknown;
+}): ModalClientPlatform | undefined {
+  for (const candidate of [input.queryPlatform, input.headerPlatform]) {
+    if (typeof candidate !== 'string') continue;
+    const cleaned = candidate.trim().toLowerCase();
+    if (cleaned === 'web' || cleaned === 'app') return cleaned;
+  }
+  if (typeof input.userAgent === 'string' && /^Dart\//i.test(input.userAgent.trim())) {
+    return 'app';
+  }
+  return undefined;
+}
+
 /** Campos que pueden faltar en documentos creados antes de añadirlos. */
-function toModal(id: string, data: FirebaseFirestore.DocumentData): StoreModal {
-  return {
+export function toModal(id: string, data: FirebaseFirestore.DocumentData): StoreModal {
+  const base = {
     id,
     title: '',
     body: '',
@@ -25,18 +78,27 @@ function toModal(id: string, data: FirebaseFirestore.DocumentData): StoreModal {
     active: false,
     frequency: 'once',
     placement: 'home',
-    audience: 'both',
     sortOrder: 99,
     createdAt: now(),
     updatedAt: now(),
     ...data,
+  };
+  return {
+    ...base,
+    audience: normalizeAudience(data.audience),
   } as StoreModal;
 }
 
-export async function list(options: { onlyActive?: boolean } = {}): Promise<StoreModal[]> {
+export async function list(
+  options: { onlyActive?: boolean; platform?: ModalClientPlatform } = {}
+): Promise<StoreModal[]> {
   const snap = await modals().get();
   const all = snap.docs.map((doc) => toModal(doc.id, doc.data()));
-  const filtered = options.onlyActive ? all.filter((modal) => modal.active) : all;
+  const filtered = all.filter(
+    (modal) =>
+      (!options.onlyActive || modal.active) &&
+      isVisibleOnPlatform(modal.audience, options.platform)
+  );
   return filtered.sort((a, b) => a.sortOrder - b.sortOrder || a.id.localeCompare(b.id));
 }
 

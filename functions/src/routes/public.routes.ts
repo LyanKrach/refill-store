@@ -934,8 +934,15 @@ publicRouter.get(
  */
 publicRouter.get(
   '/modals',
-  asyncHandler(async (_req, res) => {
-    const list = await modalsService.list({ onlyActive: true });
+  asyncHandler(async (req, res) => {
+    const platform = modalsService.resolveClientPlatform({
+      queryPlatform: req.query.platform,
+      headerPlatform: req.get('x-client-platform'),
+      userAgent: req.get('user-agent'),
+    });
+    res.vary('User-Agent');
+    res.vary('x-client-platform');
+    const list = await modalsService.list({ onlyActive: true, platform });
     ok(res, {
       modals: list.map((modal) => ({
         ...modal,
