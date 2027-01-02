@@ -14,13 +14,22 @@ const BULB_PALETTE = [
 const BULB_INDICES = Array.from({ length: 24 }, (_, idx) => idx);
 
 /**
+ * Interruptor maestro del modo Navidad.
+ * Mantener en `false` fuera de temporada; cambiar a `true` en diciembre
+ * (o definir `VITE_CHRISTMAS_MODE=true` en el build) para reactivarlo.
+ */
+export const CHRISTMAS_MODE_ENABLED = false;
+
+/**
  * Determina si la temporada navideña está activa por defecto (1 dic – 7 ene)
- * o mediante override explícito en `VITE_CHRISTMAS_MODE`.
+ * cuando `CHRISTMAS_MODE_ENABLED` es `true`, o mediante override explícito
+ * en `VITE_CHRISTMAS_MODE`.
  */
 export function isChristmasSeason(date = new Date()): boolean {
   const override = import.meta.env.VITE_CHRISTMAS_MODE;
   if (override === 'true') return true;
   if (override === 'false') return false;
+  if (!CHRISTMAS_MODE_ENABLED) return false;
 
   const month = date.getMonth();
   const day = date.getDate();
@@ -28,7 +37,8 @@ export function isChristmasSeason(date = new Date()): boolean {
 }
 
 function readChristmasPreference(): boolean {
-  if (typeof window === 'undefined') return isChristmasSeason();
+  if (!isChristmasSeason()) return false;
+  if (typeof window === 'undefined') return true;
 
   try {
     const stored = window.localStorage.getItem(CHRISTMAS_STORAGE_KEY);
@@ -37,7 +47,7 @@ function readChristmasPreference(): boolean {
   } catch {
     // localStorage no disponible (modo privado estricto / SSR)
   }
-  return isChristmasSeason();
+  return true;
 }
 
 export function useChristmasFx() {
@@ -58,6 +68,10 @@ export function useChristmasFx() {
   }, []);
 
   const setEnabled = useCallback((next: boolean) => {
+    if (!isChristmasSeason()) {
+      setEnabledState(false);
+      return;
+    }
     setEnabledState(next);
     try {
       window.localStorage.setItem(CHRISTMAS_STORAGE_KEY, next ? '1' : '0');
